@@ -1195,6 +1195,9 @@ write_netplan() {
 }
 
 kea_json() {   # kea_json socket-key
+    # Socket retries (= pkg/DEBIAN/postinst KEA_SOCKET_RETRIES/_WAIT): Kea
+    # opens its sockets once; when the LAN link is not running yet at boot
+    # it retries every 10 s for 5 minutes instead of serving no DHCP.
     # lease_cmds hook (as pkg/DEBIAN/postinst): the dashboard's leases view
     # and its post-reload health check use lease4-get-all, which answers
     # "command not supported" without it. Only when the library exists -
@@ -1208,7 +1211,11 @@ kea_json() {   # kea_json socket-key
 // $INSTALLER_MARK on $(date '+%F %T'). Managed from the DHCP page afterwards.
 {
   "Dhcp4": {
-    "interfaces-config": { "interfaces": [ "$LAN" ] },
+    "interfaces-config": {
+      "interfaces": [ "$LAN" ],
+      "service-sockets-max-retries": 30,
+      "service-sockets-retry-wait-time": 10000
+    },
     "valid-lifetime": 7200,
     "renew-timer": 3600,
     "rebind-timer": 6300,
