@@ -67,7 +67,7 @@ a fake `systemctl` (first in PATH, records its calls) and a temp marker:
   /var/log/tuxwall/<kind>-<date>.log (0640, 10 kept); every helper returns
   0 on bad input; an early stop keeps its exit code and shows the step;
   the old footer (<this-host>, llm.json, ...) is gone.
-- boot races (3.4.0): nginx/unbound/kea drop-ins (Restart=on-failure,
+- boot races (3.4.0): nginx/unbound/kea/blocklist-trigger drop-ins (Restart=on-failure,
   RestartSec=5, a start limit; Kea's ExecStartPre=-tuxwall-wait-lan), unit
   lint (systemd-analyze verify on a stub unit); the nonlocal-bind sysctl
   file and nonlocal_bind_apply (an /etc override wins, never fails);
@@ -1551,7 +1551,8 @@ def t_ui():
 PKG = os.path.join(ROOT_DIR, "pkg")
 WAIT_LAN = os.path.join(PKG, "usr", "local", "sbin", "tuxwall-wait-lan")
 DROPINS = {u: os.path.join(PKG, "usr", "lib", "systemd", "system", u + ".d", "10-tuxwall-boot.conf")
-           for u in ("nginx.service", "unbound.service", "kea-dhcp4-server.service")}
+           for u in ("nginx.service", "unbound.service", "kea-dhcp4-server.service",
+                     "tuxwall-blocklist-update.service")}
 
 
 def ini(text):
@@ -1581,8 +1582,9 @@ def t_boot_dropins():
         kv = {k: v for sec in u.values() for k, v in sec}
         check(set(u) <= set(allowed) and all(k in allowed[s] for s in u for k, _ in u[s]),
               "%s drop-in: only known [Unit]/[Service] keys (%s)" % (unit, u))
-        check(kv.get("Restart") == "on-failure" and kv.get("RestartSec") == "5",
-              "%s: Restart=on-failure, RestartSec=5" % unit)
+        want_sec = "15" if unit.startswith("tuxwall-blocklist") else "5"   # the API needs ~15 s after a restart
+        check(kv.get("Restart") == "on-failure" and kv.get("RestartSec") == want_sec,
+              "%s: Restart=on-failure, RestartSec=%s" % (unit, want_sec))
         check(kv.get("StartLimitIntervalSec") == "300" and kv.get("StartLimitBurst") == "10",
               "%s: a sane start limit (10 in 5 min, never an endless loop)" % unit)
         pre = [v for k, v in u.get("Service", []) if k == "ExecStartPre"]
@@ -1604,7 +1606,8 @@ def t_boot_dropins():
         try:
             os.makedirs(d + "/x-tuxwall-lint.service.d")
             with open(d + "/x-tuxwall-lint.service", "w") as f:
-                f.write("[Unit]\nDescription=lint\n[Service]\nType=simple\nExecStart=/bin/true\n")
+                f.write("[Unit]\nDescription=lint\n[Service]\nType=%s\nExecStart=/bin/true\n"
+                        % ("oneshot" if unit.startswith("tuxwall-blocklist") else "simple"))
             shutil.copy(path, d + "/x-tuxwall-lint.service.d/10-tuxwall-boot.conf")
             p = subprocess.run([sa, "verify", "--man=no", d + "/x-tuxwall-lint.service"],
                                capture_output=True, text=True, timeout=60)

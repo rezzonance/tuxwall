@@ -65,6 +65,7 @@ REQUIRED = {
     "./usr/lib/systemd/system/nginx.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
     "./usr/lib/systemd/system/unbound.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
     "./usr/lib/systemd/system/kea-dhcp4-server.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
+    "./usr/lib/systemd/system/tuxwall-blocklist-update.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
     "./usr/local/sbin/tuxwall-wait-lan": "-rwxr-xr-x",
     "./usr/share/tuxwall/unbound/tuxwall-freebind.conf": "-rw-r--r--",
 }
