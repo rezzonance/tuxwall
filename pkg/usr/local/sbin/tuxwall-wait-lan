@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""tuxwall-wait-lan - wait at boot until the LAN interfaces Kea serves are up.
+
+Kea opens its DHCP sockets once at start. On fast hardware it can start
+before the LAN link has its carrier and address ("DHCPSRV_OPEN_SOCKET_FAIL
+... the interface enp6s0 is not running") and then serves no DHCPv4 until
+someone reloads it. kea-dhcp4-server.service runs this helper as
+ExecStartPre (package drop-in 10-tuxwall-boot.conf): it returns as soon as
+every interface is ready = exists, is up and running (carrier, what Kea
+checks) and has its IPv4 address.
+
+Interfaces: the "lan" device and the "opt" devices with DHCP (not
+"dhcp": false) of /etc/tuxwall/interfaces.json; without that file the
+interfaces-config of /etc/kea/kea-dhcp4.conf ("eth1/192.168.1.1" -> eth1,
+"*" ignored). Arguments override both. The address of an interfaces.json
+entry must be present; otherwise any IPv4 address will do.
+
+Never blocks for long and never fails the unit (exit 0 always):
+- at most --timeout seconds (60) during boot, 3 s later (a Kea restart from
+  the dashboard on a running system must not hang);
+- an interface that is up but has no carrier for --carrier-grace seconds
+  (10; 0 after boot) is an unplugged port - not waited for;
+- Kea's own service-sockets retries (installer-written configs) pick up
+  an interface that comes later.
+One summary line goes to the journal.
+
+Usage: tuxwall-wait-lan [--timeout S] [--carrier-grace S] [--interfaces-json F]
+                        [--kea-conf F] [--sysfs DIR] [--ip-json F]
+                        [--uptime S] [IFACE ...]
+  --sysfs, --ip-json, --uptime: fixtures for tests (default: the live system)
+"""
+import argparse
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+import time
+
+INTERFACES_JSON = "/etc/tuxwall/interfaces.json"
+KEA_CONF = "/etc/kea/kea-dhcp4.conf"
+SYSFS = "/sys/class/net"
+BOOT_PHASE = 300          # seconds of uptime that still count as "booting"
+LATE_TIMEOUT = 3.0
+IFF_UP = 0x1
+IFF_RUNNING = 0x40
+POLL = 0.5
+
+
+def _strip_comments(text):
+    """Kea accepts //, # and /* */ comments; json does not."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i) or c == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def targets_from_interfaces_json(path):
+    """[(device, ipv4 address or None)] of lan + DHCP-serving opt entries."""
+    with open(path) as f:
+        data = json.load(f)
+    out = []
+    entries = [data.get("lan")] + list(data.get("opt") or [])
+    for e in entries:
+        if not isinstance(e, dict) or not e.get("device") or e.get("dhcp") is False:
+            continue
+        addr = None
+        try:
+            addr = str(ipaddress.ip_interface(str(e.get("address") or "")).ip)
+            if ":" in addr:
+                addr = None
+        except ValueError:
+            addr = None
+        out.append((str(e["device"]), addr))
+    return out
+
+
+def targets_from_kea(path):
+    with open(path) as f:
+        data = json.loads(_strip_comments(f.read()))
+    names = (((data.get("Dhcp4") or {}).get("interfaces-config") or {}).get("interfaces") or [])
+    out = []
+    for n in names:
+        dev = str(n).split("/", 1)[0].strip()
+        if dev and dev != "*" and dev not in [d for d, _ in out]:
+            out.append((dev, None))
+    return out
+
+
+def targets(args):
+    if args.iface:
+        return [(i, None) for i in args.iface], "arguments"
+    for src, fn in ((args.interfaces_json, targets_from_interfaces_json), (args.kea_conf, targets_from_kea)):
+        try:
+            t = fn(src)
+        except (OSError, ValueError, AttributeError, TypeError):
+            continue
+        if t:
+            return t, src
+    return [], ""
+
+
+class LiveProbe:
+    """Interface state from sysfs + `ip -j -4 addr` (or fixtures)."""
+
+    def __init__(self, sysfs=SYSFS, ip_json=None):
+        self.sysfs, self.ip_json = sysfs, ip_json
+
+    def addresses(self):
+        try:
+            if self.ip_json:
+                with open(self.ip_json) as f:
+                    raw = f.read()
+            else:
+                raw = subprocess.run(["ip", "-j", "-4", "addr", "show"], capture_output=True,
+                                     text=True, timeout=5).stdout
+            data = json.loads(raw or "[]")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return {}
+        out = {}
+        for link in data if isinstance(data, list) else []:
+            for a in link.get("addr_info") or []:
+                if a.get("family") == "inet" and a.get("local"):
+                    out.setdefault(link.get("ifname"), set()).add(a["local"])
+        return out
+
+    def flags(self, dev):
+        """IFF_UP from sysfs flags, IFF_RUNNING as the kernel reports it to Kea
+        (getifaddrs): operstate up or unknown. None: no such interface."""
+        try:
+            with open(os.path.join(self.sysfs, dev, "flags")) as f:
+                flags = int(f.read().strip(), 16) & ~IFF_RUNNING
+        except (OSError, ValueError):
+            return None
+        try:
+            with open(os.path.join(self.sysfs, dev, "operstate")) as f:
+                if f.read().strip() in ("up", "unknown"):
+                    flags |= IFF_RUNNING
+        except OSError:
+            pass
+        return flags
+
+
+def state(probe, dev, want, addrs):
+    """ready | missing | down | no-carrier | no-ipv4"""
+    flags = probe.flags(dev)
+    if flags is None:
+        return "missing"
+    if not flags & IFF_UP:
+        return "down"
+    if not flags & IFF_RUNNING:
+        return "no-carrier"
+    have = addrs.get(dev) or set()
+    if not have or (want and want not in have):
+        return "no-ipv4"
+    return "ready"
+
+
+def wait(tgts, probe, timeout, grace, clock=time.monotonic, sleep=time.sleep):
+    """-> (ready, skipped, pending {dev: state}, seconds waited)"""
+    t0 = clock()
+    no_carrier_since = {}
+    while True:
+        now = clock()
+        addrs = probe.addresses()
+        ready, skipped, pending = [], [], {}
+        for dev, want in tgts:
+            st = state(probe, dev, want, addrs)
+            if st == "no-carrier":
+                no_carrier_since.setdefault(dev, now)
+                if now - no_carrier_since[dev] >= grace:
+                    skipped.append(dev)
+                    continue
+            else:
+                no_carrier_since.pop(dev, None)
+            if st == "ready":
+                ready.append(dev)
+            else:
+                pending[dev] = st
+        if not pending or now - t0 >= timeout:
+            return ready, skipped, pending, now - t0
+        sleep(POLL)
+
+
+def uptime():
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+def summary(ready, skipped, pending, waited, src):
+    parts = []
+    if ready:
+        parts.append("%s ready" % ", ".join(ready))
+    if skipped:
+        parts.append("%s: no carrier (unplugged?) - not waited for" % ", ".join(skipped))
+    if pending:
+        parts.append("still not ready after %.0f s: %s - starting Kea anyway" % (
+            waited, ", ".join("%s (%s)" % (d, s) for d, s in pending.items())))
+    head = "tuxwall-wait-lan: "
+    if not pending:
+        head += "after %.1f s: " % waited
+    return head + "; ".join(parts) + (" [from %s]" % src if src else "")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(add_help=True)
+    ap.add_argument("--timeout", type=float, default=60.0)
+    ap.add_argument("--carrier-grace", type=float, default=10.0)
+    ap.add_argument("--interfaces-json", default=INTERFACES_JSON)
+    ap.add_argument("--kea-conf", default=KEA_CONF)
+    ap.add_argument("--sysfs", default=SYSFS)
+    ap.add_argument("--ip-json")
+    ap.add_argument("--uptime", type=float)
+    ap.add_argument("iface", nargs="*")
+    try:
+        args = ap.parse_args(argv)
+    except SystemExit:
+        return 0
+    try:
+        tgts, src = targets(args)
+        if not tgts:
+            print("tuxwall-wait-lan: no LAN interfaces found (interfaces.json / Kea config) - not waiting")
+            return 0
+        up = uptime() if args.uptime is None else args.uptime
+        timeout, grace = max(0.0, args.timeout), max(0.0, args.carrier_grace)
+        if up >= BOOT_PHASE:
+            timeout, grace = min(timeout, LATE_TIMEOUT), 0.0
+        ready, skipped, pending, waited = wait(tgts, LiveProbe(args.sysfs, args.ip_json), timeout, grace)
+        print(summary(ready, skipped, pending, waited, src))
+    except Exception as e:   # never fail kea-dhcp4-server's start
+        print("tuxwall-wait-lan: %s - not waiting" % e)
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

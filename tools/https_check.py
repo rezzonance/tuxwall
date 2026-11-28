@@ -699,9 +699,17 @@ def t_real_nginx():
         gone = H.render_snippet(b.env, dec(listen=LISTEN_ADDRS + ["192.0.2.77"]), dict(H.SETTINGS_DEFAULT))
         rc, err = put(gone)
         check(rc == 0, "nginx -t: a listed address missing on the box does not break nginx (%s)" % err[-160:])
-        # ... without them nginx would have to bind it and fail
+        # ... without them nginx would have to bind it and fail - unless the host
+        # allows non-local binds (TuxWall 3.4.0 sets net.ipv4.ip_nonlocal_bind=1)
         rc, err = put(re.sub(r"(?m)^listen (443|\[::\]:443) ssl;\n", "", gone))
-        check(rc != 0 and "bind()" in err, "nginx -t: same without the wildcard sockets fails (%s)" % err[-100:])
+        try:
+            nonlocal_bind = open("/proc/sys/net/ipv4/ip_nonlocal_bind").read().strip() == "1"
+        except OSError:
+            nonlocal_bind = False
+        if nonlocal_bind:
+            check(rc == 0, "nginx -t: without the wildcard sockets, ip_nonlocal_bind=1 binds it anyway (%s)" % err[-100:])
+        else:
+            check(rc != 0 and "bind()" in err, "nginx -t: same without the wildcard sockets fails (%s)" % err[-100:])
         rc, err = put(raw)
         check(rc == 0, "nginx -t: back to the refresh() render")
         # what the detection prevents: a second default_server on the same

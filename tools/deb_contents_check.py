@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Built .deb listing: files 3.3.5 moved into the package (and the 3.3.6
-HTTPS helper/units, the 3.3.7 device-monitoring engine/units, the first-boot wizard) are there with
+HTTPS helper/units, the 3.3.7 device-monitoring engine/units, the first-boot wizard,
+the 3.4.0 boot-race sysctl file, drop-ins and wait-lan helper) are there with
 the right modes, files it moved out and
 generated per-router files (HTTPS snippet, settings, keys) are absent.
 
@@ -59,6 +60,13 @@ REQUIRED = {
     # first-boot setup wizard (netinstall / VM images; the unit is never enabled by the package)
     "./usr/local/sbin/tuxwall-setup": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-setup@.service": "-rw-r--r--",
+    # boot races (3.4.0): package files, not conffiles
+    "./usr/lib/sysctl.d/60-tuxwall-nonlocal-bind.conf": "-rw-r--r--",
+    "./usr/lib/systemd/system/nginx.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
+    "./usr/lib/systemd/system/unbound.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
+    "./usr/lib/systemd/system/kea-dhcp4-server.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
+    "./usr/local/sbin/tuxwall-wait-lan": "-rwxr-xr-x",
+    "./usr/share/tuxwall/unbound/tuxwall-freebind.conf": "-rw-r--r--",
 }
 ABSENT = (
     "./etc/rsyslog.d/45-tuxwall-unbound.conf",   # postinst-owned since 3.3.5
@@ -68,6 +76,7 @@ ABSENT = (
     "./etc/tuxwall/tls/",                        # per-router CA + keys, generated on the box
     "./etc/tuxwall/devices/",                    # admin overlays + the abuse.ch key, written on the box
     "./var/lib/tuxwall/",                        # runtime state (device monitoring, feeds) never shipped
+    "./etc/unbound/unbound.conf.d/tuxwall-freebind.conf",   # postinst-managed (unbound transaction)
 )
 
 

@@ -23,6 +23,7 @@ case "$1" in
   purge)
     rm -f /etc/unbound/unbound.conf.d/99-blocklists.conf
     rm -f /etc/unbound/unbound.conf.d/router-dns.conf
+    rm -f /etc/unbound/unbound.conf.d/tuxwall-freebind.conf
     rm -f /etc/nginx/sites-enabled/tuxwall
     # generated HTTPS include (the CA/certificates in /etc/tuxwall/tls stay,
     # like the rest of /etc/tuxwall: devices that trust the CA keep working

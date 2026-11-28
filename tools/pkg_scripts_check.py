@@ -67,6 +67,17 @@ a fake `systemctl` (first in PATH, records its calls) and a temp marker:
   /var/log/tuxwall/<kind>-<date>.log (0640, 10 kept); every helper returns
   0 on bad input; an early stop keeps its exit code and shows the step;
   the old footer (<this-host>, llm.json, ...) is gone.
+- boot races (3.4.0): nginx/unbound/kea drop-ins (Restart=on-failure,
+  RestartSec=5, a start limit; Kea's ExecStartPre=-tuxwall-wait-lan), unit
+  lint (systemd-analyze verify on a stub unit); the nonlocal-bind sysctl
+  file and nonlocal_bind_apply (an /etc override wins, never fails);
+  unbound_freebind_install (managed fragment inside the unbound transaction,
+  gated by unbound-checkconf, idempotent); kea_retry_migration (socket
+  retries only for installer-written configs without them, -t + backup, no
+  Kea restart, idempotent; installer/postinst fresh configs carry the same
+  values); tuxwall-wait-lan on a fake clock (late LAN, missing VLAN,
+  unplugged port + carrier grace, address match, timeout) and end to end
+  on sysfs/ip fixtures (3 s cap after boot, exit 0 always).
 """
 import json
 import os
@@ -1536,6 +1547,419 @@ def t_ui():
         shutil.rmtree(d, ignore_errors=True)
 
 
+# ── boot races (3.4.0) ───────────────────────────────────────────────────────
+PKG = os.path.join(ROOT_DIR, "pkg")
+WAIT_LAN = os.path.join(PKG, "usr", "local", "sbin", "tuxwall-wait-lan")
+DROPINS = {u: os.path.join(PKG, "usr", "lib", "systemd", "system", u + ".d", "10-tuxwall-boot.conf")
+           for u in ("nginx.service", "unbound.service", "kea-dhcp4-server.service")}
+
+
+def ini(text):
+    """systemd unit text -> {section: [(key, value)]} (comments/blank lines dropped)"""
+    out, sec = {}, None
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith(("#", ";")):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            sec = s[1:-1]
+            out.setdefault(sec, [])
+            continue
+        k, _, v = s.partition("=")
+        out.setdefault(sec, []).append((k.strip(), v.strip()))
+    return out
+
+
+def t_boot_dropins():
+    allowed = {"Unit": {"StartLimitIntervalSec", "StartLimitBurst"},
+               "Service": {"Restart", "RestartSec", "ExecStartPre", "TimeoutStartSec"}}
+    for unit, path in DROPINS.items():
+        check(os.path.isfile(path), "boot drop-in shipped: %s" % path)
+        if not os.path.isfile(path):
+            continue
+        u = ini(open(path).read())
+        kv = {k: v for sec in u.values() for k, v in sec}
+        check(set(u) <= set(allowed) and all(k in allowed[s] for s in u for k, _ in u[s]),
+              "%s drop-in: only known [Unit]/[Service] keys (%s)" % (unit, u))
+        check(kv.get("Restart") == "on-failure" and kv.get("RestartSec") == "5",
+              "%s: Restart=on-failure, RestartSec=5" % unit)
+        check(kv.get("StartLimitIntervalSec") == "300" and kv.get("StartLimitBurst") == "10",
+              "%s: a sane start limit (10 in 5 min, never an endless loop)" % unit)
+        pre = [v for k, v in u.get("Service", []) if k == "ExecStartPre"]
+        if unit.startswith("kea"):
+            check(pre == ["-/usr/local/sbin/tuxwall-wait-lan"], "kea: ExecStartPre=-tuxwall-wait-lan (never fails the start)")
+            check(int(kv.get("TimeoutStartSec", "0")) > 60 + 10, "kea: start timeout above the helper's 60 s")
+        else:
+            check(not pre, "%s: no ExecStartPre" % unit)
+    # unbound: the /etc resilience override (no start limit) must sort after the package drop-in
+    check(sorted(["10-tuxwall-boot.conf", "tuxwall-resilience.conf"])[-1] == "tuxwall-resilience.conf",
+          "unbound: tuxwall-resilience.conf still wins over the package drop-in")
+    # unit lint: systemd-analyze verify on a stub unit carrying each drop-in
+    sa = shutil.which("systemd-analyze")
+    if not sa:
+        print("NOTE: systemd-analyze not found - unit lint skipped")
+        return
+    for unit, path in DROPINS.items():
+        d = tempfile.mkdtemp(prefix="pkg-unitlint-")
+        try:
+            os.makedirs(d + "/x-tuxwall-lint.service.d")
+            with open(d + "/x-tuxwall-lint.service", "w") as f:
+                f.write("[Unit]\nDescription=lint\n[Service]\nType=simple\nExecStart=/bin/true\n")
+            shutil.copy(path, d + "/x-tuxwall-lint.service.d/10-tuxwall-boot.conf")
+            p = subprocess.run([sa, "verify", "--man=no", d + "/x-tuxwall-lint.service"],
+                               capture_output=True, text=True, timeout=60)
+            bad = [l for l in (p.stdout + p.stderr).splitlines() if d in l]
+            check(p.returncode == 0 and not bad, "unit lint %s: %s" % (unit, bad or p.returncode))
+        finally:
+            shutil.rmtree(d)
+
+
+def t_nonlocal_bind():
+    shipped = os.path.join(PKG, "usr", "lib", "sysctl.d", "60-tuxwall-nonlocal-bind.conf")
+    kv = {}
+    for line in open(shipped).read().splitlines():
+        if line.strip() and not line.lstrip().startswith(("#", ";")):
+            k, _, v = line.partition("=")
+            kv[k.strip()] = v.strip()
+    check(kv == {"net.ipv4.ip_nonlocal_bind": "1", "net.ipv6.ip_nonlocal_bind": "1"},
+          "sysctl file: ip_nonlocal_bind=1 for IPv4 + IPv6 only (%s)" % kv)
+    check(not os.path.exists(os.path.join(PKG, "etc", "sysctl.d")), "sysctl file is a package file, not a conffile")
+    fns = "".join(m.group(0) for m in re.finditer(r"^NONLOCAL_SYSCTL=\S+\n", SRC, re.M)) + func("nonlocal_bind_apply")
+    check("nonlocal_bind_apply()" in fns and "NONLOCAL_SYSCTL=60-tuxwall-nonlocal-bind.conf" in fns,
+          "postinst defines nonlocal_bind_apply")
+    d = tempfile.mkdtemp(prefix="pkg-sysctl-")
+    try:
+        fakebin(d, {"sysctl": '#!/bin/sh\necho "sysctl $*" >> "$FAKE_LOG"\nexit "${FAKE_SYSCTL_RC:-0}"\n'})
+        r = d + "/root"
+        rc, calls, out, err = bash_run(d, fns + 'nonlocal_bind_apply "$R"', {"R": r})
+        check(rc == 0 and "missing" in out and calls == [], "nonlocal bind: no file -> note, nothing applied (%s)" % out)
+        os.makedirs(r + "/usr/lib/sysctl.d")
+        shutil.copy(shipped, r + "/usr/lib/sysctl.d/")
+        rc, calls, out, err = bash_run(d, fns + 'nonlocal_bind_apply "$R"', {"R": r})
+        check(rc == 0 and calls == ["sysctl -q -p %s/usr/lib/sysctl.d/60-tuxwall-nonlocal-bind.conf" % r]
+              and "applied" in out, "nonlocal bind: package file applied with sysctl -p (%s %s)" % (calls, out))
+        os.makedirs(r + "/etc/sysctl.d")
+        open(r + "/etc/sysctl.d/60-tuxwall-nonlocal-bind.conf", "w").write("net.ipv6.ip_nonlocal_bind = 0\n")
+        rc, calls, out, err = bash_run(d, fns + 'nonlocal_bind_apply "$R"', {"R": r})
+        check(calls == ["sysctl -q -p %s/etc/sysctl.d/60-tuxwall-nonlocal-bind.conf" % r],
+              "nonlocal bind: an /etc override of the same name wins (%s)" % calls)
+        rc, calls, out, err = bash_run(d, fns + 'nonlocal_bind_apply "$R"', {"R": r, "FAKE_SYSCTL_RC": "1"})
+        check(rc == 0 and "WARNING" in out, "nonlocal bind: a sysctl failure is a warning, never fails (%s)" % out)
+    finally:
+        shutil.rmtree(d)
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    check('$(nonlocal_bind_apply)' in body and body.index("$(nonlocal_bind_apply)") < body.index('step 7 '),
+          "configure applies nonlocal bind before nginx is (re)loaded")
+    check(re.search(r"chmod 755 [^\n]*\\\n[^\n]*/usr/local/sbin/tuxwall-wait-lan", body) is not None,
+          "configure: exec-bit insurance for tuxwall-wait-lan")
+    dr = body.index("systemctl daemon-reload")
+    check(dr < body.index('step 2 ') and dr < body.index("$(unbound_apply)"),
+          "configure: daemon-reload (package drop-ins) in step 1, before any unit restart")
+
+
+def t_unbound_freebind():
+    shipped = os.path.join(PKG, "usr", "share", "tuxwall", "unbound", "tuxwall-freebind.conf")
+    text = open(shipped).read()
+    body_lines = [l.strip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    check(body_lines == ["server:", "ip-freebind: yes"], "freebind fragment: server: ip-freebind: yes (%s)" % body_lines)
+    if shutil.which("unbound-checkconf"):
+        p = subprocess.run(["unbound-checkconf", shipped], capture_output=True, text=True, timeout=30)
+        check(p.returncode == 0, "unbound-checkconf accepts the freebind fragment (%s)" % p.stdout.strip())
+    fns = ("".join(m.group(0) for m in re.finditer(r"^UNBOUND_FREEBIND=\S+\n", SRC, re.M))
+           + func("unbound_txn_begin") + func("unbound_backup") + func("unbound_restore") + func("unbound_apply")
+           + func("unbound_freebind_install"))
+    check("unbound_freebind_install()" in fns, "postinst defines unbound_freebind_install")
+    d = tempfile.mkdtemp(prefix="pkg-freebind-")
+    try:
+        fakebin(d, UB_FAKES)
+        r = d + "/root"
+        cd = r + "/etc/unbound/unbound.conf.d"
+        os.makedirs(cd)
+        os.makedirs(r + "/usr/share/tuxwall/unbound")
+        shutil.copy(shipped, r + "/usr/share/tuxwall/unbound/")
+        dst = cd + "/tuxwall-freebind.conf"
+        go = ('unbound_txn_begin "$D/bk"\nunbound_freebind_install "$R"\n')
+        rc, calls, out, err = bash_run(d, fns + go, {"D": d, "R": r, "UB_DIR": cd})
+        check(rc == 0 and "installed tuxwall-freebind.conf" in out and open(dst).read() == text
+              and os.stat(dst).st_mode & 0o777 == 0o644, "freebind: installed when absent (%s)" % out)
+        rc, calls, out, err = bash_run(d, fns + go, {"D": d, "R": r, "UB_DIR": cd})
+        check(rc == 0 and out == "" and calls == [], "freebind: second run changes nothing (%s)" % out)
+        open(dst, "w").write("server:\n    ip-freebind: no\n")
+        rc, calls, out, err = bash_run(d, fns + go, {"D": d, "R": r, "UB_DIR": cd})
+        check("installed" in out and open(dst).read() == text, "freebind: a changed copy is put back (managed file)")
+        # gated by unbound-checkconf: a rejected config puts the previous state back, no restart
+        os.unlink(dst)
+        open(cd + "/other.conf", "w").write("BROKEN\n")
+        rc, calls, out, err = bash_run(d, fns + go + "unbound_apply\n", {"D": d, "R": r, "UB_DIR": cd})
+        check(rc == 0 and not os.path.exists(dst) and not any(c.startswith("restart") for c in calls)
+              and "NOT restarted" in out, "freebind: checkconf failure -> fragment removed again, unbound not restarted (%s %s)" % (calls, out))
+        os.unlink(cd + "/other.conf")
+        rc, calls, out, err = bash_run(d, fns + go + "unbound_apply\n", {"D": d, "R": r, "UB_DIR": cd})
+        check(rc == 0 and calls[:2] == ["checkconf", "restart unbound"] and os.path.exists(dst),
+              "freebind: checkconf passes -> restart (%s)" % calls)
+        shutil.rmtree(cd)
+        rc, calls, out, err = bash_run(d, fns + go, {"D": d, "R": r, "UB_DIR": cd})
+        check(rc == 0 and "missing" in out, "freebind: no unbound.conf.d -> note, never fails (%s)" % out)
+    finally:
+        shutil.rmtree(d)
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    i = body.index("$(unbound_freebind_install)")
+    check(body.index("unbound_txn_begin ") < i < body.index("$(unbound_apply)"),
+          "configure: freebind fragment inside the unbound transaction (before unbound_apply)")
+    postrm = open(os.path.join(PKG, "DEBIAN", "postrm")).read()
+    check("rm -f /etc/unbound/unbound.conf.d/tuxwall-freebind.conf" in postrm.split("purge)")[-1],
+          "postrm purge removes the freebind fragment")
+
+
+def t_kea_retry():
+    sys.path.insert(0, os.path.join(ROOT_DIR, "www", "includes"))
+    sys.dont_write_bytecode = True
+    import kea_conf as K
+    consts = "".join(m.group(0) for m in re.finditer(r"^KEA_[A-Z_]+=\S+\n", SRC, re.M))
+    fns = consts + func("kea_retry_migration")
+    check("kea_retry_migration()" in fns, "postinst defines kea_retry_migration")
+    retries = int(re.search(r"^KEA_SOCKET_RETRIES=(\d+)", consts, re.M).group(1))
+    wait = int(re.search(r"^KEA_SOCKET_RETRY_WAIT=(\d+)", consts, re.M).group(1))
+    check(30 <= retries * wait / 1000 <= 1800, "retries cover a slow switch, not forever (%d x %d ms)" % (retries, wait))
+    lib = re.search(r"^KEA_LEASE_CMDS_LIB=(\S+)", consts, re.M).group(1)
+    new_gen = installer_kea_json(lib + ".missing")
+    ic = K.loads(new_gen)["Dhcp4"]["interfaces-config"]
+    check(ic.get("service-sockets-max-retries") == retries and ic.get("service-sockets-retry-wait-time") == wait,
+          "installer kea_json: socket retries == postinst constants (%s)" % ic)
+    old = K.loads(new_gen)
+    for k in ("service-sockets-max-retries", "service-sockets-retry-wait-time"):
+        old["Dhcp4"]["interfaces-config"].pop(k)
+    head = K.split_header(new_gen)[0]
+    old_gen = head + json.dumps(old, indent=4) + "\n"     # untouched installer file
+    check(K.INSTALLER_MARK in head and "service-sockets" not in old_gen, "fixture: a 3.3.x installer config")
+
+    def box(text=old_gen, mode=0o640):
+        d = sandbox()
+        r = d + "/root"
+        os.makedirs(r + "/etc/kea")
+        os.makedirs(r + "/var/www/html/includes")
+        shutil.copy(os.path.join(ROOT_DIR, "www", "includes", "kea_conf.py"), r + "/var/www/html/includes/")
+        for name, body in (("systemctl", KEA_FAKE_SYSTEMCTL), ("kea-dhcp4", KEA_FAKE_TEST),
+                           ("runuser", KEA_FAKE_RUNUSER)):
+            with open(d + "/bin/" + name, "w") as f:
+                f.write(body)
+            os.chmod(d + "/bin/" + name, 0o755)
+        if text is not None:
+            with open(r + "/etc/kea/kea-dhcp4.conf", "w") as f:
+                f.write(text)
+            os.chmod(r + "/etc/kea/kea-dhcp4.conf", mode)
+        with open(d + "/kea-active", "w") as f:
+            f.write("yes\n")
+        return d
+
+    def go(d, **env):
+        os.environ.update(FAKE_DIR=d, FAKE_ROOT=d + "/root", **env)
+        try:
+            return run(d, fns + 'kea_retry_migration "%s/root"' % d)
+        finally:
+            for k in ["FAKE_DIR", "FAKE_ROOT"] + list(env):
+                os.environ.pop(k, None)
+
+    def conf(d):
+        p = d + "/root/etc/kea/kea-dhcp4.conf"
+        return open(p).read() if os.path.exists(p) else None
+
+    def backups(d):
+        b = d + "/root/var/backups/tuxwall"
+        return sorted(os.listdir(b)) if os.path.isdir(b) else []
+
+    # 1. a 3.3.x installer config: retries added, header kept, -t first, Kea NOT restarted, idempotent
+    d = box()
+    try:
+        rc, calls, out = go(d)
+        txt = conf(d)
+        check(rc == 0 and "socket retries added" in out and "next start" in out, "kea retry: added (%s)" % out)
+        check(K.loads(txt) == K.loads(new_gen), "kea retry: result == the new installer's kea_json output")
+        check(txt.startswith(head) and K.EDIT_MARK not in txt, "kea retry: installer header kept, no edit mark")
+        check(os.stat(d + "/root/etc/kea/kea-dhcp4.conf").st_mode & 0o777 == 0o640, "kea retry: file mode kept")
+        b = backups(d)
+        check(len(b) == 1 and b[0].startswith("kea-dhcp4.conf.pre-socket-retries.")
+              and open(d + "/root/var/backups/tuxwall/" + b[0]).read() == old_gen, "kea retry: backup of the old file")
+        check([c for c in calls if c.startswith("kea-dhcp4 -t ")] and "/root/etc/kea/.tuxwall-kea-retry." in calls[0]
+              and not any(c.startswith(("restart", "reload", "try-restart")) for c in calls),
+              "kea retry: kea-dhcp4 -t on the candidate, Kea not restarted (%s)" % calls)
+        check(os.listdir(d + "/root/etc/kea") == ["kea-dhcp4.conf"], "kea retry: no temp file left")
+        rc, calls, out = go(d)
+        check(rc == 0 and "already set" in out and calls == [] and conf(d) == txt and len(backups(d)) == 1,
+              "kea retry: second run is a no-op (%s %s)" % (out, calls))
+    finally:
+        shutil.rmtree(d)
+    # 2. the owner's own value (also 0 = off) is kept
+    data = K.loads(old_gen)
+    data["Dhcp4"]["interfaces-config"]["service-sockets-max-retries"] = 0
+    d = box(K.dumps(data, head))
+    try:
+        before = conf(d)
+        rc, calls, out = go(d)
+        check("already set" in out and conf(d) == before, "kea retry: an owner's max-retries (0) is kept (%s)" % out)
+    finally:
+        shutil.rmtree(d)
+    # 3. skips: nothing changed, never a restart
+    plain = json.dumps(old, indent=4) + "\n"
+    with_body_comment = old_gen.replace('"valid-lifetime": 7200,', '"valid-lifetime": 7200,  // two hours')
+    for name, kw, env, msg in (
+            ("owner / postinst-written config (no installer header)", {"text": plain}, {}, "not written by the TuxWall installer"),
+            ("no config", {"text": None}, {}, "no config"),
+            ("comments inside the JSON", {"text": with_body_comment}, {}, "comments inside the JSON"),
+            ("kea-dhcp4 -t fails", {}, {"FAKE_KEA_T_FAIL": "1"}, "failed kea-dhcp4 -t"),
+            ("broken JSON", {"text": head + '{"Dhcp4": '}, {}, "not readable")):
+        d = box(**kw)
+        try:
+            before = conf(d)
+            rc, calls, out = go(d, **env)
+            check(rc == 0 and msg in out and conf(d) == before and not backups(d)
+                  and not any(c.startswith("restart") for c in calls)
+                  and (before is None or os.listdir(d + "/root/etc/kea") == ["kea-dhcp4.conf"]),
+                  "kea retry skip (%s): %s %s" % (name, out, calls))
+        finally:
+            shutil.rmtree(d)
+    # 4. the postinst's own fresh config carries the retries; step 13 runs retries before the hook
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    check('"service-sockets-max-retries": $KEA_SOCKET_RETRIES,' in body
+          and '"service-sockets-retry-wait-time": $KEA_SOCKET_RETRY_WAIT' in body,
+          "postinst fresh Kea config has the socket retries")
+    check(body.index("$(kea_retry_migration)") < body.index("$(kea_hook_migration)") < body.index("step 14 "),
+          "configure: socket retries before the hook migration (whose restart picks them up)")
+
+
+def _wait_lan_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("tuxwall_wait_lan", WAIT_LAN)
+    spec = importlib.util.spec_from_loader("tuxwall_wait_lan", loader)
+    m = importlib.util.module_from_spec(spec)
+    loader.exec_module(m)
+    return m
+
+
+class FakeLan:
+    """Timeline fixture: {dev: [(from_second, flags-ish state, addrs)]} on a fake clock."""
+
+    def __init__(self, timeline):
+        self.t, self.timeline, self.polls = 0.0, timeline, 0
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def _at(self, dev):
+        cur = None
+        for start, st, addrs in self.timeline.get(dev, []):
+            if self.t >= start:
+                cur = (st, addrs)
+        return cur
+
+    def addresses(self):
+        self.polls += 1
+        out = {}
+        for dev in self.timeline:
+            cur = self._at(dev)
+            if cur and cur[1]:
+                out[dev] = set(cur[1])
+        return out
+
+    def flags(self, dev):
+        cur = self._at(dev)
+        if cur is None or cur[0] == "missing":
+            return None
+        return {"down": 0x1002, "up": 0x1003, "running": 0x1043}[cur[0]]
+
+
+def t_wait_lan():
+    check(os.access(WAIT_LAN, os.X_OK), "tuxwall-wait-lan is executable in the tree")
+    m = _wait_lan_module()
+    LAN = ("enp6s0", "192.168.1.1")
+    VL = ("enp6s0.10", None)
+    run_ = lambda tl, tg, timeout=60, grace=10: (lambda f: (m.wait(tg, f, timeout, grace, f.clock, f.sleep), f))(FakeLan(tl))
+    # 1. everything up already: returns at once
+    (ready, skipped, pending, waited), f = run_({"enp6s0": [(0, "running", ["192.168.1.1"])],
+                                                "enp6s0.10": [(0, "running", ["192.168.10.1"])]}, [LAN, VL])
+    check(ready == ["enp6s0", "enp6s0.10"] and not skipped and not pending and waited == 0 and f.polls == 1,
+          "wait-lan: all up -> no wait (%s %s)" % (ready, waited))
+    # 2. slow LAN: admin down until 20 s (the lab's simulated slow link), then carrier + address
+    tl = {"enp6s0": [(0, "down", []), (20, "up", []), (22, "running", []), (23, "running", ["192.168.1.1"])]}
+    (ready, skipped, pending, waited), f = run_(tl, [LAN])
+    check(ready == ["enp6s0"] and not pending and 23 <= waited <= 23.5, "wait-lan: waits for a LAN that comes up late (%s)" % waited)
+    # 3. interface missing at first (VLAN created later)
+    tl = {"enp6s0.10": [(5, "running", ["192.168.10.1"])]}
+    (ready, skipped, pending, waited), f = run_(tl, [VL])
+    check(ready == ["enp6s0.10"] and 5 <= waited <= 5.5, "wait-lan: waits for an interface that does not exist yet (%s)" % waited)
+    # 4. an unplugged port (up, no carrier) is not waited for beyond the carrier grace
+    tl = {"enp6s0": [(0, "down", []), (2, "running", ["192.168.1.1"])], "eno1": [(0, "down", []), (1, "up", [])]}
+    (ready, skipped, pending, waited), f = run_(tl, [LAN, ("eno1", None)])
+    check(ready == ["enp6s0"] and skipped == ["eno1"] and not pending and 11 <= waited <= 11.5,
+          "wait-lan: unplugged eno1 skipped after the 10 s carrier grace (%s %s)" % (skipped, waited))
+    # 5. carrier comes back within the grace: waited for
+    tl = {"eno1": [(0, "up", []), (6, "running", ["192.168.2.1"])]}
+    (ready, skipped, pending, waited), f = run_(tl, [("eno1", None)])
+    check(ready == ["eno1"] and not skipped and 6 <= waited <= 6.5, "wait-lan: carrier within the grace is waited for (%s)" % waited)
+    # 6. the address must be the interfaces.json one (another address is not enough)
+    tl = {"enp6s0": [(0, "running", ["192.168.99.1"]), (4, "running", ["192.168.99.1", "192.168.1.1"])]}
+    (ready, skipped, pending, waited), f = run_(tl, [LAN])
+    check(ready == ["enp6s0"] and 4 <= waited <= 4.5, "wait-lan: waits for the configured IPv4 address (%s)" % waited)
+    # 7. never longer than the timeout: down/missing forever -> start anyway, states reported
+    tl = {"enp6s0": [(0, "down", [])]}
+    (ready, skipped, pending, waited), f = run_(tl, [LAN, ("ghost0", None)])
+    check(pending == {"enp6s0": "down", "ghost0": "missing"} and 60 <= waited <= 60.5,
+          "wait-lan: gives up after the timeout (%s %s)" % (pending, waited))
+    s = m.summary(ready, skipped, pending, waited, "x.json")
+    check("starting Kea anyway" in s and "enp6s0 (down)" in s and "ghost0 (missing)" in s, "wait-lan: summary names the states (%s)" % s)
+    # targets: interfaces.json (lan + DHCP opts; not dhcp:false, vpn, wan), Kea conf fallback
+    d = tempfile.mkdtemp(prefix="pkg-waitlan-")
+    try:
+        ij = d + "/interfaces.json"
+        json.dump({"wan": {"device": "enp5s0"}, "lan": {"device": "enp6s0", "address": "192.168.1.1/24"},
+                   "opt": [{"device": "enp6s0.10", "address": "192.168.10.1/24", "dhcp": True},
+                           {"device": "eno2", "address": "10.9.9.1/24", "dhcp": False},
+                           {"device": "eno1", "address": "fd00::1/64"}],
+                   "vpn": [{"device": "wg0", "address": "10.0.0.1/24"}]}, open(ij, "w"))
+        check(m.targets_from_interfaces_json(ij) == [("enp6s0", "192.168.1.1"), ("enp6s0.10", "192.168.10.1"), ("eno1", None)],
+              "wait-lan: interfaces.json targets (%s)" % m.targets_from_interfaces_json(ij))
+        kc = d + "/kea.conf"
+        open(kc, "w").write('// Generated by the TuxWall installer\n{ "Dhcp4": { /* c */ "interfaces-config": '
+                            '{ "interfaces": [ "eth1/192.168.1.1", "eth2", "*", "eth1" ] }, # x\n "valid-lifetime": 1 } }\n')
+        check(m.targets_from_kea(kc) == [("eth1", None), ("eth2", None)], "wait-lan: Kea conf fallback (%s)" % m.targets_from_kea(kc))
+        # end to end (fixtures, after boot: 3 s max, no carrier grace): exit 0, one summary line
+        sysfs = d + "/sys"
+        for dev, flags, oper in (("enp6s0", "0x1003", "up"), ("enp6s0.10", "0x1003", "lowerlayerdown"), ("eno1", "0x1003", "down")):
+            os.makedirs(sysfs + "/" + dev)
+            open(sysfs + "/" + dev + "/flags", "w").write(flags + "\n")
+            open(sysfs + "/" + dev + "/operstate", "w").write(oper + "\n")
+        ipj = d + "/ip.json"
+        json.dump([{"ifname": "enp6s0", "addr_info": [{"family": "inet", "local": "192.168.1.1"}]},
+                   {"ifname": "enp6s0.10", "addr_info": [{"family": "inet", "local": "192.168.10.1"}]}], open(ipj, "w"))
+        base = [sys.executable, WAIT_LAN, "--sysfs", sysfs, "--ip-json", ipj, "--interfaces-json", ij, "--kea-conf", kc]
+        p = subprocess.run(base + ["--uptime", "4000"], capture_output=True, text=True, timeout=30)
+        check(p.returncode == 0 and p.stdout.count("\n") == 1 and "enp6s0 ready" in p.stdout
+              and "enp6s0.10, eno1: no carrier" in p.stdout, "wait-lan e2e after boot: no wait for unplugged ports (%s)" % p.stdout)
+        os.unlink(sysfs + "/enp6s0/operstate")
+        open(sysfs + "/enp6s0/flags", "w").write("0x1002\n")
+        import time as _t
+        t0 = _t.monotonic()
+        p = subprocess.run(base + ["--uptime", "4000"], capture_output=True, text=True, timeout=30)
+        check(p.returncode == 0 and "enp6s0 (down)" in p.stdout and _t.monotonic() - t0 < 6,
+              "wait-lan e2e after boot: a down LAN waits 3 s at most (%s)" % p.stdout)
+        p = subprocess.run(base + ["--uptime", "5", "--timeout", "1", "--carrier-grace", "0"], capture_output=True, text=True, timeout=30)
+        check(p.returncode == 0 and "after 1 s" in p.stdout, "wait-lan e2e at boot: --timeout honoured (%s)" % p.stdout)
+        for bad in (["--timeout", "x"], ["--interfaces-json", d + "/nope", "--kea-conf", d + "/nope"],
+                    ["--interfaces-json", kc, "--kea-conf", ij]):
+            p = subprocess.run([sys.executable, WAIT_LAN, "--sysfs", sysfs, "--ip-json", ipj, "--uptime", "4000"] + bad,
+                               capture_output=True, text=True, timeout=30)
+            check(p.returncode == 0, "wait-lan: never fails the unit (%s -> %d %s)" % (bad, p.returncode, p.stderr[-200:]))
+        p = subprocess.run([sys.executable, WAIT_LAN, "--sysfs", sysfs, "--ip-json", ipj, "--uptime", "4000",
+                            "--interfaces-json", d + "/nope", "--kea-conf", d + "/nope"], capture_output=True, text=True, timeout=30)
+        check("not waiting" in p.stdout, "wait-lan: no interfaces known -> no wait (%s)" % p.stdout)
+    finally:
+        shutil.rmtree(d)
+
+
 def main():
     for p in (POSTINST, PRERM, os.path.join(ROOT_DIR, "pkg", "DEBIAN", "postrm")):
         r = subprocess.run(["bash", "-n", p], capture_output=True, text=True)
@@ -1558,6 +1982,11 @@ def main():
     t_agent_password_migration()
     t_devicewatch_setup()
     t_quarantine_unit()
+    t_boot_dropins()
+    t_nonlocal_bind()
+    t_unbound_freebind()
+    t_kea_retry()
+    t_wait_lan()
     print("pkg_scripts_check: %d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
 

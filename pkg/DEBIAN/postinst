@@ -656,6 +656,124 @@ PY
   echo "kea: lease_cmds hook added (backup $bak)"
 }
 
+# Kea socket retries for installer-written configs (3.4.0, boot race): Kea
+# opens its DHCP sockets once at start; when the LAN link is not running
+# yet ("the interface enp6s0 is not running") it served no DHCPv4 until a
+# reload. interfaces-config service-sockets-max-retries/-retry-wait-time
+# make Kea retry (it re-detects the interfaces each time). Added to a
+# TuxWall-installer file (header) that has no service-sockets-max-retries
+# (an owner's value, also 0, is kept); hand-written and postinst-written
+# configs are left alone (the fresh postinst config has them built in).
+# kea-dhcp4 -t on the candidate and a backup first. Kea is NOT restarted:
+# the setting only matters when Kea opens its sockets, i.e. at its next
+# start (boot). Idempotent; never fails the postinst.
+KEA_SOCKET_RETRIES=30
+KEA_SOCKET_RETRY_WAIT=10000
+kea_retry_migration() {     # kea_retry_migration [ROOT] -> one status line, never fails
+  local r=${1:-} conf tmp bak user="" rc=0 out
+  conf=$r$KEA_CONF
+  [[ -s $conf ]] || { echo "kea: no config, nothing to do"; return 0; }
+  [[ -f $r$KEA_CONF_PY ]] || { echo "kea: kea_conf.py missing, socket retries not checked"; return 0; }
+  command -v kea-dhcp4 >/dev/null 2>&1 || { echo "kea: kea-dhcp4 not installed, config left as it was"; return 0; }
+  tmp="$(mktemp -p "${conf%/*}" .tuxwall-kea-retry.XXXXXX 2>/dev/null)" || { echo "kea: cannot create a temp file, config left as it was"; return 0; }
+  out="$(PYTHONDONTWRITEBYTECODE=1 python3 - "$r$KEA_CONF_PY" "$conf" "$tmp" "$KEA_SOCKET_RETRIES" "$KEA_SOCKET_RETRY_WAIT" 2>&1 <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("kea_conf", sys.argv[1])
+K = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(K)
+conf, tmp, retries, wait = sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+text = open(conf).read()
+head = K.split_header(text)[0]
+if K.INSTALLER_MARK not in head:
+    sys.exit(4)
+data = K.loads(text)
+d4 = data.get("Dhcp4") if isinstance(data, dict) else None
+ic = d4.get("interfaces-config") if isinstance(d4, dict) else None
+if not isinstance(ic, dict):
+    sys.exit("no Dhcp4 object / interfaces-config")
+if "service-sockets-max-retries" in ic:
+    sys.exit(3)
+if K.body_has_comments(text):
+    sys.exit(5)
+ic["service-sockets-max-retries"] = retries
+ic.setdefault("service-sockets-retry-wait-time", wait)
+if head and not head.endswith("\n"):
+    head += "\n"
+new = head + json.dumps(data, indent=4) + "\n"
+if K.loads(new) != data:
+    sys.exit("round trip mismatch")
+with open(tmp, "w") as f:
+    f.write(new)
+PY
+)" || rc=$?
+  case $rc in
+    0) ;;
+    3) rm -f "$tmp"; echo "kea: socket retries already set"; return 0 ;;
+    4) rm -f "$tmp"; echo "kea: config not written by the TuxWall installer, socket retries left to the owner"; return 0 ;;
+    5) rm -f "$tmp"; echo "kea: config has comments inside the JSON, socket retries not added (add service-sockets-max-retries by hand)"; return 0 ;;
+    *) rm -f "$tmp"; echo "kea: config not readable as Kea JSON, left as it was (${out##*$'\n'})"; return 0 ;;
+  esac
+  chmod --reference="$conf" "$tmp" 2>/dev/null || true
+  chown --reference="$conf" "$tmp" 2>/dev/null || true
+  getent passwd _kea >/dev/null 2>&1 && user=_kea
+  getent passwd kea  >/dev/null 2>&1 && user=${user:-kea}
+  if [[ -n $user ]] && command -v runuser >/dev/null 2>&1; then
+    runuser -u "$user" -- kea-dhcp4 -t "$tmp" >/dev/null 2>&1 || rc=$?
+  else
+    kea-dhcp4 -t "$tmp" >/dev/null 2>&1 || rc=$?
+  fi
+  if (( rc )); then
+    rm -f "$tmp"; echo "kea: config with socket retries failed kea-dhcp4 -t, left as it was"; return 0
+  fi
+  bak=$r$KEA_BACKUP_DIR/kea-dhcp4.conf.pre-socket-retries.$(date +%Y%m%d-%H%M%S)
+  if ! mkdir -p "${bak%/*}" || ! cp -p "$conf" "$bak"; then
+    rm -f "$tmp"; echo "kea: backup failed, config left as it was"; return 0
+  fi
+  mv -f "$tmp" "$conf"
+  echo "kea: socket retries added (${KEA_SOCKET_RETRIES} x $((KEA_SOCKET_RETRY_WAIT / 1000)) s, from Kea's next start; backup $bak)"
+}
+
+# Unbound ip-freebind (3.4.0, boot race): Unbound exited at boot with
+# "can't bind socket: Cannot assign requested address" for an interface:
+# address that was not up yet (wg0, IPv6 DAD). The fragment is
+# TuxWall-managed: written when absent or different from the package copy,
+# recorded with unbound_backup first, so step 6's unbound_apply checks it
+# (unbound-checkconf) and puts the previous state back on a failure.
+UNBOUND_FREEBIND=tuxwall-freebind.conf
+unbound_freebind_install() {   # unbound_freebind_install [ROOT] -> status line ("" unchanged)
+  local r=${1:-} src dst
+  src=$r/usr/share/tuxwall/unbound/$UNBOUND_FREEBIND
+  dst=$r/etc/unbound/unbound.conf.d/$UNBOUND_FREEBIND
+  [[ -f $src ]] || { echo "unbound: $UNBOUND_FREEBIND missing from the package - not installed"; return 0; }
+  [[ -d ${dst%/*} ]] || { echo "unbound: ${dst%/*} missing - $UNBOUND_FREEBIND not installed"; return 0; }
+  cmp -s "$src" "$dst" && return 0
+  unbound_backup "$dst"
+  if install -m 0644 "$src" "$dst" 2>/dev/null; then
+    echo "installed $UNBOUND_FREEBIND (Unbound binds addresses that are not up yet)"
+  else
+    echo "unbound: WARNING: could not write $dst"
+  fi
+  return 0
+}
+
+# Boot races (3.4.0): the package's /usr/lib/sysctl.d file lets nginx,
+# Unbound and Kea bind addresses that are not up yet (IPv6 DAD, wg0 later).
+# systemd-sysctl applies it at every boot; this applies it now (an
+# /etc/sysctl.d override of the same name wins, as at boot).
+NONLOCAL_SYSCTL=60-tuxwall-nonlocal-bind.conf
+nonlocal_bind_apply() {     # nonlocal_bind_apply [ROOT] -> one status line, never fails
+  local r=${1:-} f
+  f=$r/etc/sysctl.d/$NONLOCAL_SYSCTL
+  [[ -e $f ]] || f=$r/usr/lib/sysctl.d/$NONLOCAL_SYSCTL
+  [[ -f $f ]] || { echo "nonlocal bind: $NONLOCAL_SYSCTL missing - not applied"; return 0; }
+  if sysctl -q -p "$f" >/dev/null 2>&1; then
+    echo "nonlocal bind: applied ($f) - services can bind LAN/VPN addresses before they are up"
+  else
+    echo "nonlocal bind: WARNING: sysctl -p $f failed - applies at the next boot"
+  fi
+  return 0
+}
+
 # Unbound config written by this postinst goes in as one transaction (3.3.3;
 # it used to run `unbound-checkconf || true; systemctl restart unbound`, so a
 # rejected config was restarted into a DNS outage). unbound_backup records
@@ -1052,6 +1170,9 @@ case "$1" in
     mkdir -p "$STATE_DIR"
     chmod 755 "$STATE_DIR"
     mkdir -p /etc/tuxwall
+    # the package's drop-ins (/usr/lib/systemd/system/*.service.d) count
+    # from the unit restarts below on
+    systemctl daemon-reload >/dev/null 2>&1 || true
 
     step 2 "Blocklist files for Unbound"
     # Every unbound file written below is backed up first (unbound_backup);
@@ -1097,6 +1218,10 @@ EOF
         echo "   installed $f (was absent)"
       fi
     done
+
+    # ip-freebind (3.4.0, boot race), checked with the rest in step 6
+    _fb_msg="$(unbound_freebind_install)"
+    [[ -n $_fb_msg ]] && echo "   $_fb_msg"
 
     # unbound's block notices: kept out of /var/log/syslog (journald only)
     echo "   $(rsyslog_unbound_rule "${2:-}")"
@@ -1146,7 +1271,9 @@ EOF
 {
   "Dhcp4": {
     "interfaces-config": {
-      "interfaces": [ "$LAN_IF" ]
+      "interfaces": [ "$LAN_IF" ],
+      "service-sockets-max-retries": $KEA_SOCKET_RETRIES,
+      "service-sockets-retry-wait-time": $KEA_SOCKET_RETRY_WAIT
     },
     "valid-lifetime": 7200,
     "renew-timer": 3600,
@@ -1265,6 +1392,8 @@ RADVD
       fi
       sysctl -w "$k=1" >/dev/null 2>&1 || true
     done
+    # services bind LAN/VPN addresses that are not up yet (boot races)
+    echo "   $(nonlocal_bind_apply)"
     # ufw's own sysctl handling must agree (ufw reloads apply these)
     grep -q '^net/ipv4/ip_forward' /etc/ufw/sysctl.conf 2>/dev/null || \
       echo 'net/ipv4/ip_forward=1' >> /etc/ufw/sysctl.conf
@@ -1306,7 +1435,7 @@ RADVD
     # reboot (tuxwall-nat-ensure shipped 644 from 3.2.5 through 3.2.8 -
     # every reboot on those versions silently lost LAN NAT until this fix)
     chmod 755 /usr/local/sbin/tuxwall-nat-ensure /usr/local/sbin/crowdsec_dedupe.py \
-              /usr/local/sbin/system-backup.sh 2>/dev/null || true
+              /usr/local/sbin/system-backup.sh /usr/local/sbin/tuxwall-wait-lan 2>/dev/null || true
     systemctl enable --now tuxwall-nat.service >/dev/null 2>&1 || true
     systemctl restart tuxwall-nat.service >/dev/null 2>&1 || true
     echo "   WAN masquerade: tuxwall-nat service ($WAN_IF)"
@@ -1542,16 +1671,31 @@ PY
       [[ $_bm_msg == *"bouncer-migration: done:"* ]] && ui_change "CrowdSec bouncer: now in nftables mode (full ban durations)"
     fi
 
-    step 13 "Kea DHCP: lease_cmds hook (installer-written configs)"
+    step 13 "Kea DHCP: socket retries and lease_cmds hook (installer-written configs)"
+    # socket retries first: a hook migration restart below picks them up
+    _kea_retry_msg="$(kea_retry_migration)"
+    case $_kea_retry_msg in
+      *"socket retries added"*) echo "   $_kea_retry_msg"; ui_change "Kea DHCP: retries opening its sockets when the LAN comes up late (boot)" ;;
+      *"already set"|*"not written by the TuxWall installer"*|"kea: no config, nothing to do"|*"not installed, config left as it was") ;;
+      *) ui_note "$_kea_retry_msg" ;;
+    esac
+    mkdir -p /var/log/tuxwall
+    printf '%s %s\n' "$(date '+%F %T')" "$_kea_retry_msg" >> /var/log/tuxwall/kea-hook-migration.log 2>/dev/null || true
     _kea_msg="$(kea_hook_migration)"
+    _kea_skip=""
     case $_kea_msg in
       *"hook added"*) echo "   $_kea_msg"; ui_change "Kea DHCP: lease_cmds hook added (leases page)" ;;
-      *"hook already loaded") ui_skip "hook already loaded" "$_kea_msg" ;;
-      *"not written by the TuxWall installer"*) ui_skip "own Kea config, left as it was" "$_kea_msg" ;;
-      "kea: no config, nothing to do") ui_skip "no Kea config" "$_kea_msg" ;;
-      *"not installed, config left as it was") ui_skip "Kea or its lease_cmds library not installed" "$_kea_msg" ;;
+      *"hook already loaded") _kea_skip="hook already loaded" ;;
+      *"not written by the TuxWall installer"*) _kea_skip="own Kea config, left as it was" ;;
+      "kea: no config, nothing to do") _kea_skip="no Kea config" ;;
+      *"not installed, config left as it was") _kea_skip="Kea or its lease_cmds library not installed" ;;
       *) ui_note "$_kea_msg" ;;
     esac
+    if [[ -n $_kea_skip && $_kea_retry_msg == *"socket retries added"* ]]; then
+      echo "   $_kea_msg"
+    elif [[ -n $_kea_skip ]]; then
+      ui_skip "$_kea_skip" "$_kea_msg"
+    fi
     mkdir -p /var/log/tuxwall
     printf '%s %s\n' "$(date '+%F %T')" "$_kea_msg" >> /var/log/tuxwall/kea-hook-migration.log 2>/dev/null || true
 
