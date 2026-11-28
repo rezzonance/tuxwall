@@ -35,6 +35,10 @@ Session 2 (A4/A5/A8/B):
   rules card (#sur-sup-card) on the Sensors pane, the API route;
 - "What to do": guidance rows in the device panel and the Security > Local
   table (shared chevron button + detail row the row cap keeps with its row).
+3.4.0 Backups > Restore: "Restore selected" (was "Preview selected"),
+  "Select all" (filter + service aware) next to "Select none", a visible
+  Restore / Import text button per row, a hint line under the toolbar;
+  restore still goes through the preview + confirm.
 
     python3 tools/ui_structure_check.py
 """
@@ -316,6 +320,41 @@ def main():
           "API: /api/devices/detectors routed (GET admin prefix + POST)")
     for k in ("beaconing", "dns_bypass", "internal_scan"):
         check(re.search(r"\b%s: \"" % k, dev), "devices.js: label for %s" % k)
+
+    # 3.4.0: Backups > Restore - restore is visible (Restore selected, Select all,
+    # per-row Restore button, a hint), still preview + confirm before writing
+    bar = ids.get("bk-sys-multi").parent if ids.get("bk-sys-multi") else None
+    check(bar is not None and "bk-files-toolbar" in bar.cls(), "Restore: #bk-sys-multi in the files toolbar")
+    btns = [c.attrs.get("id") for c in (bar.children if bar else []) if c.tag == "button"]
+    check(btns == ["bk-sys-pick-all", "bk-sys-pick-none", "bk-sys-multi"],
+          "Restore toolbar: Select all, Select none, Restore selected (%r)" % btns)
+    check(re.search(r'id="bk-sys-pick-all"[^>]*>Select all</button>', html)
+          and re.search(r'id="bk-sys-multi"[^>]*>Restore selected</button>', html)
+          and "Preview selected" not in html, "Restore toolbar labels (no \"Preview selected\" left)")
+    check("before anything is written" in ids["bk-sys-multi"].attrs.get("title", "") if "bk-sys-multi" in ids else False,
+          "Restore selected: tooltip says it shows what changes first")
+    hint = ids.get("bk-sys-restore-hint")
+    sib = bar.parent.children if bar else []
+    check(hint is not None and bar in sib and hint in sib and sib.index(hint) == sib.index(bar) + 1,
+          "Restore: the hint line right under the toolbar")
+    check(re.search(r'id="bk-sys-restore-hint"[^>]*>Pick files or a service, then <b>Restore selected</b> — '
+                    r"you'll see what changes before anything is written\.</p>", html), "Restore hint text")
+    check("Preview selected" not in dash and "`Restore ${n} selected`" in dash and '"Restore selected"' in dash,
+          "dashboard.js: Restore N selected label")
+    m = re.search(r"function bkRestoreBtn\(f, name\) \{(.*?)\n  \}", dash, re.S)
+    rb = m.group(1) if m else ""
+    check('"Import as firewall snapshot (preview first)"' in rb and "<span>${fw ? \"Import\" : \"Restore\"}</span>" in rb
+          and "bk-file-rst" in rb and "ICONS.backup" in rb and "before anything is written" in rb,
+          "row action: visible Restore / Import text button with the icon, firewall wording kept")
+    check("${bkRestoreBtn(f, data.backup)}" in dash and 'e.target.closest(".bk-file-rst");' in dash
+          and "await previewBkRestore(rst.dataset.name, rst.dataset.file)" in dash,
+          "row Restore opens the preview (nothing is written before it)")
+    m = re.search(r"function bkPickable\(\) \{(.*?)\n  \}", dash, re.S)
+    check(m and '!c.closest("tr").hidden' in m.group(1) and "c.dataset.svc === svc" in m.group(1)
+          and "els.bkSysPickAll.addEventListener(\"click\"" in dash,
+          "Select all: rows the filter shows, only the chosen service's")
+    check(re.search(r"els\.bkSysMulti\.addEventListener\(\"click\", previewBkMulti\)", dash)
+          and 'data-bk-act="applymany"' in dash, "Restore selected still previews first, applies on confirm")
 
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",

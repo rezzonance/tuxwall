@@ -372,6 +372,7 @@
     bkUsbCheck: document.getElementById("bk-usb-check"),
     bkUsbFiles: document.getElementById("bk-usb-files"),
     bkSysSvc: document.getElementById("bk-sys-svc"),
+    bkSysPickAll: document.getElementById("bk-sys-pick-all"),
     bkSysPickNone: document.getElementById("bk-sys-pick-none"),
     bkSysMulti: document.getElementById("bk-sys-multi"),
     bkSysIntegrity: document.getElementById("bk-sys-integrity"),
@@ -8822,6 +8823,7 @@
         : `${rows.length} file${rows.length === 1 ? "" : "s"}`;
     }
     if (els.bkSysFilesEmpty) els.bkSysFilesEmpty.hidden = !(query && rows.length && !shown);
+    updateBkMulti();
   }
 
   function revealBackupContents() {
@@ -8835,11 +8837,33 @@
 
   let bkContents = null;
 
+  // "Select all": the files the filter shows, only the chosen service's when one is picked
+  function bkPickable() {
+    const svc = els.bkSysSvc ? els.bkSysSvc.value : "";
+    return Array.from(els.bkSysFiles.querySelectorAll(".bk-file-chk"))
+      .filter((c) => !c.closest("tr").hidden && (!svc || c.dataset.svc === svc));
+  }
+
   function updateBkMulti() {
-    const n = els.bkSysFiles.querySelectorAll(".bk-file-chk:checked").length;
+    const all = els.bkSysFiles.querySelectorAll(".bk-file-chk");
+    const n = Array.from(all).filter((c) => c.checked).length;
     els.bkSysMulti.disabled = !n;
-    els.bkSysMulti.textContent = n ? `Preview ${n} selected` : "Preview selected";
+    // restore always goes through the preview (what changes) and a confirm
+    els.bkSysMulti.textContent = n ? `Restore ${n} selected` : "Restore selected";
     els.bkSysPickNone.disabled = !n;
+    if (els.bkSysPickAll) {
+      const want = bkPickable();
+      els.bkSysPickAll.disabled = !want.length || (n === want.length && want.every((c) => c.checked));
+    }
+  }
+
+  function bkRestoreBtn(f, name) {
+    const fw = f.kind === "firewall";
+    const title = fw ? "Import as firewall snapshot (preview first)"
+      : "Restore this file: shows exactly what changes before anything is written";
+    if (f.kind === "info") return "";
+    return `<button class="btn btn-sm btn-act bk-file-rst" type="button" title="${esc(title)}" aria-label="${esc(title)}" ` +
+      `data-name="${esc(name)}" data-file="${esc(f.name)}">${ICONS.backup}<span>${fw ? "Import" : "Restore"}</span></button>`;
   }
 
   function renderSystemBackupContents(data) {
@@ -8858,8 +8882,8 @@
         <td>${formatBytes(f.size)}</td>
         <td class="muted">${esc(f.service || "—")}</td>
         <td class="td-right"><div class="bk-acts">
+          ${bkRestoreBtn(f, data.backup)}
           ${actBtn("download", "Download this file", `data-name="${esc(data.backup)}" data-file="${esc(f.name)}"`, "bk-file-dl")}
-          ${f.kind === "info" ? bkPh() : actBtn("backup", f.kind === "firewall" ? "Import as firewall snapshot (preview first)" : "Preview and restore this file", `data-name="${esc(data.backup)}" data-file="${esc(f.name)}"`, "bk-file-restore")}
         </div></td>
       </tr>`).join("") || `<tr><td colspan="4" class="muted bk-empty">No files.</td></tr>`;
     els.bkSysContents.hidden = false;
@@ -9401,7 +9425,7 @@
         window.location.href = url;
         return;
       }
-      const rst = e.target.closest(".bk-file-restore");
+      const rst = e.target.closest(".bk-file-rst");
       if (rst) await previewBkRestore(rst.dataset.name, rst.dataset.file);
     });
     els.bkSysFiles.addEventListener("change", (e) => {
@@ -9414,6 +9438,14 @@
       updateBkMulti();
       setBkSysMsg(`Selected every file of ${svc}. Choose "${els.bkSysMulti.textContent}" to see what would change.`, false);
     });
+    if (els.bkSysPickAll) {
+      els.bkSysPickAll.addEventListener("click", () => {
+        const want = new Set(bkPickable());
+        els.bkSysFiles.querySelectorAll(".bk-file-chk").forEach((c) => { c.checked = want.has(c); });
+        updateBkMulti();
+        if (want.size) setBkSysMsg(`Selected ${want.size} file${want.size === 1 ? "" : "s"}. Choose "${els.bkSysMulti.textContent}" to see what would change.`, false);
+      });
+    }
     els.bkSysPickNone.addEventListener("click", () => {
       els.bkSysFiles.querySelectorAll(".bk-file-chk").forEach((c) => { c.checked = false; });
       els.bkSysSvc.value = "";

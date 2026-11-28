@@ -3668,9 +3668,11 @@
               <select id="bk-sys-svc" aria-label="Select every file of a service"><option value="">Select a service's files…</option></select>
               <span class="toolbar-spacer"></span>
               <span class="muted" id="bk-sys-files-count"></span>
+              <button class="btn btn-sm" id="bk-sys-pick-all" type="button" title="Select every file that matches the filter (and the chosen service)">Select all</button>
               <button class="btn btn-sm" id="bk-sys-pick-none" type="button">Select none</button>
-              <button class="btn btn-sm btn-primary" id="bk-sys-multi" type="button" disabled>Preview selected</button>
+              <button class="btn btn-sm btn-primary" id="bk-sys-multi" type="button" disabled title="Shows exactly what changes before anything is written">Restore selected</button>
             </div>
+            <p class="muted bk-hint bk-restore-hint" id="bk-sys-restore-hint" style="margin:0;padding:8px 14px 0">Pick files or a service, then <b>Restore selected</b> — you'll see what changes before anything is written.</p>
             <div class="table-wrap bk-files-wrap">
               <table class="bk-files">
                 <thead><tr><th>File</th><th>Size</th><th>Service</th><th class="td-right">Actions</th></tr></thead>
@@ -4338,7 +4340,7 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202611282230"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202611282230"></script>
+<script src="/scripts/dashboard.js?v=202611281609"></script>
 <script src="/scripts/enhance.js?v=202611280850"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
