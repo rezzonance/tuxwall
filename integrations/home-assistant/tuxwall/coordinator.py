@@ -29,6 +29,7 @@ from .const import (
 )
 from .summary_data import (
     device_events,
+    health_events,
     normalize_legacy,
     normalize_summary,
     packages_latest,
@@ -160,6 +161,10 @@ class TuxwallCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             fire({"type": "service_down", "service": unit})
         for unit in sorted(set(before_down) - set(now_down)):
             fire({"type": "service_up", "service": unit})
+        # functional health (TuxWall 3.4.0+): running but not serving
+        if self.prev:
+            for payload in health_events(self.prev, data):
+                fire(payload)
 
         # WAN address change (dynamic WANs + IoT VLAN automations key on this)
         wan_now = section(data, "wan") or {}

@@ -245,6 +245,26 @@ def t_device_events():
           and const.EVENT_NEW_DEVICE == "tuxwall_new_device", "coordinator fires the device events")
 
 
+def t_health():
+    # 1.3.2 / TuxWall 3.4.0: functional problems of running services
+    bad = {"key": "health:dhcp:lan0", "unit": "kea-dhcp4-server.service", "severity": "critical",
+           "title": "DHCP is not running on lan0 (LAN)"}
+    with_h = dict(SUMMARY, services=dict(SUMMARY["services"], health=[bad, "junk", {"no": "key"}]))
+    d_ok, d_bad = sd.normalize_summary(SUMMARY), sd.normalize_summary(with_h)
+    check(sd.health_problems(d_ok) == [] and sd.health_problems(d_bad) == [bad],
+          "health: problems read from services.health (junk rows dropped; absent -> [])")
+    check(sd.health_problems(sd.normalize_legacy(LEGACY, now=NOW)) == [], "health: legacy endpoints -> []")
+    check(sd.health_events(d_ok, d_bad) == [{"type": "service_unhealthy", "service": "kea-dhcp4-server.service",
+                                             "check": "health:dhcp:lan0", "title": bad["title"]}]
+          and sd.health_events(d_bad, d_bad) == []
+          and sd.health_events(d_bad, d_ok)[0]["type"] == "service_healthy", "health: unhealthy/healthy events")
+    bsrc = open(os.path.join(HA_DIR, "binary_sensor.py")).read()
+    coord = open(os.path.join(HA_DIR, "coordinator.py")).read()
+    check("not self._down() and not self._health()" in bsrc and "ATTR_HEALTH_PROBLEMS" in bsrc,
+          "core services healthy is off with a health problem (attribute health_problems)")
+    check("health_events(self.prev, data)" in coord, "coordinator fires the health events")
+
+
 def t_packages():
     text = ("Package: tuxwall\nVersion: 3.3.6\nArchitecture: all\nDescription: x\n continued\n\n"
             "Package: tuxwall-doc\nVersion: 9.0\n\n"
@@ -270,7 +290,7 @@ def t_metadata():
                "documentation", "integration_type", "iot_class", "issue_tracker", "loggers", "requirements",
                "version", "quality_scale", "single_config_entry"}
     check(set(man) <= allowed, "manifest keys known (%s)" % sorted(set(man) - allowed))
-    check(man["domain"] == "tuxwall" and man["version"] == "1.3.1" and man["iot_class"] == "local_polling"
+    check(man["domain"] == "tuxwall" and man["version"] == "1.3.2" and man["iot_class"] == "local_polling"
           and re.fullmatch(r"\d+\.\d+\.\d+", man["version"]), "manifest domain/version/iot_class")
     for name, size in (("icon.png", 256), ("icon@2x.png", 512)):
         path = os.path.join(HA_DIR, "brand", name)
@@ -328,7 +348,7 @@ def t_metadata():
               "%s: no blocking I/O helpers" % f)
 
 
-for t in (t_summary_shape, t_legacy_shape, t_device_events, t_packages, t_metadata):
+for t in (t_summary_shape, t_legacy_shape, t_device_events, t_health, t_packages, t_metadata):
     try:
         t()
     except Exception as exc:

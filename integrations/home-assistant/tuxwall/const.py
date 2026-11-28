@@ -35,6 +35,7 @@ RELEASE_URL: Final = "https://github.com/rezzonance/tuxwall/releases/tag/v{versi
 RELEASES_URL: Final = "https://github.com/rezzonance/tuxwall/releases"
 
 ATTR_DOWN_SERVICES: Final = "down_services"
+ATTR_HEALTH_PROBLEMS: Final = "health_problems"
 ATTR_IFNAME: Final = "ifname"
 ATTR_IPV6: Final = "ipv6"
 ATTR_ROLE: Final = "role"

@@ -3980,13 +3980,17 @@
             <input type="checkbox" id="alerts-resolved" checked>
             Notify when an incident resolves
           </label>
+          <label class="alerts-check alerts-wide">
+            <input type="checkbox" id="alerts-webdown" checked>
+            Push when the web server (nginx) is down
+          </label>
         </div>
         <div class="card-toolbar alerts-actions">
           <button class="btn btn-primary" id="alerts-save" type="button">Save alerts</button>
           <button class="btn" id="alerts-test" type="button">Send test</button>
           <span class="muted" id="alerts-msg" role="status" aria-live="polite"></span>
         </div>
-        <p class="muted alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message.</p>
+        <p class="muted alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message. A web server outage is sent as a push only: the dashboard itself is unreachable while nginx is down.</p>
       </div>
 
       <div class="card" id="dev-alerts-card" hidden>
@@ -4340,7 +4344,7 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202611282230"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202611281609"></script>
+<script src="/scripts/dashboard.js?v=202611281710"></script>
 <script src="/scripts/enhance.js?v=202611280850"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>

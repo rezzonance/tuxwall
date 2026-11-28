@@ -511,6 +511,7 @@
     alertsNtfy: document.getElementById("alerts-ntfy"),
     alertsSeverity: document.getElementById("alerts-severity"),
     alertsResolved: document.getElementById("alerts-resolved"),
+    alertsWebDown: document.getElementById("alerts-webdown"),
     alertsSave: document.getElementById("alerts-save"),
     alertsTest: document.getElementById("alerts-test"),
     alertsMsg: document.getElementById("alerts-msg"),
@@ -16530,11 +16531,16 @@
     const meta = resolved
       ? `Resolved ${formatRelative(inc.resolved_at || inc.last_seen)}`
       : `${INCIDENT_SEV_LABEL[sev] || "Info"} · ${formatRelative(inc.last_seen)}${inc.acknowledged ? " · acknowledged" : ""}`;
+    // service health incidents carry short steps (same look as the device "What to do")
+    const steps = !resolved && Array.isArray(inc.steps) && inc.steps.length
+      ? `<div class="dev-guide incident-item-guide"><p class="dev-guide-h"><b>What to do</b></p><ol>${inc.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>`
+      : "";
     return `<div class="incident-item${resolved ? " is-resolved" : ""}" data-sev="${esc(sev)}" data-id="${esc(inc.id)}">
       <span class="incident-dot" aria-hidden="true"></span>
       <div class="incident-item-copy">
         <div class="incident-item-title">${esc(inc.title || "Incident")}</div>
         <div class="incident-item-detail">${esc(inc.detail || "")}</div>
+        ${steps}
         <div class="incident-item-meta">${esc(meta)}</div>
       </div>
       ${ackBtn}
@@ -16600,6 +16606,7 @@
     const l = ["Explain this TuxWall incident: what caused it, is it still a problem, and what should I do?", "",
       "Incident: " + (inc.title || "Incident")];
     if (inc.detail) l.push("Detail: " + inc.detail);
+    if (Array.isArray(inc.steps) && inc.steps.length) l.push("Suggested steps: " + inc.steps.join(" / "));
     l.push("Severity: " + (INCIDENT_SEV_LABEL[sev] || sev) + " · status: " + (inc.status === "active" ? "active" : "resolved") +
       (inc.acknowledged ? " (acknowledged)" : ""));
     l.push("First seen: " + when(inc.first_seen) + " · last seen: " + when(inc.last_seen) +
@@ -16695,6 +16702,7 @@
       els.alertsNtfy.value = c.ntfy_url || "";
       els.alertsSeverity.value = c.min_severity || "warning";
       els.alertsResolved.checked = c.notify_resolved !== false;
+      if (els.alertsWebDown) els.alertsWebDown.checked = c.notify_web_down !== false;
       if (els.alertsHint) {
         els.alertsHint.textContent = (c.webhook_url || c.ntfy_url)
           ? "External notifications configured"
@@ -16717,6 +16725,7 @@
         ntfy_url: els.alertsNtfy.value.trim(),
         min_severity: els.alertsSeverity.value,
         notify_resolved: !!els.alertsResolved.checked,
+        notify_web_down: els.alertsWebDown ? !!els.alertsWebDown.checked : true,
       });
       if (!d.ok) throw new Error(d.error || "Save failed");
       if (els.alertsHint) {

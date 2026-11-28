@@ -83,6 +83,11 @@ except Exception as _exc:  # findings are shown without "What to do" without it
     print("tuxwall: devicewatch_guidance module unavailable: %r" % _exc, flush=True)
     _dg = None
 try:
+    import svc_health as _svch
+except Exception as _exc:  # only the systemd service checks raise incidents without it
+    print("tuxwall: svc_health module unavailable: %r" % _exc, flush=True)
+    _svch = None
+try:
     import quarantine as _qm
 except Exception as _exc:  # quarantine routes answer 503 without it
     print("tuxwall: quarantine module unavailable: %r" % _exc, flush=True)
@@ -22021,7 +22026,10 @@ def _integ_services():
             "units": [{"unit": u, "active": by_unit[u].get("active"), "sub": by_unit[u].get("sub"),
                        "desc": by_unit[u].get("desc")}
                       for u in INTEGRATION_CORE_UNITS if u in by_unit],
-            "failed": sum(1 for s in services if s.get("active") == "failed")}
+            "failed": sum(1 for s in services if s.get("active") == "failed"),
+            # 3.4.0: functional problems of active units (Kea without a DHCP
+            # socket, Unbound not answering); HA 1.3.2 counts them as unhealthy
+            "health": _svc_health_problems()}
 
 
 def _integ_security():
@@ -23755,6 +23763,9 @@ def build_incidents(limit=120):
         limit = 120
     with _INCIDENT_LOCK:
         items = _load_incidents()
+    # push-only incidents (web server down) are recorded for dedupe and the
+    # [RESOLVED] push, not shown: the bell is unreachable while they last
+    items = [i for i in items if not i.get("push_only")]
     items.sort(key=lambda i: i.get("last_seen", 0), reverse=True)
     active = [i for i in items if i.get("status") == "active"]
     unack = [i for i in active if not i.get("acknowledged")]
@@ -23819,6 +23830,7 @@ def _alert_config_defaults():
         "ntfy_url": "",
         "min_severity": "warning",
         "notify_resolved": True,
+        "notify_web_down": True,
     }
 
 
@@ -23832,6 +23844,7 @@ def _load_alert_config():
         cfg["min_severity"] = "warning"
     cfg["enabled"] = bool(cfg.get("enabled", True))
     cfg["notify_resolved"] = bool(cfg.get("notify_resolved", True))
+    cfg["notify_web_down"] = bool(cfg.get("notify_web_down", True))
     return cfg
 
 
@@ -23853,6 +23866,7 @@ def save_alert_config(body):
     cfg = _load_alert_config()
     cfg["enabled"] = bool(body.get("enabled", cfg["enabled"]))
     cfg["notify_resolved"] = bool(body.get("notify_resolved", cfg["notify_resolved"]))
+    cfg["notify_web_down"] = bool(body.get("notify_web_down", cfg["notify_web_down"]))
     cfg["webhook_url"] = _clean_alert_url(body.get("webhook_url", cfg["webhook_url"]))
     cfg["ntfy_url"] = _clean_alert_url(body.get("ntfy_url", cfg["ntfy_url"]), allow_bare_ntfy=True)
     sev = (body.get("min_severity") or cfg["min_severity"]).strip().lower()
@@ -23887,6 +23901,9 @@ def _dispatch_alert(cfg, incident, transition, force=False, priority=None):
         title = ("[%s] %s" % (incident.get("severity", "info").upper(), incident.get("title", "TuxWall incident")))
     # the stored detail describes the problem ("... is not active"): not for the all-clear
     detail = "This problem has cleared." if transition == "resolved" else incident.get("detail", "")
+    steps = incident.get("steps") if transition != "resolved" else None
+    if isinstance(steps, list) and steps:
+        detail += "\nWhat to do:\n" + "\n".join("%d. %s" % (n, st) for n, st in enumerate(steps[:4], 1))
     text = "%s\n%s\n%s" % (title, detail, time.strftime("%Y-%m-%d %H:%M:%S"))
 
     ntfy_url = cfg.get("ntfy_url", "")
@@ -24662,7 +24679,52 @@ def _incident_conditions():
     except Exception:
         pass
 
+    # --- Functional service health (Kea sockets, Unbound answers, nginx) ---
+    try:
+        desired.update(_svc_health_conditions())
+    except Exception as exc:
+        print("[incidents] service health: %r" % (exc,), flush=True)
+
     return desired
+
+
+# Kea / Unbound / nginx checked by what they do, not by systemd's view
+# (svc_health.py): once per minute from the incident monitor, ignored for
+# 120 s after boot or a (re)start, an incident after two failed runs in a
+# row, resolved (with the [RESOLVED] push) on the first healthy run. The
+# web server problem is push-only (Settings > Alerts, default on).
+_SVC_HEALTH = None           # svc_health.Monitor, created on the first check
+_SVC_HEALTH_LOCK = threading.Lock()
+
+
+def _svc_health_conditions():
+    global _SVC_HEALTH
+    if _svch is None:
+        return {}
+    web = bool(_load_alert_config().get("notify_web_down", True))
+    with _SVC_HEALTH_LOCK:
+        if _SVC_HEALTH is None:
+            _SVC_HEALTH = _svch.Monitor()
+        active = _SVC_HEALTH.step(_svch.Env(), web_push=web)
+    return {key: p.incident() for key, p in active.items()}
+
+
+def svc_health_status():
+    """Last run of the service health checks (rows per interface/address)."""
+    if _SVC_HEALTH is None:
+        return {"ok": False, "error": "svc_health module unavailable" if _svch is None else "not checked yet"}
+    with _SVC_HEALTH_LOCK:
+        return dict(_SVC_HEALTH.status(), ok=True)
+
+
+def _svc_health_problems():
+    """Active Kea/Unbound health problems for the integration summary."""
+    if _SVC_HEALTH is None:
+        return []
+    with _SVC_HEALTH_LOCK:
+        active = dict(_SVC_HEALTH.active)
+    return [{"key": k, "unit": p.unit, "severity": p.severity, "title": p.title}
+            for k, p in sorted(active.items()) if not p.push_only]
 
 
 def _reconcile_incidents(desired):
@@ -24672,14 +24734,25 @@ def _reconcile_incidents(desired):
         items = _load_incidents()
         active = {i.get("key"): i for i in items if i.get("status") == "active"}
         changed = False
-        for key, (severity, title, detail) in desired.items():
+        for key, cond in desired.items():
+            # (severity, title, detail[, extras]): extras {"steps": [...],
+            # "push_only": bool} from the service health checks
+            severity, title, detail = cond[:3]
+            extras = cond[3] if len(cond) > 3 and isinstance(cond[3], dict) else {}
+            steps = [str(x) for x in (extras.get("steps") or [])][:4]
+            push_only = bool(extras.get("push_only"))
             inc = active.get(key)
             if inc:
                 if (inc.get("severity") != severity or inc.get("title") != title
-                        or inc.get("detail") != detail or now - inc.get("last_seen", 0) > 300):
+                        or inc.get("detail") != detail or (inc.get("steps") or []) != steps
+                        or now - inc.get("last_seen", 0) > 300):
                     inc["severity"] = severity
                     inc["title"] = title
                     inc["detail"] = detail
+                    if steps:
+                        inc["steps"] = steps
+                    else:
+                        inc.pop("steps", None)
                     inc["last_seen"] = now
                     changed = True
             else:
@@ -24694,6 +24767,10 @@ def _reconcile_incidents(desired):
                     "last_seen": now,
                     "acknowledged": False,
                 }
+                if steps:
+                    inc["steps"] = steps
+                if push_only:
+                    inc["push_only"] = True
                 items.insert(0, inc)
                 opened.append(dict(inc))
                 changed = True

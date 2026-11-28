@@ -15,7 +15,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import summary_data
-from .const import ATTR_DOWN_SERVICES, CORE_SERVICES, DOMAIN
+from .const import ATTR_DOWN_SERVICES, ATTR_HEALTH_PROBLEMS, CORE_SERVICES, DOMAIN
 from .coordinator import TuxwallCoordinator
 from .entity import TuxwallEntity, iso_attributes
 
@@ -114,17 +114,21 @@ class CoreServicesHealthy(TuxwallEntity, BinarySensorEntity):
             if s.get("unit") in CORE_SERVICES and s.get("active") != "active"
         ]
 
+    def _health(self) -> list[dict[str, Any]]:
+        return summary_data.health_problems(self.coordinator.data)
+
     @property
     def available(self) -> bool:
         return super().available and _services_known(self.coordinator)
 
     @property
     def is_on(self) -> bool:
-        return not self._down()
+        return not self._down() and not self._health()
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {ATTR_DOWN_SERVICES: self._down()}
+        return {ATTR_DOWN_SERVICES: self._down(),
+                ATTR_HEALTH_PROBLEMS: [p.get("title") for p in self._health()]}
 
 
 class TuxwallBinarySensor(TuxwallEntity, BinarySensorEntity):

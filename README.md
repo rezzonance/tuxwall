@@ -122,6 +122,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | **Plugins** | Isolated extensions for access points, certificates and external exposure checks. | Sandboxed worker processes |
 | **System info and updates** | Platform, CPU, memory, storage, network, service controls and package updates. | systemd, apt, `/api/system` |
 | **Diagnostics** | Connectivity checks, service status, logs and firewall safety tools. | Built into the dashboard |
+| **Service health alerts** | Checks what DHCP, DNS and the web server actually do: Kea must hold a socket on every network it serves (an unplugged port is skipped), Unbound must answer a test query on each of its addresses, nginx must answer on the LAN. Two failed checks in a row (once a minute, quiet for 2 minutes after boot or a restart) raise an incident with *What to do* steps in the bell, a push and Home Assistant; a web server outage is sent as a push only (Settings → Alerts). | Built into the dashboard |
 
 ## How it fits together
 

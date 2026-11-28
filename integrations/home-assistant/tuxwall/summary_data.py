@@ -278,6 +278,26 @@ def section(data: Any, name: str) -> dict | None:
     return sec if isinstance(sec, dict) else None
 
 
+def health_problems(data: Any) -> list[dict]:
+    """Functional problems of running core services (TuxWall 3.4.0+: Kea
+    without a DHCP socket, Unbound not answering): [{key, unit, severity,
+    title}]; [] from older routers and the legacy endpoints."""
+    rows = (section(data, "services") or {}).get("health")
+    return [dict(r) for r in rows if isinstance(r, dict) and r.get("key")] if isinstance(rows, list) else []
+
+
+def health_events(prev: Any, now: Any) -> list[dict]:
+    """``tuxwall_event`` payloads for health problems that appeared
+    (service_unhealthy) or cleared (service_healthy) between two polls."""
+    before = {r["key"]: r for r in health_problems(prev)}
+    after = {r["key"]: r for r in health_problems(now)}
+    out = [{"type": "service_unhealthy", "service": after[k].get("unit"), "check": k,
+            "title": after[k].get("title")} for k in sorted(set(after) - set(before))]
+    out += [{"type": "service_healthy", "service": before[k].get("unit"), "check": k,
+             "title": before[k].get("title")} for k in sorted(set(before) - set(after))]
+    return out
+
+
 def value(data: Any, key: str) -> Any:
     name, fn, _attrs = VALUES[key]
     sec = section(data, name)

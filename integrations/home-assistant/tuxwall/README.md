@@ -71,7 +71,9 @@ opens the GitHub release. Installing stays on the router (dashboard **System
 **Binary sensors (since 1.0)** — one per core gateway service (Unbound, Kea,
 radvd, nginx, Suricata, CrowdSec + bouncer, WireGuard, tuxwall,
 tuxwall-agent, tuxwall-collector, tuxwall-nat, tuxwall-sqm) plus an aggregate
-"TuxWall core services healthy" with a `down_services` attribute.
+"TuxWall core services healthy" with a `down_services` attribute (1.3.2:
+also off while a running service does not serve - attribute
+`health_problems`, TuxWall 3.4.0+).
 
 **Services** — `tuxwall.ban_device` / `tuxwall.unban_device` (UFW deny +
 Unbound DNS block; requires an **admin** tuxwall user).
@@ -81,6 +83,7 @@ Unbound DNS block; requires an **admin** tuxwall user).
 | type | when |
 |---|---|
 | `service_down` / `service_up` | a core gateway service transitions |
+| `service_unhealthy` / `service_healthy` | 1.3.2, TuxWall 3.4.0+: a running service stops / resumes serving (Kea DHCP socket, Unbound answers); data `service`, `check`, `title` |
 | `wan_ip_change` | the WAN address changed (dynamic WAN) |
 | `tarpit_catch` | the honeypot trapped/auto-banned a source |
 | `ha_login_failure` | HA's own failed-login alert (east-west blind spot) |
@@ -125,7 +128,7 @@ Home Assistant start only records them, so a restart never replays old ones):
    every file and adding the new ones (1.2.0 adds `entity.py`,
    `summary_data.py`, `update.py`, `icons.json`; 1.2.1 `brand/`). With the
    *Terminal & SSH* add-on:
-   `rm -rf /config/custom_components/tuxwall && tar -xzf tuxwall-ha-1.3.1.tar.gz -C /config`
+   `rm -rf /config/custom_components/tuxwall && tar -xzf tuxwall-ha-1.3.2.tar.gz -C /config`
    (the archive holds `custom_components/tuxwall/`). Over the *Samba share*
    add-on: replace the `config/custom_components/tuxwall` folder.
 2. Restart Home Assistant (**Settings → System → Restart**). The config
@@ -138,6 +141,14 @@ Home Assistant start only records them, so a restart never replays old ones):
 
 ## Changelog
 
+- **1.3.2** — Service health (TuxWall 3.4.0): *TuxWall core services
+  healthy* is also off when a running service does not do its job (Kea
+  without a DHCP socket on a network, Unbound not answering on an address),
+  with the problems in a `health_problems` attribute, and `tuxwall_event`
+  fires `service_unhealthy` / `service_healthy` (`service`, `check`,
+  `title`). A web server (nginx) outage cannot be polled - Home Assistant
+  reaches TuxWall through nginx - so it arrives over the alert webhook
+  (Settings → Alerts) only. Older routers: unchanged behaviour.
 - **1.3.1** — "What to do": `tuxwall_device_finding` and `tuxwall_new_device`
   events carry `guidance` (the first recommended step, one plain sentence)
   and the *Flagged devices* sensor a `worst_guidance` attribute (TuxWall
