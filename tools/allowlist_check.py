@@ -94,7 +94,8 @@ class FakeCscli:
             flags = dict(f[2:].split("=", 1) for f in args[4:])
             exp = ZERO
             if "expiration" in flags:
-                exp = "2026-12-01T00:00:00.000Z"
+                # relative to now: a fixed date turned this into a time bomb on 2026-12-01
+                exp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + 7 * 86400))
             self.lists[name]["items"].append(item(value, flags.get("comment", ""), exp))
             return Proc(0, "", 'level=info msg="added 1 values to allowlist %s"' % name)
         if args[:2] == ["allowlists", "remove"]:
