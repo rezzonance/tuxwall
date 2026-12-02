@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -102,6 +103,8 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((b["std"], b["mcs"], b["nss"], b["width"]), ("eht", 13, 2, 160))
         b = st.parse_bitrate("6.0 MBit/s")
         self.assertEqual((b["std"], b["mcs"], b["mbps"]), ("legacy", None, 6.0))
+        b = st.parse_bitrate("72.2 MBit/s VHT-MCS 7 short GI VHT-NSS 1")    # hwsim / ath10k style
+        self.assertEqual((b["std"], b["mcs"], b["nss"], b["gi"]), ("vht", 7, 1, "short"))
 
     def test_survey(self):
         rows = st.parse_survey(fixture("survey_dump_5g.txt"))
@@ -353,23 +356,69 @@ class ActionScriptTests(unittest.TestCase):
 
     def test_scripts_execute_safely(self):
         """Run the kick script against stub ubus/iw/logger binaries: the MAC
-        reaches ubus as one JSON argument, nothing else runs."""
+        reaches ubus as one JSON argument, nothing else runs; del_client is
+        only called on the interface that has the client (hostapd answers
+        success for any address)."""
         tmp = tempfile.mkdtemp()
         try:
             log = os.path.join(tmp, "calls")
             for name in ("ubus", "iw", "logger"):
                 with open(os.path.join(tmp, name), "w") as f:
                     f.write('#!/bin/sh\nprintf "%%s|" "%s" "$@" >> %s\necho >> %s\n'
-                            '[ "$1" = list ] && echo hostapd.phy1-ap0\nexit 0\n' % (name, log, log))
+                            '[ "$1" = list ] && printf "hostapd.phy0-ap0\\nhostapd.phy1-ap0\\n"\n'
+                            '[ "$3" = get_clients ] && [ "$2" = hostapd.phy1-ap0 ] && '
+                            'echo \'{"clients": {"00:00:5e:00:53:0a": {"assoc": true}}}\'\n'
+                            '[ "$1" = station ] && exit 1\n'
+                            'exit 0\n' % (name, log, log))
                 os.chmod(os.path.join(tmp, name), 0o755)
+            idf = os.path.join(tmp, "id")
+            with open(idf, "w") as f:
+                f.write("#!/bin/sh\necho 1000\n")
+            os.chmod(idf, 0o755)
             env = {"PATH": tmp + ":/usr/bin:/bin"}
-            p = subprocess.run(["/bin/sh"], input=act.kick_script("00:00:5e:00:53:0a", 0),
+            for script in (act.kick_script("00:00:5e:00:53:0a"), act.reboot_script(),
+                           act.radio_restart_script("radio0"), act.locate_script("x:status")):
+                p = subprocess.run(["/bin/sh"], input=script, capture_output=True, text=True, env=env)
+                self.assertEqual(p.stdout.strip().splitlines(), ["@@ERR management actions need the root user on "
+                                 "the access point (the SSH username in the plugin settings)"])
+            self.assertFalse(os.path.exists(log))
+            with open(idf, "w") as f:
+                f.write("#!/bin/sh\necho 0\n")
+            p = subprocess.run(["/bin/sh"], input=act.kick_script("00:00:5E:00:53:0A", 0),
                                capture_output=True, text=True, env=env)
             self.assertIn("@@APPLIED", p.stdout)
             with open(log) as f:
                 calls = f.read().splitlines()
             self.assertIn('ubus|call|hostapd.phy1-ap0|del_client|'
                           '{"addr":"00:00:5e:00:53:0a","reason":5,"deauth":true,"ban_time":0}|', calls)
+            self.assertFalse([c for c in calls if "phy0-ap0|del_client" in c], calls)
+            os.remove(log)
+            p = subprocess.run(["/bin/sh"], input=act.kick_script("00:00:5e:00:53:0b", 0),
+                               capture_output=True, text=True, env=env)
+            self.assertIn("@@ERR client is not associated", p.stdout)
+            with open(log) as f:
+                self.assertNotIn("del_client", f.read())
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_detached_steps_survive_without_nohup(self):
+        """OpenWrt's busybox has no nohup: detached steps ignore SIGHUP in a
+        subshell instead, and actually run after the session's shell exits."""
+        for s in (act.reboot_script(), act.radio_restart_script("radio0"), act.locate_script("x:status")):
+            self.assertNotIn("nohup", s)
+            self.assertIn("(trap '' HUP; exec sh -c ", s)
+        tmp = tempfile.mkdtemp()
+        try:
+            out = os.path.join(tmp, "ran")
+            script = act.detach('echo "$1" > "$2"', "'it ran'", st.shell_quote(out)) + "\nexit 0\n"
+            self.sh_ok(script)
+            subprocess.run(["/bin/sh"], input=script, text=True, timeout=10)
+            for _ in range(50):
+                if os.path.exists(out) and os.path.getsize(out):
+                    break
+                time.sleep(0.05)
+            with open(out) as f:
+                self.assertEqual(f.read().strip(), "it ran")
         finally:
             shutil.rmtree(tmp)
 
@@ -544,6 +593,28 @@ class EndToEndTests(StateDirMixin, unittest.TestCase):
         self.assertEqual(d["problems"], [])        # 1/6 and 36/149: no overlap
         self.assertTrue(d["hostkeys"]["hosts"]["192.0.2.10"] is not None)
 
+    def test_disabled_radio_is_not_down(self):
+        """A radio switched off in /etc/config/wireless is "disabled", not a
+        "Radio down" incident; a radio that should be up and is not, is."""
+        texts = self.outputs()
+        t = texts["192.0.2.10"]
+        wl = json.loads(main._sections(t)["@@WIRELESS"])
+        wl["radio2"] = {"up": False, "pending": False, "disabled": True, "interfaces": [],
+                        "config": {"band": "5g", "channel": "auto", "disabled": True}}
+        wl["radio1"]["up"] = False
+        texts["192.0.2.10"] = t.replace(main._sections(t)["@@WIRELESS"], json.dumps(wl))
+        with mock.patch.object(main, "_gather", return_value=texts), \
+                mock.patch.object(main, "_enriched_names", return_value={}), \
+                mock.patch.object(main, "_local_arp", return_value={}):
+            d = main.handle({"action": "incidents", "config": self.conf()})
+            ov = main.handle({"action": "overview", "config": self.conf()})
+        keys = [i["key"] for i in d["incidents"] if i["key"].startswith("ap-radio:")]
+        self.assertEqual(len(keys), 1, keys)
+        self.assertTrue(keys[0].endswith(":radio1"))
+        radios = {r["name"]: r for r in ov["aps"][0]["radios"]}
+        self.assertTrue(radios["radio2"]["disabled"])
+        self.assertFalse(radios["radio0"]["disabled"])
+
     def test_second_poll_deltas_and_history(self):
         self.run_overview(now=2_000_000)
         d = self.run_overview(bump=1, now=2_000_300)
@@ -602,6 +673,35 @@ class EndToEndTests(StateDirMixin, unittest.TestCase):
         log = ost.audit_log()
         self.assertEqual((log[0]["action"], log[0]["ap"], log[0]["ok"]), ("client-kick", self.HOSTS[1], True))
         self.assertTrue(any(e["detail"] == "rejected" for e in log))
+
+    def test_fw_check_images(self):
+        """Board listed -> image True; generic profile without a device list
+        (x86 / armsr) -> not verified (None), never "no image"; else False."""
+        def board(name, ver="25.12.5", target="x86/64"):
+            return ('@@BOARD\n{"hostname": "h", "board_name": "%s", "release": '
+                    '{"version": "%s", "target": "%s"}}\n@@DONE\n' % (name, ver, target))
+        profiles = {
+            "x86/64": {"profiles": {"generic": {"supported_devices": []}}},
+            "ath79/generic": {"profiles": {"p": {"supported_devices": ["vendor,ap-one"]}}},
+        }
+
+        def fake_http(url, limit=0, timeout=0):
+            if url.endswith(".versions.json"):
+                return {"stable_version": "25.12.6", "versions_list": ["25.12.6", "25.12.5"]}
+            for t, prof in profiles.items():
+                if "/targets/%s/" % t in url:
+                    return prof
+            raise RuntimeError("unexpected " + url)
+        conf = self.conf(manage_enabled=True)
+        outs = {self.HOSTS[0]: board("qemu-standard-pc-i440fx-piix-1996"),
+                self.HOSTS[1]: board("vendor,ap-two", target="ath79/generic")}
+        with mock.patch.object(main, "_http_json", fake_http), \
+                mock.patch.object(main, "_gather", return_value=outs):
+            r = main.handle({"action": "fw-check", "config": conf, "payload": {"confirm": True}})
+        self.assertTrue(r["ok"], r)
+        a, b = r["aps"]
+        self.assertEqual((a["status"], a["series"], a["image"]), ("update", "25.12.6", {"25.12.6": None}))
+        self.assertEqual(b["image"], {"25.12.6": False})
 
     def test_invalid_hosts_reported(self):
         cfg = main._cfg({"config": {"hosts": "192.0.2.10, -oProxyCommand=x, a;b"}})

@@ -382,12 +382,8 @@ def _apply_script(cfg, scripts_by_host, extra_timeout=10):
 def _apply_network(cfg, commands_by_host):
     """Apply network + dhcp config, with a detached reload so the SSH session
     confirms cleanly before the network stack restarts."""
-    tail = """
-uci commit network
-uci commit dhcp
-nohup sh -c 'sleep 1; service network restart' >/dev/null 2>&1 &
-echo @@APPLIED
-"""
+    tail = "\nuci commit network\nuci commit dhcp\n%s\necho @@APPLIED\n" % act.detach(
+        "sleep 1; service network restart")
     return _apply_script(cfg, {h: "\n".join(c) + tail for h, c in commands_by_host.items()},
                          extra_timeout=15)
 
@@ -983,6 +979,8 @@ def _build_ap(host, text):
             "noise": noise,
             "clients": radio_clients,
             "up": bool(radio.get("up")),
+            # switched off in /etc/config/wireless: "off", not "down"
+            "disabled": bool(radio.get("disabled")) or str(radio_cfg.get("disabled")) in ("1", "True", "true"),
             "busy": None, "airtime": None, "hint": "",
             "_survey": survey,
             "_bytes": (r_rx, r_tx),
@@ -2068,7 +2066,7 @@ def _incidents(cfg):
         })
     for ap in data.get("aps") or []:
         for radio in ap.get("radios") or []:
-            if radio.get("up") is False:
+            if radio.get("up") is False and not radio.get("disabled"):
                 incidents.append({
                     "key": "ap-radio:%s:%s" % (ap.get("mac") or ap["name"], radio["name"]),
                     "severity": "warning",
@@ -2315,12 +2313,14 @@ def _fw_check(cfg, payload):
                                           4 << 20)
                         devs = set()
                         for p in (prof.get("profiles") or {}).values():
-                            devs.update(p.get("supported_devices") or [])
+                            # "*": a generic profile without a device list (x86, armsr)
+                            devs.update(p.get("supported_devices") or ["*"])
                         cache["profiles"][key] = sorted(devs)
                     except Exception:
                         cache["profiles"][key] = None
                 devs = cache["profiles"].get(key)
-                entry.setdefault("image", {})[ver] = (None if devs is None else bname in devs)
+                entry.setdefault("image", {})[ver] = (
+                    None if devs is None else True if bname in devs else None if "*" in devs else False)
         aps.append(entry)
     with ost.Locked():
         s = ost.load_state()
@@ -2370,8 +2370,9 @@ def _hostkey_retrust(cfg, payload):
                     error="Verify on the AP's console (e.g. `dropbearkey -y -f /etc/dropbear/"
                           "dropbear_ed25519_host_key`) that its key is %s, then confirm." % fp)
     if str(payload.get("fingerprint") or "") != fp:
-        ost.audit("hostkey-retrust", host, "fingerprint mismatch", False, "key changed during confirmation")
-        raise RuntimeError("The key of %s changed again during confirmation (now %s) — not trusted." % (host, fp))
+        # audited by handle() ("rejected")
+        raise RuntimeError("The key %s now presents (%s) is not the one you confirmed — not trusted. "
+                           "Review the fingerprint again." % (host, fp))
     ost.replace_pin(host, [(ktype, b64)])
     pins = ost.parse_pins(cfg.get("host_keys"))
     pins[host] = [(ktype, b64)]

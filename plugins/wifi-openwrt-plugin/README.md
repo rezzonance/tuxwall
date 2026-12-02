@@ -84,10 +84,10 @@ where, not who (the dashboard's access log has the session).
 | Action | What runs on the AP |
 | --- | --- |
 | Reboot AP | `reboot` (detached, after the SSH session has confirmed) |
-| Disconnect client | `ubus call hostapd.<iface> del_client` (deauth, reason 5, ban time 0 s by default, up to 1 h); falls back to `iw dev <iface> station del` |
+| Disconnect client | `ubus call hostapd.<iface> del_client` on the interface the client is associated with (deauth, reason 5, ban time 0 s by default, up to 1 h); falls back to `iw dev <iface> station del`; refused if the client is not associated |
 | Restart radio | `wifi down <radio>; wifi up <radio>` (detached) — only for a `wifi-device` that exists in `/etc/config/wireless` |
-| Locate | sets the chosen LED (status LED preferred) to the `timer` trigger for 30 s, then restores its previous trigger / brightness (netdev settings included) |
-| Firmware check | nothing — the **router** fetches `downloads.openwrt.org/.versions.json` (and the target's `profiles.json` to confirm an image exists for the board), cached 12 h |
+| Locate | sets the chosen LED (status LED preferred) to the `timer` trigger for 30 s, then restores its previous trigger / brightness (netdev settings included); refused while that LED is already blinking |
+| Firmware check | nothing — the **router** fetches `downloads.openwrt.org/.versions.json` (and the target's `profiles.json` to confirm an image exists for the board; generic targets such as x86 show *image not verified*), cached 12 h |
 | Re-trust host key | nothing — `ssh-keyscan` of the AP; the new key is pinned only after you confirm its fingerprint |
 
 All values that reach a remote shell (client MAC, radio name, LED name,
@@ -178,11 +178,16 @@ dedicated user works for **monitoring**, with these limits:
 3. `iw` / `iwinfo` station and survey dumps, `/proc`, `/sys` thermal / LED
    state and `ip neigh` are readable without root.
 
-Needs root (or will show as missing): **all management actions** (uci
-commit, `wifi`, reboot, LED writes, `del_client`), **RF scans** (need
-`CAP_NET_ADMIN`), and **config parity / SSID / VLAN views** (read
-`/etc/config/wireless`, which contains the passphrases). Lab-verify the ACL
-on your OpenWrt release before relying on it.
+Lab-verified on OpenWrt 25.12.5 with the ACL above: the overview (health,
+radios, clients and link quality, LEDs), events, config parity and the SSID /
+VLAN lists work. The last three read `/etc/config/wireless`, which is
+world-readable (`0644`) on a stock install — so a non-root account can also
+read the Wi-Fi passphrases; it is not a secret boundary.
+
+Needs root: **all management actions** (uci commit, `wifi`, reboot, LED
+writes, `del_client`) — with another user they are refused with *management
+actions need the root user on the access point* — and **RF scans** (need
+`CAP_NET_ADMIN`; they report *scan failed*).
 
 ## Tests
 

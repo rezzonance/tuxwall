@@ -184,8 +184,8 @@ def parse_bitrate(text):
             out["std"] = "ht"
             out["mcs"] = idx % 8
             out["nss"] = idx // 8 + 1
-            if "short GI" in text:
-                out["gi"] = "short"
+    if not out["gi"] and "short GI" in text:
+        out["gi"] = "short"
     if "VHT" in text and out["std"] == "legacy":
         out["std"] = "vht"
     return out

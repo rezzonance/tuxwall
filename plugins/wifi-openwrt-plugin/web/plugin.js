@@ -596,13 +596,13 @@
 
   function apCard(ap) {
     const radios = ap.radios || [];
-    const radioDown = radios.some((r) => r.up === false);
+    const radioDown = radios.some((r) => r.up === false && !r.disabled);
     const manage = manageOn();
     const hk = ((state.data && state.data.hostkeys && state.data.hostkeys.hosts) || {})[ap.ip] || {};
     const h = ap.health || {};
     const radioHtml = radios.map((r) => {
       const band = bandInfo(r.radio);
-      const bits = [`ch ${r.channel || "—"}`, r.width || "", r.tx_power ? r.tx_power + " dBm" : "",
+      const bits = r.disabled ? "disabled" : [`ch ${r.channel || "—"}`, r.width || "", r.tx_power ? r.tx_power + " dBm" : "",
         r.noise != null ? `noise ${r.noise}` : ""].filter(Boolean).join(" · ");
       const hint = r.hint && r.hint !== "clean" ? `<div class="wifi-radio-hint">${esc(r.hint)}</div>` : "";
       return `<div class="wifi-radio${r.up === false ? " is-down" : ""}">
@@ -610,7 +610,7 @@
         <span class="wifi-radio-meta" title="${esc(r.name + (r.htmode ? " · " + r.htmode : "") + (r.channel_cfg === "auto" ? " · auto channel" : ""))}">${esc(bits)}</span>
         ${busyBar(r)}
         <span class="wifi-radio-count"><b>${fmtNum(r.clients)}</b><i>clients</i></span>
-        ${manage ? `<button class="wifi-icon-btn" type="button" title="Restart ${esc(r.name)}" aria-label="Restart ${esc(r.name)}"
+        ${manage && !r.disabled ? `<button class="wifi-icon-btn" type="button" title="Restart ${esc(r.name)}" aria-label="Restart ${esc(r.name)}"
           data-act="radio-restart" data-ap="${esc(ap.ip)}" data-radio="${esc(r.name)}">${svg("refresh")}</button>` : ""}
         ${hint}
       </div>`;
@@ -876,7 +876,7 @@
     const flaps = d.flaps || [];
     const weak = clients.filter((c) => c.signal != null && c.signal <= -75).length;
     const radiosTotal = aps.reduce((n, a) => n + (a.radios || []).length, 0);
-    const radiosUp = aps.reduce((n, a) => n + (a.radios || []).filter((r) => r.up !== false).length, 0);
+    const radiosUp = aps.reduce((n, a) => n + (a.radios || []).filter((r) => r.up !== false && !r.disabled).length, 0);
 
     setText("#wifi-kpi-aps", fmtNum(aps.length));
     setText("#wifi-kpi-aps-sub", errors.length ? `${errors.length} unreachable` : "all online");
@@ -1138,6 +1138,7 @@
     if (view !== "busy") {
       const mag = Math.pow(10, Math.floor(Math.log10(max)));
       max = Math.ceil(max / mag * 1.1) * mag;
+      if (view !== "tput") max = Math.ceil(max / 4) * 4;   // client counts: whole-number grid lines
     }
     const px = (t) => padL + ((t - t0) / (now - t0)) * (W - padL - padR);
     const py = (v) => padT + (1 - v / max) * (H - padT - padB);
@@ -1866,7 +1867,7 @@
             <td class="mono">${state.api.esc(ap.mac || "—")}</td>
             <td>${(ap.radios || []).map((r) => {
               const band = bandInfo(r.radio);
-              return `<span class="wifi-radio-tag${r.up === false ? " is-down" : ""}">${state.api.esc(band.short)}</span>`;
+              return `<span class="wifi-radio-tag${r.up === false && !r.disabled ? " is-down" : ""}"${r.disabled ? ' title="disabled" style="opacity:.5"' : ""}>${state.api.esc(band.short)}</span>`;
             }).join("") || "—"}</td>
             <td>${state.api.esc(ap.uptime || "—")}</td>
             <td class="td-right"><b>${fmtNum(ap.clients)}</b></td>
