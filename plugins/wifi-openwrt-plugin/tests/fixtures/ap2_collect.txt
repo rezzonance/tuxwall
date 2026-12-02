@@ -1,0 +1,1602 @@
+@@BOARD
+{
+	"kernel": "6.12.112",
+	"hostname": "ap-two",
+	"system": "ARMv8 Processor rev 4",
+	"model": "Cudy AP3000 v1",
+	"board_name": "cudy,ap3000-v1",
+	"rootfs_type": "squashfs",
+	"release": {
+		"distribution": "OpenWrt",
+		"version": "25.12.6",
+		"firmware_url": "https://downloads.openwrt.org/",
+		"revision": "r33311-981c978eff",
+		"target": "mediatek/filogic",
+		"description": "OpenWrt 25.12.6 r33311-981c978eff",
+		"builddate": "1792273538"
+	}
+}
+@@INFO
+{
+	"localtime": 1796182598,
+	"uptime": 2062968,
+	"load": [
+		2304,
+		4224,
+		864
+	],
+	"memory": {
+		"total": 508649472,
+		"free": 394010624,
+		"shared": 389120,
+		"buffered": 0,
+		"available": 384708608,
+		"cached": 24461312
+	},
+	"root": {
+		"total": 42892,
+		"free": 42828,
+		"used": 64,
+		"avail": 40596
+	},
+	"tmp": {
+		"total": 248364,
+		"free": 247984,
+		"used": 380,
+		"avail": 247984
+	},
+	"swap": {
+		"total": 0,
+		"free": 0
+	}
+}
+@@WIRELESS
+{
+	"radio0": {
+		"up": true,
+		"pending": false,
+		"autostart": true,
+		"disabled": false,
+		"retry_setup_failed": false,
+		"config": {
+			"type": "mac80211",
+			"band": "2g",
+			"cell_density": 0,
+			"channel": "6",
+			"country": "US",
+			"htmode": "HT20",
+			"path": "platform/soc/18000000.wifi"
+		},
+		"interfaces": [
+			{
+				"section": "default_radio0",
+				"config": {
+					"network": [
+						"IoT"
+					],
+					"device": [
+						"radio0"
+					],
+					"mode": "ap",
+					"encryption": "psk-mixed",
+					"key": "example-passphrase",
+					"ssid": "ExampleNet-IoT",
+					"radios": [
+						
+					]
+				},
+				"ifname": "phy0-ap0",
+				"vlans": [
+					
+				],
+				"stations": [
+					
+				]
+			}
+		]
+	},
+	"radio1": {
+		"up": true,
+		"pending": false,
+		"autostart": true,
+		"disabled": false,
+		"retry_setup_failed": false,
+		"config": {
+			"type": "mac80211",
+			"band": "5g",
+			"cell_density": 0,
+			"channel": "149",
+			"country": "US",
+			"htmode": "HE80",
+			"path": "platform/soc/18000000.wifi+1"
+		},
+		"interfaces": [
+			{
+				"section": "default_radio1",
+				"config": {
+					"network": [
+						"lan"
+					],
+					"device": [
+						"radio1"
+					],
+					"mode": "ap",
+					"encryption": "sae-compat",
+					"key": "example-passphrase",
+					"ssid": "ExampleNet",
+					"radios": [
+						
+					]
+				},
+				"ifname": "phy1-ap0",
+				"vlans": [
+					
+				],
+				"stations": [
+					
+				]
+			}
+		]
+	}
+}
+@@MAC
+00:00:5e:00:53:01
+@@NEIGH
+192.0.2.20 dev br-lan lladdr 00:00:5e:00:53:02 used 0/0/0 probes 1 STALE
+192.0.2.21 dev br-lan lladdr 00:00:5e:00:53:03 ref 1 used 0/0/0 probes 1 DELAY
+2001:db8::1 dev br-lan lladdr 00:00:5e:00:53:04 used 0/0/0 probes 1 STALE
+2001:db8::2 dev br-vlan10 lladdr 00:00:5e:00:53:05 used 0/0/0 probes 0 STALE
+2001:db8::3 dev br-vlan10 lladdr 00:00:5e:00:53:06 used 0/0/0 probes 0 STALE
+2001:db8::4 dev br-vlan10 lladdr 00:00:5e:00:53:07 used 0/0/0 probes 0 STALE
+2001:db8::5 dev br-lan lladdr 00:00:5e:00:53:02 used 0/0/0 probes 0 STALE
+2001:db8::6 dev br-lan lladdr 00:00:5e:00:53:08 used 0/0/0 probes 0 STALE
+2001:db8::7 dev br-vlan10 lladdr 00:00:5e:00:53:03 used 0/0/0 probes 0 STALE
+2001:db8::8 dev br-vlan10 lladdr 00:00:5e:00:53:09 used 0/0/0 probes 0 STALE
+2001:db8::9 dev br-vlan10 lladdr 00:00:5e:00:53:0a used 0/0/0 probes 0 STALE
+2001:db8::a dev br-lan lladdr 00:00:5e:00:53:0b used 0/0/0 probes 0 STALE
+2001:db8::7 dev br-lan lladdr 00:00:5e:00:53:03 router used 0/0/0 probes 1 STALE
+2001:db8::b dev br-lan lladdr 00:00:5e:00:53:0c used 0/0/0 probes 1 STALE
+2001:db8::c dev br-lan lladdr 00:00:5e:00:53:0d used 0/0/0 probes 0 STALE
+2001:db8::d dev br-vlan10 lladdr 00:00:5e:00:53:0e used 0/0/0 probes 0 STALE
+2001:db8::e dev br-lan lladdr 00:00:5e:00:53:0f used 0/0/0 probes 1 STALE
+2001:db8::f dev br-vlan10 lladdr 00:00:5e:00:53:10 used 0/0/0 probes 0 STALE
+2001:db8::10 dev br-lan lladdr 00:00:5e:00:53:11 used 0/0/0 probes 0 STALE
+2001:db8::11 dev br-lan lladdr 00:00:5e:00:53:12 router used 0/0/0 probes 0 STALE
+2001:db8::12 dev br-lan lladdr 00:00:5e:00:53:0d used 0/0/0 probes 0 STALE
+2001:db8::13 dev br-lan lladdr 00:00:5e:00:53:13 used 0/0/0 probes 0 STALE
+2001:db8::14 dev br-lan lladdr 00:00:5e:00:53:14 used 0/0/0 probes 1 STALE
+2001:db8::15 dev br-vlan10 lladdr 00:00:5e:00:53:15 used 0/0/0 probes 0 STALE
+2001:db8::16 dev br-lan lladdr 00:00:5e:00:53:16 used 0/0/0 probes 1 STALE
+2001:db8::17 dev br-vlan10 lladdr 00:00:5e:00:53:17 used 0/0/0 probes 0 STALE
+2001:db8::18 dev br-lan lladdr 00:00:5e:00:53:18 used 0/0/0 probes 0 STALE
+2001:db8::19 dev br-lan lladdr 00:00:5e:00:53:19 used 0/0/0 probes 0 STALE
+2001:db8::1a dev br-lan lladdr 00:00:5e:00:53:1a used 0/0/0 probes 0 STALE
+2001:db8::1b dev br-lan lladdr 00:00:5e:00:53:0d used 0/0/0 probes 0 STALE
+2001:db8::1c dev br-lan lladdr 00:00:5e:00:53:1b used 0/0/0 probes 0 STALE
+2001:db8::1d dev br-lan lladdr 00:00:5e:00:53:1c used 0/0/0 probes 3 STALE
+2001:db8::1e dev br-lan lladdr 00:00:5e:00:53:1d used 0/0/0 probes 0 STALE
+2001:db8::1f dev br-lan lladdr 00:00:5e:00:53:1e used 0/0/0 probes 0 STALE
+2001:db8::20 dev br-lan lladdr 00:00:5e:00:53:1f used 0/0/0 probes 0 STALE
+2001:db8::21 dev br-lan lladdr 00:00:5e:00:53:20 used 0/0/0 probes 0 STALE
+2001:db8::22 dev br-lan lladdr 00:00:5e:00:53:21 used 0/0/0 probes 0 STALE
+@@UCIWIRELESS
+wireless.radio0=wifi-device
+wireless.radio0.type='mac80211'
+wireless.radio0.path='platform/soc/18000000.wifi'
+wireless.radio0.band='2g'
+wireless.radio0.channel='6'
+wireless.radio0.htmode='HT20'
+wireless.radio0.cell_density='0'
+wireless.radio0.country='US'
+wireless.default_radio0=wifi-iface
+wireless.default_radio0.device='radio0'
+wireless.default_radio0.network='IoT'
+wireless.default_radio0.mode='ap'
+wireless.default_radio0.ssid='ExampleNet-IoT'
+wireless.default_radio0.encryption='psk-mixed'
+wireless.default_radio0.key='example-passphrase'
+wireless.default_radio0.country='US'
+wireless.radio1=wifi-device
+wireless.radio1.type='mac80211'
+wireless.radio1.path='platform/soc/18000000.wifi+1'
+wireless.radio1.band='5g'
+wireless.radio1.channel='149'
+wireless.radio1.htmode='HE80'
+wireless.radio1.cell_density='0'
+wireless.radio1.country='US'
+wireless.default_radio1=wifi-iface
+wireless.default_radio1.device='radio1'
+wireless.default_radio1.network='lan'
+wireless.default_radio1.mode='ap'
+wireless.default_radio1.ssid='ExampleNet'
+wireless.default_radio1.encryption='sae-compat'
+wireless.default_radio1.key='example-passphrase'
+wireless.default_radio1.country='US'
+@@NPROC
+2
+@@CPUSTAT
+cpu  887032 0 3794885 404255430 67 850068 1344433 0 0 0
+@@THERMAL
+thermal_zone0 cpu-thermal 58576
+hwmon0 cpu_thermal 58880
+hwmon1 mdio_bus:01 60000
+hwmon2 mt7915_phy0 52000
+hwmon3 mt7915_phy1 52000
+@@LEDS
+amber:status none
+blue:wlan-5ghz phy1tpt
+mt76-phy0 phy0tpt
+mt76-phy1 phy1tpt
+red:wlan-2ghz phy0tpt
+@@IWDEV
+phy#1
+	Interface phy1-ap0
+		ifindex 12
+		wdev 0x100000004
+		addr 00:00:5e:00:53:22
+		ssid ExampleNet
+		type AP
+		channel 149 (5745 MHz), width: 80 MHz, center1: 5775 MHz
+		txpower 28.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	4194707	3	0	0	1119	681929787		4291751
+phy#0
+	Interface phy0-ap0
+		ifindex 13
+		wdev 0x4
+		addr 00:00:5e:00:53:01
+		ssid ExampleNet-IoT
+		type AP
+		channel 6 (2437 MHz), width: 20 MHz, center1: 2437 MHz
+		txpower 26.00 dBm
+		multicast TXQ:
+			qsz-byt	qsz-pkt	flows	drops	marks	overlmt	hashcol	tx-bytes	tx-packets
+			0	0	3567311	0	0	0	40521	514489905		3599798
+@@IWINFO:phy0-ap0
+phy0-ap0 ESSID: "ExampleNet-IoT"
+         Access Point: 00:00:5e:00:53:01
+         Mode: Master  Channel: 6 (2.437 GHz)  HT Mode: HT20
+         Center Channel 1: 6 2: unknown
+         Tx-Power: 26 dBm  Link Quality: 58/70
+         Signal: -52 dBm  Noise: -88 dBm
+         Bit Rate: 53.5 MBit/s
+         Encryption: WPA-PSK (CCMP)
+         Type: nl80211  HW Mode(s): 802.11ax/n/g/b
+         Hardware: embedded [MediaTek MT7981]
+         TX power offset: none
+         Channel offset: none
+         Supports VAPs: yes  PHY name: phy0
+
+@@ASSOC:phy0-ap0
+00:00:5E:00:53:23  -52 dBm / -88 dBm (SNR 36)  1980 ms ago
+	RX: 6.0 MBit/s    906378 Pkts.
+	TX: 65.0 MBit/s, MCS 7, unknownMHz    528800 Pkts.
+	expected throughput: 58.6 MBit/s
+
+00:00:5E:00:53:24  -57 dBm / -88 dBm (SNR 31)  40 ms ago
+	RX: 58.5 MBit/s, MCS 6, unknownMHz   8569520 Pkts.
+	TX: 65.0 MBit/s, MCS 7, unknownMHz   1353838 Pkts.
+	expected throughput: 58.6 MBit/s
+
+00:00:5E:00:53:15  -51 dBm / -88 dBm (SNR 37)  2540 ms ago
+	RX: 39.0 MBit/s, MCS 4, unknownMHz    642465 Pkts.
+	TX: 65.0 MBit/s, MCS 7, unknownMHz    477009 Pkts.
+	expected throughput: 58.6 MBit/s
+
+00:00:5E:00:53:06  -57 dBm / -88 dBm (SNR 31)  1420 ms ago
+	RX: 6.0 MBit/s    640284 Pkts.
+	TX: 39.0 MBit/s, MCS 4, unknownMHz    476712 Pkts.
+	expected throughput: 35.0 MBit/s
+
+00:00:5E:00:53:0A  -36 dBm / -88 dBm (SNR 52)  40 ms ago
+	RX: 72.2 MBit/s, MCS 7, unknownMHz   1155161 Pkts.
+	TX: 65.0 MBit/s, MCS 7, unknownMHz   1157799 Pkts.
+	expected throughput: 58.6 MBit/s
+
+00:00:5E:00:53:25  -45 dBm / -88 dBm (SNR 43)  30 ms ago
+	RX: 19.5 MBit/s, MCS 2, unknownMHz   2237229 Pkts.
+	TX: 58.5 MBit/s, MCS 6, unknownMHz    240124 Pkts.
+	expected throughput: 52.8 MBit/s
+
+00:00:5E:00:53:05  -43 dBm / -88 dBm (SNR 45)  200 ms ago
+	RX: 72.2 MBit/s, MCS 7, unknownMHz   1071617 Pkts.
+	TX: 65.0 MBit/s, MCS 7, unknownMHz   1074244 Pkts.
+	expected throughput: 58.6 MBit/s
+
+00:00:5E:00:53:09  -59 dBm / -88 dBm (SNR 29)  80 ms ago
+	RX: 72.2 MBit/s, MCS 7, unknownMHz    915968 Pkts.
+	TX: 58.5 MBit/s, MCS 6, unknownMHz    918971 Pkts.
+	expected throughput: 52.8 MBit/s
+
+00:00:5E:00:53:26  -75 dBm / -88 dBm (SNR 13)  1520 ms ago
+	RX: 12.0 MBit/s     57070 Pkts.
+	TX: 1.0 MBit/s     30238 Pkts.
+	expected throughput: 0.9 MBit/s
+
+@@UBUSCLI:phy0-ap0
+{
+	"freq": 2437,
+	"clients": {
+		"00:00:5e:00:53:26": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": false,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 2,
+			"bytes": {
+				"rx": 2959452,
+				"tx": 3114412
+			},
+			"airtime": {
+				"rx": 22338889,
+				"tx": 61968050
+			},
+			"packets": {
+				"rx": 57070,
+				"tx": 30238
+			},
+			"rate": {
+				"rx": 1200000,
+				"tx": 100000
+			},
+			"signal": -75,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:09": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 8,
+			"bytes": {
+				"rx": 402533515,
+				"tx": 51672897
+			},
+			"airtime": {
+				"rx": 338140551,
+				"tx": 265207320
+			},
+			"packets": {
+				"rx": 915968,
+				"tx": 918971
+			},
+			"rate": {
+				"rx": 7220000,
+				"tx": 5850000
+			},
+			"signal": -60,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:05": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 7,
+			"bytes": {
+				"rx": 449220573,
+				"tx": 60242938
+			},
+			"airtime": {
+				"rx": 507164009,
+				"tx": 203656807
+			},
+			"packets": {
+				"rx": 1071617,
+				"tx": 1074244
+			},
+			"rate": {
+				"rx": 7220000,
+				"tx": 6500000
+			},
+			"signal": -43,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:25": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 1,
+			"bytes": {
+				"rx": 72180000,
+				"tx": 19520982
+			},
+			"airtime": {
+				"rx": 2030255063,
+				"tx": 89430350
+			},
+			"packets": {
+				"rx": 2237229,
+				"tx": 240124
+			},
+			"rate": {
+				"rx": 1950000,
+				"tx": 5850000
+			},
+			"signal": -45,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:0a": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 5,
+			"bytes": {
+				"rx": 541484390,
+				"tx": 64913416
+			},
+			"airtime": {
+				"rx": 556859469,
+				"tx": 207320399
+			},
+			"packets": {
+				"rx": 1155161,
+				"tx": 1157799
+			},
+			"rate": {
+				"rx": 7220000,
+				"tx": 6500000
+			},
+			"signal": -37,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:06": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 10,
+			"bytes": {
+				"rx": 54820791,
+				"tx": 63051915
+			},
+			"airtime": {
+				"rx": 154822764,
+				"tx": 93778992
+			},
+			"packets": {
+				"rx": 640284,
+				"tx": 476712
+			},
+			"rate": {
+				"rx": 600000,
+				"tx": 3900000
+			},
+			"signal": -57,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:15": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 3,
+			"bytes": {
+				"rx": 55487208,
+				"tx": 63119653
+			},
+			"airtime": {
+				"rx": 149650498,
+				"tx": 82098949
+			},
+			"packets": {
+				"rx": 642465,
+				"tx": 477009
+			},
+			"rate": {
+				"rx": 3900000,
+				"tx": 6500000
+			},
+			"signal": -51,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:24": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 14,
+			"bytes": {
+				"rx": 848134362,
+				"tx": 75923846
+			},
+			"airtime": {
+				"rx": 3893127776,
+				"tx": 368582099
+			},
+			"packets": {
+				"rx": 8569521,
+				"tx": 1353838
+			},
+			"rate": {
+				"rx": 5850000,
+				"tx": 6500000
+			},
+			"signal": -57,
+			"capabilities": {
+				
+			}
+		},
+		"00:00:5e:00:53:23": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": false,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 6,
+			"bytes": {
+				"rx": 302253458,
+				"tx": 83892761
+			},
+			"airtime": {
+				"rx": 299237695,
+				"tx": 105485698
+			},
+			"packets": {
+				"rx": 906378,
+				"tx": 528800
+			},
+			"rate": {
+				"rx": 600000,
+				"tx": 6500000
+			},
+			"signal": -51,
+			"capabilities": {
+				
+			}
+		}
+	}
+}
+@@STATION:phy0-ap0
+Station 00:00:5e:00:53:23 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	2010 ms
+	rx bytes:	302253458
+	rx packets:	906378
+	tx bytes:	83892761
+	tx packets:	528800
+	tx retries:	119875
+	tx failed:	119876
+	rx drop misc:	100824
+	signal:  	-51 [-63, -51] dBm
+	signal avg:	-52 [-62, -52] dBm
+	tx bitrate:	65.0 MBit/s MCS 7
+	tx duration:	105485698 us
+	rx bitrate:	6.0 MBit/s
+	rx duration:	299237695 us
+	last ack signal:-54 dBm
+	avg ack signal:	-53 dBm
+	airtime weight: 256
+	expected throughput:	57.203Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	1995811 seconds
+	associated at [boottime]:	67156.024s
+	associated at:	1794186787226 ms
+	current time:	1796182599054 ms
+
+Station 00:00:5e:00:53:24 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	10 ms
+	rx bytes:	848134362
+	rx packets:	8569521
+	tx bytes:	75923846
+	tx packets:	1353838
+	tx retries:	677788
+	tx failed:	690338
+	rx drop misc:	963470
+	signal:  	-57 [-62, -58] dBm
+	signal avg:	-57 [-61, -58] dBm
+	tx bitrate:	65.0 MBit/s MCS 7
+	tx duration:	368582099 us
+	rx bitrate:	58.5 MBit/s MCS 6
+	rx duration:	3893127776 us
+	last ack signal:-60 dBm
+	avg ack signal:	-59 dBm
+	airtime weight: 256
+	expected throughput:	57.203Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283932 seconds
+	associated at [boottime]:	1779035.401s
+	associated at:	1795898666602 ms
+	current time:	1796182599054 ms
+
+Station 00:00:5e:00:53:15 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	2570 ms
+	rx bytes:	55487208
+	rx packets:	642465
+	tx bytes:	63119653
+	tx packets:	477009
+	tx retries:	25857
+	tx failed:	25886
+	rx drop misc:	221792
+	signal:  	-51 [-70, -51] dBm
+	signal avg:	-51 [-72, -51] dBm
+	tx bitrate:	65.0 MBit/s MCS 7
+	tx duration:	82098949 us
+	rx bitrate:	39.0 MBit/s MCS 4
+	rx duration:	149650498 us
+	last ack signal:-52 dBm
+	avg ack signal:	-52 dBm
+	airtime weight: 256
+	expected throughput:	57.203Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283922 seconds
+	associated at [boottime]:	1779045.076s
+	associated at:	1795898676278 ms
+	current time:	1796182599054 ms
+
+Station 00:00:5e:00:53:06 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	1450 ms
+	rx bytes:	54820791
+	rx packets:	640284
+	tx bytes:	63051915
+	tx packets:	476712
+	tx retries:	101555
+	tx failed:	101561
+	rx drop misc:	195209
+	signal:  	-57 [-65, -57] dBm
+	signal avg:	-57 [-65, -57] dBm
+	tx bitrate:	39.0 MBit/s MCS 4
+	tx duration:	93778992 us
+	rx bitrate:	6.0 MBit/s
+	rx duration:	154822764 us
+	last ack signal:-58 dBm
+	avg ack signal:	-58 dBm
+	airtime weight: 256
+	expected throughput:	34.187Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283921 seconds
+	associated at [boottime]:	1779046.191s
+	associated at:	1795898677394 ms
+	current time:	1796182599054 ms
+
+Station 00:00:5e:00:53:0a (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	70 ms
+	rx bytes:	541484390
+	rx packets:	1155161
+	tx bytes:	64913416
+	tx packets:	1157799
+	tx retries:	103677
+	tx failed:	109406
+	rx drop misc:	55670
+	signal:  	-37 [-44, -37] dBm
+	signal avg:	-36 [-43, -36] dBm
+	tx bitrate:	65.0 MBit/s MCS 7
+	tx duration:	207320399 us
+	rx bitrate:	72.2 MBit/s MCS 7 short GI
+	rx duration:	556859469 us
+	last ack signal:-35 dBm
+	avg ack signal:	-35 dBm
+	airtime weight: 256
+	expected throughput:	57.203Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283901 seconds
+	associated at [boottime]:	1779066.543s
+	associated at:	1795898697745 ms
+	current time:	1796182599055 ms
+
+Station 00:00:5e:00:53:25 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	60 ms
+	rx bytes:	72180000
+	rx packets:	2237229
+	tx bytes:	19520982
+	tx packets:	240124
+	tx retries:	163387
+	tx failed:	168281
+	rx drop misc:	50
+	signal:  	-45 [-52, -46] dBm
+	signal avg:	-45 [-52, -46] dBm
+	tx bitrate:	58.5 MBit/s MCS 6
+	tx duration:	89430350 us
+	rx bitrate:	19.5 MBit/s MCS 2
+	rx duration:	2030255063 us
+	last ack signal:-48 dBm
+	avg ack signal:	-48 dBm
+	airtime weight: 256
+	expected throughput:	51.585Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283900 seconds
+	associated at [boottime]:	1779067.980s
+	associated at:	1795898699182 ms
+	current time:	1796182599055 ms
+
+Station 00:00:5e:00:53:05 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	230 ms
+	rx bytes:	449220573
+	rx packets:	1071617
+	tx bytes:	60242938
+	tx packets:	1074244
+	tx retries:	162881
+	tx failed:	168692
+	rx drop misc:	85798
+	signal:  	-43 [-45, -47] dBm
+	signal avg:	-43 [-45, -47] dBm
+	tx bitrate:	65.0 MBit/s MCS 7
+	tx duration:	203656807 us
+	rx bitrate:	72.2 MBit/s MCS 7 short GI
+	rx duration:	507164009 us
+	last ack signal:-42 dBm
+	avg ack signal:	-42 dBm
+	airtime weight: 256
+	expected throughput:	57.203Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283898 seconds
+	associated at [boottime]:	1779069.864s
+	associated at:	1795898701066 ms
+	current time:	1796182599055 ms
+
+Station 00:00:5e:00:53:09 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	110 ms
+	rx bytes:	402533515
+	rx packets:	915968
+	tx bytes:	51672897
+	tx packets:	918971
+	tx retries:	463610
+	tx failed:	471102
+	rx drop misc:	375623
+	signal:  	-60 [-60, -71] dBm
+	signal avg:	-59 [-59, -71] dBm
+	tx bitrate:	58.5 MBit/s MCS 6
+	tx duration:	265207320 us
+	rx bitrate:	72.2 MBit/s MCS 7 short GI
+	rx duration:	338140551 us
+	last ack signal:-58 dBm
+	avg ack signal:	-57 dBm
+	airtime weight: 256
+	expected throughput:	51.585Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	283893 seconds
+	associated at [boottime]:	1779074.935s
+	associated at:	1795898706137 ms
+	current time:	1796182599055 ms
+
+Station 00:00:5e:00:53:26 (on phy0-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	short
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	1550 ms
+	rx bytes:	2959452
+	rx packets:	57070
+	tx bytes:	3114412
+	tx packets:	30238
+	tx retries:	7766
+	tx failed:	7770
+	rx drop misc:	4
+	signal:  	-75 [-81, -76] dBm
+	signal avg:	-75 [-81, -76] dBm
+	tx bitrate:	1.0 MBit/s
+	tx duration:	61968050 us
+	rx bitrate:	12.0 MBit/s
+	rx duration:	22338889 us
+	last ack signal:-74 dBm
+	avg ack signal:	-73 dBm
+	airtime weight: 256
+	expected throughput:	0.875Mbps
+	DTIM period:	2
+	beacon interval:100
+	short preamble:	yes
+	short slot time:yes
+	connected time:	63871 seconds
+	associated at [boottime]:	1999096.054s
+	associated at:	1796118727255 ms
+	current time:	1796182599055 ms
+
+@@IFSTAT:phy0-ap0
+11465722577
+2894597870
+@@SURVEY:phy0-ap0
+Survey data from phy0-ap0
+	frequency:			2437 MHz [in use]
+	noise:				-88 dBm
+	channel active time:		2060532555 ms
+	channel busy time:		1176889315 ms
+	channel receive time:		1135396194 ms
+	channel BSS receive time:	22317636 ms
+	channel transmit time:		16722163 ms
+@@IWINFO:phy1-ap0
+phy1-ap0 ESSID: "ExampleNet"
+         Access Point: 00:00:5e:00:53:22
+         Mode: Master  Channel: 149 (5.745 GHz)  HT Mode: HE80
+         Center Channel 1: 155 2: unknown
+         Tx-Power: 28 dBm  Link Quality: 52/70
+         Signal: -58 dBm  Noise: -92 dBm
+         Bit Rate: 885.3 MBit/s
+         Encryption: WPA-PSK (CCMP)
+         Type: nl80211  HW Mode(s): 802.11ax/ac/n
+         Hardware: embedded [MediaTek MT7981]
+         TX power offset: none
+         Channel offset: none
+         Supports VAPs: yes  PHY name: phy1
+
+@@ASSOC:phy1-ap0
+00:00:5E:00:53:0F  -57 dBm / -92 dBm (SNR 35)  10400 ms ago
+	RX: 585.0 MBit/s, VHT-MCS 7, 80MHz, VHT-NSS 2    401237 Pkts.
+	TX: 780.0 MBit/s, VHT-MCS 9, 80MHz, VHT-NSS 2    380579 Pkts.
+	expected throughput: 633.9 MBit/s
+
+00:00:5E:00:53:27  -66 dBm / -92 dBm (SNR 26)  6430 ms ago
+	RX: 6.0 MBit/s     56742 Pkts.
+	TX: 1200.9 MBit/s, HE-MCS 11, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0     52460 Pkts.
+	expected throughput: 1002.2 MBit/s
+
+00:00:5E:00:53:02  -56 dBm / -92 dBm (SNR 36)  10 ms ago
+	RX: 576.4 MBit/s, HE-MCS 5, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0   1756997 Pkts.
+	TX: 1080.6 MBit/s, HE-MCS 10, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0   6754624 Pkts.
+	expected throughput: 909.0 MBit/s
+
+00:00:5E:00:53:08  -53 dBm / -92 dBm (SNR 39)  2000 ms ago
+	RX: 6.0 MBit/s      9670 Pkts.
+	TX: 780.0 MBit/s, VHT-MCS 9, 80MHz, VHT-NSS 2      4110 Pkts.
+	expected throughput: 633.9 MBit/s
+
+00:00:5E:00:53:0D  -57 dBm / -92 dBm (SNR 35)  1480 ms ago
+	RX: 540.3 MBit/s, HE-MCS 10, 80MHz, HE-NSS 1, HE-GI 0, HE-DCM 0    797429 Pkts.
+	TX: 1080.6 MBit/s, HE-MCS 10, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0   1843667 Pkts.
+	expected throughput: 909.0 MBit/s
+
+00:00:5E:00:53:04  -61 dBm / -92 dBm (SNR 31)  3690 ms ago
+	RX: 325.0 MBit/s, VHT-MCS 7, 80MHz, VHT-NSS 1    147310 Pkts.
+	TX: 390.0 MBit/s, VHT-MCS 9, 80MHz, VHT-NSS 1    421394 Pkts.
+	expected throughput: 338.3 MBit/s
+
+@@UBUSCLI:phy1-ap0
+{
+	"freq": 5745,
+	"clients": {
+		"00:00:5e:00:53:04": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": true,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 6,
+			"bytes": {
+				"rx": 40242592,
+				"tx": 524274951
+			},
+			"airtime": {
+				"rx": 9125092,
+				"tx": 17256776
+			},
+			"packets": {
+				"rx": 147310,
+				"tx": 421394
+			},
+			"rate": {
+				"rx": 32500000,
+				"tx": 39000000
+			},
+			"signal": -62,
+			"capabilities": {
+				"vht": {
+					"su_beamformee": true,
+					"mu_beamformee": true,
+					"mcs_map": {
+						"rx": {
+							"1ss": 9,
+							"2ss": -1,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						},
+						"tx": {
+							"1ss": 9,
+							"2ss": -1,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						}
+					}
+				}
+			}
+		},
+		"00:00:5e:00:53:0d": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": true,
+			"he": true,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 2,
+			"bytes": {
+				"rx": 80156996,
+				"tx": 2539386644
+			},
+			"airtime": {
+				"rx": 56026802,
+				"tx": 194389752
+			},
+			"packets": {
+				"rx": 797429,
+				"tx": 1843667
+			},
+			"rate": {
+				"rx": 54030000,
+				"tx": 108060000
+			},
+			"signal": -57,
+			"capabilities": {
+				"vht": {
+					"su_beamformee": true,
+					"mu_beamformee": false,
+					"mcs_map": {
+						"rx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						},
+						"tx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						}
+					}
+				}
+			}
+		},
+		"00:00:5e:00:53:08": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": true,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 3,
+			"bytes": {
+				"rx": 740652,
+				"tx": 627512
+			},
+			"airtime": {
+				"rx": 2363974,
+				"tx": 1303540
+			},
+			"packets": {
+				"rx": 9670,
+				"tx": 4110
+			},
+			"rate": {
+				"rx": 600000,
+				"tx": 78000000
+			},
+			"signal": -53,
+			"capabilities": {
+				"vht": {
+					"su_beamformee": true,
+					"mu_beamformee": true,
+					"mcs_map": {
+						"rx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						},
+						"tx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						}
+					}
+				}
+			}
+		},
+		"00:00:5e:00:53:02": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": true,
+			"he": true,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 1,
+			"bytes": {
+				"rx": 191815010,
+				"tx": 9269409736
+			},
+			"airtime": {
+				"rx": 120318715,
+				"tx": 320027574
+			},
+			"packets": {
+				"rx": 1756997,
+				"tx": 6754624
+			},
+			"rate": {
+				"rx": 57640000,
+				"tx": 108060000
+			},
+			"signal": -53,
+			"capabilities": {
+				"vht": {
+					"su_beamformee": true,
+					"mu_beamformee": false,
+					"mcs_map": {
+						"rx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						},
+						"tx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						}
+					}
+				}
+			}
+		},
+		"00:00:5e:00:53:27": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": true,
+			"he": true,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 5,
+			"bytes": {
+				"rx": 5571614,
+				"tx": 54615787
+			},
+			"airtime": {
+				"rx": 5922056,
+				"tx": 7241029
+			},
+			"packets": {
+				"rx": 56742,
+				"tx": 52460
+			},
+			"rate": {
+				"rx": 600000,
+				"tx": 120090000
+			},
+			"signal": -67,
+			"capabilities": {
+				"vht": {
+					"su_beamformee": true,
+					"mu_beamformee": true,
+					"mcs_map": {
+						"rx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						},
+						"tx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						}
+					}
+				}
+			}
+		},
+		"00:00:5e:00:53:0f": {
+			"auth": true,
+			"assoc": true,
+			"authorized": true,
+			"preauth": false,
+			"wds": false,
+			"wmm": true,
+			"ht": true,
+			"vht": true,
+			"he": false,
+			"wps": false,
+			"mfp": false,
+			"mbo": false,
+			"aid": 4,
+			"bytes": {
+				"rx": 83520329,
+				"tx": 413760890
+			},
+			"airtime": {
+				"rx": 38283497,
+				"tx": 34905520
+			},
+			"packets": {
+				"rx": 401237,
+				"tx": 380579
+			},
+			"rate": {
+				"rx": 58500000,
+				"tx": 78000000
+			},
+			"signal": -57,
+			"capabilities": {
+				"vht": {
+					"su_beamformee": true,
+					"mu_beamformee": true,
+					"mcs_map": {
+						"rx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						},
+						"tx": {
+							"1ss": 9,
+							"2ss": 9,
+							"3ss": -1,
+							"4ss": -1,
+							"5ss": -1,
+							"6ss": -1,
+							"7ss": -1,
+							"8ss": -1
+						}
+					}
+				}
+			}
+		}
+	}
+}
+@@STATION:phy1-ap0
+Station 00:00:5e:00:53:0f (on phy1-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	10430 ms
+	rx bytes:	83520329
+	rx packets:	401237
+	tx bytes:	413760890
+	tx packets:	380579
+	tx retries:	47427
+	tx failed:	47427
+	rx drop misc:	3
+	signal:  	-57 [-62, -60, -64] dBm
+	signal avg:	-57 [-62, -60, -64] dBm
+	tx bitrate:	780.0 MBit/s VHT-MCS 9 80MHz VHT-NSS 2
+	tx duration:	34905520 us
+	rx bitrate:	585.0 MBit/s VHT-MCS 7 80MHz VHT-NSS 2
+	rx duration:	38283497 us
+	last ack signal:-59 dBm
+	avg ack signal:	-58 dBm
+	airtime weight: 256
+	expected throughput:	619.0Mbps
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	283662 seconds
+	associated at [boottime]:	1779305.569s
+	associated at:	1795898936771 ms
+	current time:	1796182599192 ms
+
+Station 00:00:5e:00:53:27 (on phy1-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	6460 ms
+	rx bytes:	5571614
+	rx packets:	56742
+	tx bytes:	54615787
+	tx packets:	52460
+	tx retries:	2857
+	tx failed:	2857
+	rx drop misc:	8
+	signal:  	-67 [-69, -73, -73] dBm
+	signal avg:	-66 [-69, -72, -72] dBm
+	tx bitrate:	1200.9 MBit/s 80MHz HE-MCS 11 HE-NSS 2 HE-GI 0 HE-DCM 0
+	tx duration:	7241029 us
+	rx bitrate:	6.0 MBit/s
+	rx duration:	5922056 us
+	last ack signal:-68 dBm
+	avg ack signal:	-68 dBm
+	airtime weight: 256
+	expected throughput:	978.710Mbps
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	232329 seconds
+	associated at [boottime]:	1830638.319s
+	associated at:	1795950269521 ms
+	current time:	1796182599192 ms
+
+Station 00:00:5e:00:53:02 (on phy1-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	40 ms
+	rx bytes:	191815010
+	rx packets:	1756997
+	tx bytes:	9269409736
+	tx packets:	6754624
+	tx retries:	501201
+	tx failed:	501226
+	rx drop misc:	5613
+	signal:  	-53 [-60, -57, -56] dBm
+	signal avg:	-56 [-63, -59, -59] dBm
+	tx bitrate:	1080.6 MBit/s 80MHz HE-MCS 10 HE-NSS 2 HE-GI 0 HE-DCM 0
+	tx duration:	320027574 us
+	rx bitrate:	576.4 MBit/s 80MHz HE-MCS 5 HE-NSS 2 HE-GI 0 HE-DCM 0
+	rx duration:	120318715 us
+	last ack signal:-53 dBm
+	avg ack signal:	-52 dBm
+	airtime weight: 256
+	expected throughput:	887.703Mbps
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	223295 seconds
+	associated at [boottime]:	1839672.375s
+	associated at:	1795959303577 ms
+	current time:	1796182599192 ms
+
+Station 00:00:5e:00:53:08 (on phy1-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	2040 ms
+	rx bytes:	740652
+	rx packets:	9670
+	tx bytes:	627512
+	tx packets:	4110
+	tx retries:	284
+	tx failed:	285
+	rx drop misc:	3
+	signal:  	-53 [-62, -57, -56] dBm
+	signal avg:	-53 [-61, -57, -56] dBm
+	tx bitrate:	780.0 MBit/s VHT-MCS 9 80MHz VHT-NSS 2
+	tx duration:	1303540 us
+	rx bitrate:	6.0 MBit/s
+	rx duration:	2363974 us
+	last ack signal:-57 dBm
+	avg ack signal:	-56 dBm
+	airtime weight: 256
+	expected throughput:	619.0Mbps
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	185257 seconds
+	associated at [boottime]:	1877710.769s
+	associated at:	1795997341971 ms
+	current time:	1796182599192 ms
+
+Station 00:00:5e:00:53:0d (on phy1-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	1520 ms
+	rx bytes:	80156996
+	rx packets:	797429
+	tx bytes:	2539386644
+	tx packets:	1843667
+	tx retries:	216235
+	tx failed:	216265
+	rx drop misc:	2378
+	signal:  	-57 [-61, -58, -64] dBm
+	signal avg:	-57 [-61, -59, -65] dBm
+	tx bitrate:	1080.6 MBit/s 80MHz HE-MCS 10 HE-NSS 2 HE-GI 0 HE-DCM 0
+	tx duration:	194389752 us
+	rx bitrate:	540.3 MBit/s 80MHz HE-MCS 10 HE-NSS 1 HE-GI 0 HE-DCM 0
+	rx duration:	56026802 us
+	last ack signal:-58 dBm
+	avg ack signal:	-58 dBm
+	airtime weight: 256
+	expected throughput:	887.703Mbps
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	103666 seconds
+	associated at [boottime]:	1959301.109s
+	associated at:	1796078932310 ms
+	current time:	1796182599192 ms
+
+Station 00:00:5e:00:53:04 (on phy1-ap0)
+	authorized:	yes
+	authenticated:	yes
+	associated:	yes
+	preamble:	long
+	WMM/WME:	yes
+	MFP:		no
+	TDLS peer:	no
+	inactive time:	3730 ms
+	rx bytes:	40242592
+	rx packets:	147310
+	tx bytes:	524274951
+	tx packets:	421394
+	tx retries:	10188
+	tx failed:	10188
+	rx drop misc:	1
+	signal:  	-62 [-62, -73, -76] dBm
+	signal avg:	-61 [-61, -72, -77] dBm
+	tx bitrate:	390.0 MBit/s VHT-MCS 9 80MHz VHT-NSS 1
+	tx duration:	17256776 us
+	rx bitrate:	325.0 MBit/s VHT-MCS 7 80MHz short GI VHT-NSS 1
+	rx duration:	9125092 us
+	last ack signal:-62 dBm
+	avg ack signal:	-61 dBm
+	airtime weight: 256
+	expected throughput:	330.359Mbps
+	DTIM period:	2
+	beacon interval:100
+	short slot time:yes
+	connected time:	18016 seconds
+	associated at [boottime]:	2044951.838s
+	associated at:	1796164583040 ms
+	current time:	1796182599193 ms
+
+@@IFSTAT:phy1-ap0
+12786680825
+365010007783
+@@SURVEY:phy1-ap0
+Survey data from phy1-ap0
+	frequency:			5745 MHz [in use]
+	noise:				-91 dBm
+	channel active time:		2057980182 ms
+	channel busy time:		456522451 ms
+	channel receive time:		423072665 ms
+	channel BSS receive time:	4330526 ms
+	channel transmit time:		28509441 ms
+@@HOSTAPDLOG
+Tue Dec  1 22:36:23 2026 daemon.notice hostapd: phy1-ap0: AP-STA-CONNECTED 00:00:5e:00:53:04 auth_alg=open
+Wed Dec  2 00:48:44 2026 daemon.notice hostapd: phy1-ap0: AP-STA-CONNECTED 00:00:5e:00:53:1c auth_alg=open
+Wed Dec  2 02:01:32 2026 daemon.notice hostapd: phy1-ap0: AP-STA-DISCONNECTED 00:00:5e:00:53:1c
+Wed Dec  2 02:03:56 2026 daemon.notice hostapd: phy0-ap0: AP-STA-CONNECTED 00:00:5e:00:53:28 auth_alg=open
+Wed Dec  2 02:26:09 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED 00:00:5e:00:53:28
+Wed Dec  2 03:30:13 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED 00:00:5e:00:53:2a
+@@DONE

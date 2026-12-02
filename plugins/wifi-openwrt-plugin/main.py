@@ -10,29 +10,51 @@ unless AP management is explicitly enabled in the plugin config.
     incidents   -> offline APs, down radios, weak-signal clients
     events      -> connect/disconnect/roam timeline from hostapd logs
     rf          -> neighbour scan, channel load and recommendations
+    history     -> 24 h ring buffer (clients, throughput, channel busy %)
     wlan-*      -> list / add / save / delete SSIDs across all APs
     vlan-*      -> list / add / save / delete switch VLANs across all APs
     radio-channel -> set one radio's channel (management mode only)
+    ap-reboot / client-kick / radio-restart / ap-locate / fw-check
+                -> per-AP actions (management mode only, confirm + audit)
+    hostkey-retrust -> re-pin an AP's SSH host key after a verified change
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import time
 
+import owrt_actions as act
+import owrt_stats as st
+import owrt_state as ost
+
 WEAK_SIGNAL_DBM = -75
+
+
+class HostKeyChanged(RuntimeError):
+    def __init__(self, host):
+        self.host = host
+        super().__init__(
+            "SSH host key of %s changed — it no longer matches the pinned key. "
+            "Verify the access point (a reinstall/reset changes the key; otherwise this may be "
+            "an impersonation attempt), then use \"Re-trust host key\" on its card." % host)
 
 
 def _cfg(req):
     cfg = req.get("config") or {}
     raw_hosts = str(cfg.get("hosts") or "")
-    hosts = []
+    hosts, bad_hosts = [], []
     for part in re.split(r"[,\s]+", raw_hosts):
         part = part.strip().strip(";")
-        if part and part not in hosts:
+        if not part or part in hosts or part in bad_hosts:
+            continue
+        if st.HOST_RE.match(part):
             hosts.append(part)
+        else:
+            bad_hosts.append(part)
     try:
         port = int(str(cfg.get("port") or "22").strip() or 22)
     except ValueError:
@@ -43,6 +65,8 @@ def _cfg(req):
         timeout = 6
     return {
         "hosts": hosts,
+        "bad_hosts": bad_hosts,
+        "host_keys": str(cfg.get("host_keys") or ""),
         "username": str(cfg.get("username") or "root").strip() or "root",
         "port": port,
         "mode": str(cfg.get("auth_mode") or "key").strip(),
@@ -68,6 +92,24 @@ echo "@@NEIGH"
 ip neigh show 2>/dev/null || true
 echo "@@UCIWIRELESS"
 uci show wireless 2>/dev/null || true
+echo "@@NPROC"
+grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1
+echo "@@CPUSTAT"
+head -n 1 /proc/stat 2>/dev/null
+echo "@@THERMAL"
+for z in /sys/class/thermal/thermal_zone*; do
+  [ -r "$z/temp" ] && echo "${z##*/} $(cat "$z/type" 2>/dev/null) $(cat "$z/temp" 2>/dev/null)"
+done
+for h in /sys/class/hwmon/hwmon*; do
+  [ -r "$h/temp1_input" ] && echo "${h##*/} $(cat "$h/name" 2>/dev/null) $(cat "$h/temp1_input" 2>/dev/null)"
+done
+echo "@@LEDS"
+for l in /sys/class/leds/*; do
+  [ -r "$l/trigger" ] && echo "${l##*/} $(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$l/trigger" 2>/dev/null)"
+done
+echo "@@IWDEV"
+iw dev 2>/dev/null
+seen=' '
 for d in /sys/class/net/*; do
   n=${d##*/}
   [ -d "/sys/class/net/$n/phy80211" ] || continue
@@ -77,60 +119,143 @@ for d in /sys/class/net/*; do
   iwinfo "$n" assoclist 2>/dev/null
   echo "@@UBUSCLI:$n"
   ubus call "hostapd.$n" get_clients 2>/dev/null || echo '{}'
+  echo "@@STATION:$n"
+  iw dev "$n" station dump 2>/dev/null
+  echo "@@IFSTAT:$n"
+  cat "$d/statistics/rx_bytes" "$d/statistics/tx_bytes" 2>/dev/null
+  p=$(cat "$d/phy80211/name" 2>/dev/null)
+  case "$seen" in
+    *" $p "*) ;;
+    *) seen="$seen$p "
+       echo "@@SURVEY:$n"
+       iw dev "$n" survey dump 2>/dev/null | awk '/^Survey data from/{h=$0; p=0; next} /\[in use\]/{print h; p=1} p' ;;
+  esac
 done
 echo "@@HOSTAPDLOG"
 logread 2>/dev/null | grep -E 'AP-STA-(CONNECTED|DISCONNECTED)' | tail -n 500 || true
 echo "@@DONE"
 """
 
+USER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}\Z")
 
-def _ssh_argv(cfg, dest, known_hosts):
+
+def _ssh_argv(cfg, dest, known_hosts, pinned, key_path=""):
+    if not USER_RE.match(cfg["username"]):
+        raise RuntimeError("invalid SSH username")
     argv = [
         "/usr/bin/ssh",
         "-F", "/dev/null",
         "-p", str(cfg["port"]),
         "-o", "ConnectTimeout=%d" % cfg["timeout"],
         "-o", "UserKnownHostsFile=%s" % known_hosts,
-        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "HostKeyAlias=%s" % dest,
+        "-o", "UpdateHostKeys=no",
+        "-o", "StrictHostKeyChecking=%s" % ("yes" if pinned else "accept-new"),
         "-o", "LogLevel=ERROR",
     ]
+    target = "%s@%s" % (cfg["username"], dest)
     if cfg["mode"] == "password":
         if not os.path.exists("/usr/bin/sshpass"):
             raise RuntimeError("password auth selected but /usr/bin/sshpass is not installed")
         if not cfg["password"]:
             raise RuntimeError("SSH password is not configured")
-        return ["/usr/bin/sshpass", "-p", cfg["password"]] + argv + [dest]
+        return ["/usr/bin/sshpass", "-p", cfg["password"]] + argv + [target]
     if not cfg["key"]:
         raise RuntimeError("SSH private key is not configured")
-    return argv + [
-        "-o", "BatchMode=yes",
-        "-o", "IdentitiesOnly=yes",
-        dest,
-    ]
+    argv += ["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"]
+    if key_path:
+        argv += ["-i", key_path]
+    return argv + [target]
 
 
-def _collect_host(cfg, dest, key_path, script=None):
-    """One SSH round-trip. Returns raw stdout."""
+def _host_key_failure(stderr):
+    s = stderr or ""
+    return ("Host key verification failed" in s or "IDENTIFICATION HAS CHANGED" in s
+            or "host key for" in s.lower() and "has changed" in s.lower())
+
+
+def _collect_host(cfg, dest, key_path, script=None, extra_timeout=10):
+    """One SSH round-trip with the AP's host key pinned. Hosts without a pin
+    are trusted on first use and their key is recorded (owrt_state)."""
+    pins = ost.effective_pins(cfg.get("host_keys"))
+    pinned = (pins.get(dest) or {}).get("keys") or []
     workdir = tempfile.mkdtemp(prefix="tuxwall-openwrt-")
     known_hosts = os.path.join(workdir, "known_hosts")
-    argv = _ssh_argv(cfg, "%s@%s" % (cfg["username"], dest), known_hosts)
-    if key_path:
-        argv = argv[:-1] + ["-i", key_path, argv[-1]]
     try:
+        fd = os.open(known_hosts, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            for ktype, b64 in pinned:
+                f.write("%s %s %s\n" % (dest, ktype, b64))
+        argv = _ssh_argv(cfg, dest, known_hosts, bool(pinned), key_path)
         proc = subprocess.run(
             argv, input=script or REMOTE_SCRIPT, capture_output=True, text=True,
-            timeout=cfg["timeout"] + 10,
+            timeout=cfg["timeout"] + extra_timeout,
         )
+        learned = []
+        if proc.returncode == 0 and not pinned:
+            try:
+                with open(known_hosts) as f:
+                    learned = ost.parse_pins(f.read()).get(dest) or []
+            except OSError:
+                learned = []
     finally:
-        try:
-            os.unlink(known_hosts)
-            os.rmdir(workdir)
-        except OSError:
-            pass
+        shutil.rmtree(workdir, ignore_errors=True)
     if proc.returncode != 0:
+        if _host_key_failure(proc.stderr):
+            raise HostKeyChanged(dest)
         err = (proc.stderr or "").strip().splitlines()
         raise RuntimeError(err[-1] if err else "ssh exited %s" % proc.returncode)
+    if learned:
+        ost.record_pin(dest, learned)
     return proc.stdout
+
+
+class _KeyFile:
+    """The configured private key in a 0600 file inside a 0700 temp dir,
+    removed on exit. Yields "" in password mode."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.dir = None
+
+    def __enter__(self):
+        if self.cfg["mode"] != "key":
+            return ""
+        if not self.cfg["key"]:
+            raise RuntimeError("SSH private key is not configured")
+        key_text = self.cfg["key"].replace("\\n", "\n")
+        if "PRIVATE KEY" not in key_text:
+            raise RuntimeError("The configured SSH key does not look like an OpenSSH private key")
+        self.dir = tempfile.mkdtemp(prefix="tuxwall-openwrt-key-")
+        path = os.path.join(self.dir, "id")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(key_text if key_text.endswith("\n") else key_text + "\n")
+        return path
+
+    def __exit__(self, *exc):
+        if self.dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
+        return False
+
+
+def _parallel(cfg, hosts, fn, join_timeout):
+    """Run fn(dest, key_path) per host in parallel -> {host: result|Exception}."""
+    results = {}
+    with _KeyFile(cfg) as key_path:
+        def worker(dest):
+            try:
+                results[dest] = fn(dest, key_path)
+            except Exception as exc:
+                results[dest] = exc
+
+        threads = [threading.Thread(target=worker, args=(h,)) for h in hosts]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(join_timeout)
+    return results
 
 
 REMOTE_UCI_SCRIPT = """echo "@@BOARD"
@@ -145,40 +270,13 @@ echo "@@DONE"
 """
 
 
-def _gather(cfg, script=None):
+def _gather(cfg, script=None, hosts=None):
     """SSH to every configured AP in parallel. Returns {host: text|Error}."""
-    key_path = ""
-    results = {}
     if not cfg["hosts"]:
         raise RuntimeError("No access points configured — add IPs under plugin settings")
-    if cfg["mode"] == "key":
-        if not cfg["key"]:
-            raise RuntimeError("SSH private key is not configured")
-        key_text = cfg["key"].replace("\\n", "\n")
-        if "PRIVATE KEY" not in key_text:
-            raise RuntimeError("The configured SSH key does not look like an OpenSSH private key")
-        fd, key_path = tempfile.mkstemp(prefix="tuxwall-openwrt-key-")
-        with os.fdopen(fd, "w") as f:
-            f.write(key_text if key_text.endswith("\n") else key_text + "\n")
-        os.chmod(key_path, 0o600)
-
-    def worker(dest):
-        try:
-            results[dest] = _collect_host(cfg, dest, key_path, script=script)
-        except Exception as exc:
-            results[dest] = exc
-
-    threads = [threading.Thread(target=worker, args=(h,)) for h in cfg["hosts"]]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(max(5, cfg["timeout"] + 12))
-    if key_path:
-        try:
-            os.unlink(key_path)
-        except OSError:
-            pass
-    return results
+    return _parallel(cfg, hosts or cfg["hosts"],
+                     lambda dest, key_path: _collect_host(cfg, dest, key_path, script=script),
+                     max(5, cfg["timeout"] + 12))
 
 
 def _mgmt_context(cfg):
@@ -261,47 +359,37 @@ def _dhcp_map(text):
     return out
 
 
+def _apply_script(cfg, scripts_by_host, extra_timeout=10):
+    """Run one write script per AP (in parallel). A script must print
+    @@APPLIED on success; anything else is reported as that AP's error."""
+    def run(dest, key_path):
+        try:
+            out = _collect_host(cfg, dest, key_path, script=scripts_by_host[dest],
+                                extra_timeout=extra_timeout)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:300]}
+        if "@@APPLIED" in out:
+            return {"ok": True}
+        lines = [l for l in out.strip().splitlines() if l.strip()]
+        err = next((l[6:].strip() for l in lines if l.startswith("@@ERR")), None)
+        return {"ok": False, "error": (err or (lines or ["no output"])[-1])[:300]}
+
+    res = _parallel(cfg, list(scripts_by_host), run, max(10, cfg["timeout"] + extra_timeout + 5))
+    return {h: (r if isinstance(r, dict) else {"ok": False, "error": str(r)[:300]})
+            for h, r in res.items()}
+
+
 def _apply_network(cfg, commands_by_host):
     """Apply network + dhcp config, with a detached reload so the SSH session
     confirms cleanly before the network stack restarts."""
-    results = {}
-    if cfg["mode"] == "key":
-        key_text = cfg["key"].replace("\\n", "\n")
-        fd, key_path = tempfile.mkstemp(prefix="tuxwall-openwrt-key-")
-        with os.fdopen(fd, "w") as f:
-            f.write(key_text if key_text.endswith("\n") else key_text + "\n")
-        os.chmod(key_path, 0o600)
-    else:
-        key_path = ""
-
-    def worker(dest, commands):
-        script = "\n".join(commands) + """
+    tail = """
 uci commit network
 uci commit dhcp
 nohup sh -c 'sleep 1; service network restart' >/dev/null 2>&1 &
 echo @@APPLIED
 """
-        try:
-            out = _collect_host(cfg, dest, key_path, script=script)
-            results[dest] = {"ok": "@@APPLIED" in out}
-            if "@@APPLIED" not in out:
-                results[dest] = {"ok": False,
-                                 "error": (out.strip().splitlines() or ["no output"])[-1][:200]}
-        except Exception as exc:
-            results[dest] = {"ok": False, "error": str(exc)[:200]}
-
-    threads = [threading.Thread(target=worker, args=(h, c))
-               for h, c in commands_by_host.items()]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(max(10, cfg["timeout"] + 15))
-    if key_path:
-        try:
-            os.unlink(key_path)
-        except OSError:
-            pass
-    return results
+    return _apply_script(cfg, {h: "\n".join(c) + tail for h, c in commands_by_host.items()},
+                         extra_timeout=15)
 
 
 # ── RF environment scan (on-demand) ─────────────────────────────────────────
@@ -350,56 +438,11 @@ echo "@@DONE"
 """
 
 
-def _rf_collect_host(cfg, dest, key_path):
-    workdir = tempfile.mkdtemp(prefix="tuxwall-openwrt-")
-    known_hosts = os.path.join(workdir, "known_hosts")
-    argv = _ssh_argv(cfg, "%s@%s" % (cfg["username"], dest), known_hosts)
-    if key_path:
-        argv = argv[:-1] + ["-i", key_path, argv[-1]]
-    try:
-        proc = subprocess.run(
-            argv, input=REMOTE_RF_SCRIPT, capture_output=True, text=True,
-            timeout=cfg["timeout"] + 25,
-        )
-    finally:
-        try:
-            os.unlink(known_hosts)
-            os.rmdir(workdir)
-        except OSError:
-            pass
-    if proc.returncode != 0:
-        err = (proc.stderr or "").strip().splitlines()
-        raise RuntimeError(err[-1] if err else "ssh exited %s" % proc.returncode)
-    return proc.stdout
-
-
 def _rf_gather(cfg):
-    key_path = ""
-    results = {}
-    if cfg["mode"] == "key":
-        key_text = cfg["key"].replace("\\n", "\n")
-        fd, key_path = tempfile.mkstemp(prefix="tuxwall-openwrt-key-")
-        with os.fdopen(fd, "w") as f:
-            f.write(key_text if key_text.endswith("\n") else key_text + "\n")
-        os.chmod(key_path, 0o600)
-
-    def worker(dest):
-        try:
-            results[dest] = _rf_collect_host(cfg, dest, key_path)
-        except Exception as exc:
-            results[dest] = exc
-
-    threads = [threading.Thread(target=worker, args=(h,)) for h in cfg["hosts"]]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(max(10, cfg["timeout"] + 30))
-    if key_path:
-        try:
-            os.unlink(key_path)
-        except OSError:
-            pass
-    return results
+    return _parallel(cfg, cfg["hosts"],
+                     lambda dest, key_path: _collect_host(cfg, dest, key_path, script=REMOTE_RF_SCRIPT,
+                                                          extra_timeout=25),
+                     max(10, cfg["timeout"] + 30))
 
 
 SCAN_CELL = re.compile(r"^Cell\s+\d+\s+-\s+Address:\s*([0-9A-Fa-f:]{17})", re.IGNORECASE)
@@ -774,13 +817,21 @@ def _band_for(radio_cfg):
     if band:
         return band
     ht = str((radio_cfg or {}).get("htmode") or "")
-    return "5g" if ht.startswith("VHT") or ht.startswith("HE") and "80" in ht else "2g"
+    return "5g" if ht.startswith("VHT") or (ht.startswith("HE") and "80" in ht) else "2g"
 
 
 def _width_for(radio_cfg):
     ht = str((radio_cfg or {}).get("htmode") or "")
     m = re.search(r"(?:VHT|HE|EHT)?(\d+)$", ht)
     return (m.group(1) + " MHz") if m else ht or ""
+
+
+IWINFO_NOISE = re.compile(r"Noise:\s*(-?\d+)\s*dBm")
+
+
+def _ifstat(text):
+    vals = [int(x) for x in (text or "").split() if x.isdigit()]
+    return (vals[0], vals[1]) if len(vals) >= 2 else (None, None)
 
 
 def _build_ap(host, text):
@@ -790,6 +841,11 @@ def _build_ap(host, text):
     wireless = _json(sec.get("@@WIRELESS", "{}"))
     mac = (sec.get("@@MAC") or "").strip().upper()
     neigh = _parse_neigh(sec.get("@@NEIGH", ""))
+    iwdev = st.parse_iw_dev(sec.get("@@IWDEV", ""))
+    sensors = st.parse_thermal(sec.get("@@THERMAL", ""))
+    leds = st.parse_leds(sec.get("@@LEDS", ""))
+    health = st.health(info, board, (sec.get("@@NPROC") or "").strip() or None, sensors)
+    load = health["load"]
 
     ap = {
         "name": board.get("hostname") or host,
@@ -803,21 +859,29 @@ def _build_ap(host, text):
         "version": (board.get("release") or {}).get("version") or "",
         "clients": 0,
         "tx_bytes": None, "rx_bytes": None,
-        "cpu": None, "mem": None,
-        "load": info.get("loadavg") or [],
+        "cpu": None, "mem": health["mem_pct"],
+        "load": load,
+        "health": health,
+        "leds": [l["name"] for l in leds][:32],
+        "locate_led": st.pick_led(leds),
         "radios": [],
         "vaps": [],
         "uplink": {"type": "wired", "up": True},
         "errors": [],
     }
-
+    ap_rx = ap_tx = None
     clients = {}
 
     for radio_name in sorted(wireless.keys()):
         radio = wireless[radio_name] or {}
         radio_cfg = radio.get("config") or {}
+        band = _band_for(radio_cfg)
         radio_clients = 0
         radio_tx_power = None
+        noise = None
+        live = None
+        survey = None
+        r_rx = r_tx = None
         for iface in radio.get("interfaces") or []:
             ifname = iface.get("ifname") or ""
             if not ifname:
@@ -827,6 +891,17 @@ def _build_ap(host, text):
             txp = IWINFO_TXPWR.search(iw_txt)
             if txp:
                 radio_tx_power = txp.group(1)
+            nm = IWINFO_NOISE.search(iw_txt)
+            if nm and noise is None and int(nm.group(1)) < 0:
+                noise = int(nm.group(1))
+            if live is None and iwdev.get(ifname, {}).get("freq"):
+                live = iwdev[ifname]
+            if survey is None and ("@@SURVEY:" + ifname) in sec:
+                survey = st.survey_in_use(sec.get("@@SURVEY:" + ifname, ""))
+            irx, itx = _ifstat(sec.get("@@IFSTAT:" + ifname))
+            if irx is not None:
+                r_rx, r_tx = (r_rx or 0) + irx, (r_tx or 0) + itx
+            stations = st.parse_station_dump(sec.get("@@STATION:" + ifname, ""))
             assoc = _parse_assoc(sec.get("@@ASSOC:" + ifname, ""))
             ubus_cli = _json(sec.get("@@UBUSCLI:" + ifname, "{}")).get("clients") or {}
             merged = {}
@@ -836,24 +911,46 @@ def _build_ap(host, text):
                 merged[cmac] = entry
             for cmac, cdata in assoc.items():
                 merged.setdefault(cmac, {}).update(cdata)
+            for cmac in stations:
+                merged.setdefault(cmac, {})
             for cmac, entry in merged.items():
                 if entry.get("assoc") is False:
                     continue
+                sta = stations.get(cmac) or {}
                 row = clients.get(cmac) or {"mac": cmac, "ap": ap["name"], "ap_mac": mac}
                 sig = entry.get("signal", entry.get("sig"))
+                if not isinstance(sig, (int, float)):
+                    sig = sta.get("signal")
                 if isinstance(sig, (int, float)):
                     row["signal"] = int(abs(float(sig)) * -1) if float(sig) > 0 else int(sig)
+                if sta.get("signal_avg") is not None:
+                    row["signal_avg"] = sta["signal_avg"]
+                txb, rxb = sta.get("tx_bitrate"), sta.get("rx_bitrate")
                 if entry.get("rx_rate") is not None:
                     row.setdefault("rx_rate", entry["rx_rate"])
+                elif rxb and rxb.get("mbps") is not None:
+                    row.setdefault("rx_rate", rxb["mbps"])
                 if entry.get("tx_rate") is not None:
                     row.setdefault("tx_rate", entry["tx_rate"])
+                elif txb and txb.get("mbps") is not None:
+                    row.setdefault("tx_rate", txb["mbps"])
                 if entry.get("connected_time"):
                     row["connected_time"] = int(entry["connected_time"])
+                elif sta.get("connected_s"):
+                    row["connected_time"] = sta["connected_s"]
+                row["tx_phy"] = txb
+                row["rx_phy"] = rxb
+                row["inactive_ms"] = sta.get("inactive_ms")
+                row["standard"] = st.wifi_standard(entry, txb, rxb)
+                row["_sta"] = {k: sta.get(k) for k in ("tx_packets", "tx_failed", "tx_retries")}
+                row["_hk"] = host
+                row["_radio"] = radio_name
                 row["ssid"] = iface_cfg.get("ssid") or row.get("ssid") or ""
                 row["ifname"] = ifname
                 row["network"] = (iface_cfg.get("network") or [""])[0] if iface_cfg.get("network") else ""
-                row["band"] = _band_for(radio_cfg)
+                row["band"] = band
                 row["ap"] = ap["name"]
+                row["ap_ip"] = host
                 clients[cmac] = row
                 radio_clients += 1
             ap["vaps"].append({
@@ -862,24 +959,40 @@ def _build_ap(host, text):
                 "network": row_network(iface_cfg),
                 "bssid": (IWINFO_BSSID.search(iw_txt).group(1).upper()
                           if IWINFO_BSSID.search(iw_txt) else ""),
-                "channel": (IWINFO_CHAN.search(iw_txt).group(1)
-                            if IWINFO_CHAN.search(iw_txt) else str(radio_cfg.get("channel") or "")),
-                "clients": len(merged),
+                "channel": (str(iwdev[ifname]["channel"]) if iwdev.get(ifname, {}).get("channel")
+                            else str(radio_cfg.get("channel") or "")),
+                "clients": len([m for m, e in merged.items() if e.get("assoc") is not False]),
                 "up": bool(radio.get("up")),
             })
+        if survey and survey.get("noise") is not None:
+            noise = survey["noise"]
+        if r_rx is not None:
+            ap_rx, ap_tx = (ap_rx or 0) + r_rx, (ap_tx or 0) + r_tx
         ap["radios"].append({
             "name": radio_name,
-            "radio": _band_for(radio_cfg),
-            "channel": str(radio_cfg.get("channel") or ""),
-            "width": _width_for(radio_cfg),
-            "tx_power": radio_tx_power,
+            "radio": band,
+            "channel": str((live or {}).get("channel") or radio_cfg.get("channel") or ""),
+            "channel_cfg": str(radio_cfg.get("channel") or ""),
+            "freq": (live or {}).get("freq"),
+            "center1": (live or {}).get("center1"),
+            "width_mhz": (live or {}).get("width"),
+            "width": ("%d MHz" % live["width"]) if live and live.get("width") else _width_for(radio_cfg),
+            "htmode": str(radio_cfg.get("htmode") or ""),
+            "phy": (live or {}).get("phy"),
+            "tx_power": radio_tx_power or (("%g" % live["txpower"]) if live and live.get("txpower") else None),
+            "noise": noise,
             "clients": radio_clients,
             "up": bool(radio.get("up")),
+            "busy": None, "airtime": None, "hint": "",
+            "_survey": survey,
+            "_bytes": (r_rx, r_tx),
         })
 
     ap["clients"] = len(clients)
+    ap["rx_bytes"], ap["tx_bytes"] = ap_rx, ap_tx
     for row in clients.values():
         row["ip"] = neigh.get(row["mac"], "")
+    ap["_cpustat"] = st.parse_proc_stat((sec.get("@@CPUSTAT") or "").strip())
     ap["_clients_raw"] = clients
     ap["_neigh"] = neigh
     ap["_log"] = sec.get("@@HOSTAPDLOG", "")
@@ -1228,39 +1341,9 @@ def _shell_quote(value):
 
 def _apply_wireless(cfg, commands_by_host):
     """Run uci commands + commit + wifi reload on each AP. Returns per-host result."""
-    results = {}
-    if cfg["mode"] == "key":
-        key_text = cfg["key"].replace("\\n", "\n")
-        fd, key_path = tempfile.mkstemp(prefix="tuxwall-openwrt-key-")
-        with os.fdopen(fd, "w") as f:
-            f.write(key_text if key_text.endswith("\n") else key_text + "\n")
-        os.chmod(key_path, 0o600)
-    else:
-        key_path = ""
-
-    def worker(dest, commands):
-        script = "\n".join(commands) + "\nuci commit wireless\nwifi reload\necho @@APPLIED\n"
-        try:
-            out = _collect_host(cfg, dest, key_path, script=script)
-            results[dest] = {"ok": "@@APPLIED" in out}
-            if "@@APPLIED" not in out:
-                results[dest] = {"ok": False,
-                                 "error": (out.strip().splitlines() or ["no output"])[-1][:200]}
-        except Exception as exc:
-            results[dest] = {"ok": False, "error": str(exc)[:200]}
-
-    threads = [threading.Thread(target=worker, args=(h, c))
-               for h, c in commands_by_host.items()]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(max(10, cfg["timeout"] + 15))
-    if key_path:
-        try:
-            os.unlink(key_path)
-        except OSError:
-            pass
-    return results
+    tail = "\nuci commit wireless\nwifi reload\necho @@APPLIED\n"
+    return _apply_script(cfg, {h: "\n".join(c) + tail for h, c in commands_by_host.items()},
+                         extra_timeout=15)
 
 
 def _wlan_list(cfg):
@@ -1692,12 +1775,29 @@ def _vlan_delete(cfg, payload):
 
 # ── Actions ─────────────────────────────────────────────────────────────────
 
+def _hostkey_status(cfg, results):
+    """Per-host pin state for the UI + the config value to persist (pins
+    learned by this plugin that the root-owned config does not hold yet)."""
+    pins = ost.effective_pins(cfg.get("host_keys"))
+    out = {}
+    for host in cfg["hosts"]:
+        p = pins.get(host)
+        res = results.get(host)
+        entry = {"pinned": bool(p), "source": (p or {}).get("source") or "",
+                 "fingerprints": [{"type": t, "fp": ost.fingerprint(b)} for t, b in (p or {}).get("keys") or []],
+                 "changed": isinstance(res, HostKeyChanged)}
+        out[host] = entry
+    return {"hosts": out, "save_config": ost.merged_config_pins(cfg.get("host_keys"), cfg["hosts"])}
+
+
 def _test(cfg):
     results = _gather(cfg)
     out = []
-    for host, res in results.items():
-        if isinstance(res, Exception):
-            out.append({"host": host, "ok": False, "error": str(res)})
+    for host in cfg["hosts"]:
+        res = results.get(host)
+        if isinstance(res, Exception) or res is None:
+            out.append({"host": host, "ok": False, "error": str(res) if res else "no response",
+                        "hostkey_changed": isinstance(res, HostKeyChanged)})
             continue
         board = _json(_sections(res).get("@@BOARD", "{}"))
         wireless = _json(_sections(res).get("@@WIRELESS", "{}"))
@@ -1710,18 +1810,158 @@ def _test(cfg):
             "radios_up": len(radios),
         })
     ok = all(r.get("ok") for r in out) and out
-    return {"ok": bool(ok), "results": out,
+    return {"ok": bool(ok), "results": out, "hostkeys": _hostkey_status(cfg, results),
             "message": ("Connected to all %d access points." % len(out)) if ok
             else "One or more access points failed — see results."}
 
 
+def _process_stats(aps, clients, now):
+    """Deltas against the previous poll (CPU, throughput, channel busy %,
+    tx failures), the 24 h history sample, sticky-client sightings and the
+    problem list. Runs under the state lock; works without state too."""
+    with ost.Locked():
+        s = ost.load_state()
+        poll = s.get("poll") if isinstance(s.get("poll"), dict) else {}
+        dt = now - (poll.get("t") or 0)
+        prev = poll if 0 < dt <= 3600 else {}
+        cur = {"t": now, "cpu": {}, "ap": {}, "radio": {}, "sta": {}}
+
+        for ap in aps:
+            hk = ap["ip"]
+            cpu = ap.pop("_cpustat", None)
+            cur["cpu"][hk] = list(cpu) if cpu else None
+            pc = (prev.get("cpu") or {}).get(hk)
+            ap["health"]["cpu_pct"] = st.cpu_percent(tuple(pc) if pc else None, cpu)
+            cur["ap"][hk] = [ap.get("rx_bytes"), ap.get("tx_bytes")]
+            pa = (prev.get("ap") or {}).get(hk) or [None, None]
+            ap["throughput"] = {"rx_bps": st.rate(pa[0], ap.get("rx_bytes"), dt) if prev else None,
+                                "tx_bps": st.rate(pa[1], ap.get("tx_bytes"), dt) if prev else None,
+                                "window_s": int(dt) if prev else None}
+            for r in ap["radios"]:
+                key = "%s|%s" % (hk, r["name"])
+                sv = r.pop("_survey", None)
+                r.pop("_bytes", None)
+                cur["radio"][key] = sv
+                air = st.airtime((prev.get("radio") or {}).get(key), sv)
+                r["airtime"] = air
+                r["busy"] = air["busy"] if air else None
+                r["hint"] = st.interference_hint(air, r.get("noise"))
+
+        for c in clients:
+            key = "%s|%s" % (c.get("_hk"), c["mac"])
+            sta = c.pop("_sta", None) or {}
+            cur["sta"][key] = sta
+            c["tx"] = st.tx_stats((prev.get("sta") or {}).get(key), sta)
+
+        # history sample (~5 min): rates over the window since the last sample
+        sample_prev = s.get("sample") if isinstance(s.get("sample"), dict) else {}
+        sdt = now - (sample_prev.get("t") or 0)
+        sp = sample_prev if 0 < sdt <= 1200 else {}
+        sample = {"t": int(now), "aps": {}, "radios": {}}
+        for ap in aps:
+            hk = ap["ip"]
+            bands = {}
+            for c in clients:
+                if c.get("_hk") == hk:
+                    bands[c.get("band") or "?"] = bands.get(c.get("band") or "?", 0) + 1
+            pa = (sp.get("ap") or {}).get(hk) or [None, None]
+            sample["aps"][hk] = {"n": ap["name"], "c": ap["clients"], "b": bands,
+                                 "rx": st.rate(pa[0], ap.get("rx_bytes"), sdt) if sp else None,
+                                 "tx": st.rate(pa[1], ap.get("tx_bytes"), sdt) if sp else None}
+            for r in ap["radios"]:
+                key = "%s|%s" % (hk, r["name"])
+                air = st.airtime((sp.get("radio") or {}).get(key), cur["radio"].get(key)) if sp else None
+                if not air or air.get("basis") != "interval":
+                    air = r["airtime"] if (r.get("airtime") or {}).get("basis") == "interval" else None
+                sample["radios"][key] = {"ap": ap["name"], "r": r["name"], "band": r["radio"],
+                                         "ch": r["channel"], "b": air["busy"] if air else None}
+        history, appended = st.history_append(s.get("history"), sample, now)
+        if appended:
+            s["sample"] = {"t": now, "ap": cur["ap"], "radio": cur["radio"]}
+        s["history"] = history
+        if dt >= 5 or not prev:
+            s["poll"] = cur
+        s["sightings"] = st.update_sightings(s.get("sightings"), clients, now)
+        sightings = s["sightings"]
+        ost.save_state(s)
+
+    busy_now = {"%s|%s" % (ap["ip"], r["name"]): r["busy"] for ap in aps for r in ap["radios"]
+                if r.get("busy") is not None}
+    return _problems(aps, clients, history, busy_now, sightings, now)
+
+
+def _problems(aps, clients, history, busy_now, sightings, now):
+    """Problem highlights. `incident: True` ones are raised as TuxWall
+    incidents; the rest are dashboard hints only."""
+    out = []
+    radio_info = {"%s|%s" % (ap["ip"], r["name"]): (ap, r) for ap in aps for r in ap["radios"]}
+    for item in st.congested_radios(history, busy_now):
+        ap, r = radio_info.get(item["key"], ({"name": item["key"]}, {"name": "", "channel": ""}))
+        out.append({"kind": "congested", "severity": "warning", "incident": True,
+                    "key": "congested:%s:%s" % (ap.get("name"), r.get("name")),
+                    "ap": ap.get("name"), "radio": r.get("name"),
+                    "title": "Congested channel %s on %s" % (r.get("channel"), ap.get("name")),
+                    "detail": "Channel busy %.0f%% on average over the last %d samples (now %.0f%%). "
+                              "Consider another channel (RF tab) or a narrower width."
+                              % (item["avg"], item["samples"], item["now"] or 0)})
+    for key, busy in busy_now.items():
+        ap, r = radio_info[key]
+        air = r.get("airtime") or {}
+        if busy >= 80 and air.get("basis") == "interval" and \
+                not any(p["kind"] == "congested" and p["radio"] == r["name"] and p["ap"] == ap["name"] for p in out):
+            out.append({"kind": "busy", "severity": "info", "incident": False,
+                        "key": "busy:%s:%s" % (ap["name"], r["name"]), "ap": ap["name"], "radio": r["name"],
+                        "title": "Channel %s on %s is busy right now (%.0f%%)" % (r["channel"], ap["name"], busy),
+                        "detail": r.get("hint") or ""})
+
+    radios = [{"ap": ap["name"], "radio": r["name"], "band": r["radio"], "channel": r["channel"],
+               "freq": r.get("freq"), "center1": r.get("center1"), "width_mhz": r.get("width_mhz")}
+              for ap in aps for r in ap["radios"] if r.get("up") is not False and r.get("freq")]
+    per_band = {}
+    for r in radios:
+        per_band[r["band"]] = per_band.get(r["band"], 0) + 1
+    for ov in st.overlaps(radios):
+        crowded = ov["band"] == "2g" and per_band.get("2g", 0) > 3
+        what = "the same channel" if ov["co_channel"] else "overlapping channels"
+        out.append({"kind": "overlap", "severity": "info" if crowded else "warning", "incident": not crowded,
+                    "key": ("overlap:%s:%s:%s" % (ov["band"], ov["a"], ov["b"]))[:80],
+                    "ap": ov["a"], "radio": ov["a_radio"],
+                    "title": "%s and %s use %s (%s)" % (ov["a"], ov["b"], what,
+                                                        {"2g": "2.4 GHz", "5g": "5 GHz", "6g": "6 GHz"}.get(ov["band"], ov["band"])),
+                    "detail": "%s ch %s overlaps %s ch %s — your own APs compete for airtime.%s"
+                              % (ov["a"], ov["a_channel"], ov["b"], ov["b_channel"],
+                                 " With more than three 2.4 GHz radios some overlap is unavoidable." if crowded
+                                 else " Use non-overlapping channels (2.4 GHz: 1/6/11).")})
+
+    bad = st.high_failed(clients)
+    if bad:
+        out.append({"kind": "tx-failed", "severity": "warning", "incident": True, "key": "tx-failed-clients",
+                    "title": "%d client%s with many failed transmissions" % (len(bad), "" if len(bad) == 1 else "s"),
+                    "detail": ", ".join("%s (%.0f%% on %s)" % (c.get("name") or c["mac"], c["tx"]["failed_pct"], c.get("ap"))
+                                        for c in bad[:8]) + ("…" if len(bad) > 8 else ""),
+                    "macs": [c["mac"] for c in bad]})
+    sticky = st.sticky_clients(clients, sightings, now)
+    if sticky:
+        out.append({"kind": "sticky", "severity": "info", "incident": True, "key": "sticky-clients",
+                    "title": "%d possibly sticky client%s" % (len(sticky), "" if len(sticky) == 1 else "s"),
+                    "detail": "; ".join("%s: %d dBm on %s, was %d dBm on %s %d min ago"
+                                        % (x["name"], x["signal"], x["ap"], x["better_signal"], x["better_ap"],
+                                           x["minutes_ago"]) for x in sticky[:6])
+                              + ". Consider 802.11k/v/r or a minimum-signal kick (usteer).",
+                    "macs": [x["mac"] for x in sticky]})
+    return out
+
+
 def _overview(cfg):
     results = _gather(cfg)
-    aps, clients, errors = [], [], []
+    aps, errors = [], []
+    for host in cfg.get("bad_hosts") or []:
+        errors.append({"host": host, "error": "invalid host name in settings — not contacted"})
     for host in cfg["hosts"]:
         res = results.get(host)
         if isinstance(res, Exception) or res is None:
-            errors.append({"host": host, "error": str(res) if res else "no response"})
+            errors.append({"host": host, "error": str(res) if res else "no response",
+                           "hostkey_changed": isinstance(res, HostKeyChanged)})
             continue
         try:
             aps.append(_build_ap(host, res))
@@ -1742,12 +1982,26 @@ def _overview(cfg):
     flaps = _flaps(log_by_ap)
     rows = list(all_clients.values())
     hostnames = _enriched_names(rows)
+    for c in rows:
+        c["name"] = hostnames.get(c["mac"]) or c["mac"]
+    now = time.time()
+    try:
+        problems = _process_stats(aps, rows, now)
+    except Exception as exc:
+        problems = []
+        errors.append({"host": "", "error": "statistics: %s" % exc})
+    noise_by_radio = {(ap["ip"], r["name"]): r.get("noise") for ap in aps for r in ap["radios"]}
 
     out_clients = []
     for c in rows:
         cmac = c["mac"]
         ip = c.get("ip") or ""
         hostname = hostnames.get(cmac, "")
+        sig = c.get("signal_avg", c.get("signal"))
+        noise = noise_by_radio.get((c.get("ap_ip"), c.get("_radio")))
+        grade, reasons = st.grade_client(sig, noise, c.get("tx"))
+        txp = c.get("tx_phy") or {}
+        tx = c.get("tx") or {}
         out_clients.append({
             "name": hostname or cmac,
             "hostname": hostname,
@@ -1755,11 +2009,29 @@ def _overview(cfg):
             "mac": cmac,
             "ssid": c.get("ssid") or "",
             "ap": c.get("ap") or "",
+            "ap_ip": c.get("ap_ip") or "",
             "ap_mac": c.get("ap_mac") or "",
+            "band": c.get("band") or "",
+            "ifname": c.get("ifname") or "",
             "signal": c.get("signal"),
+            "signal_avg": c.get("signal_avg"),
+            "noise": noise,
+            "snr": (sig - noise) if isinstance(sig, int) and isinstance(noise, int) else None,
             "rx_rate": c.get("rx_rate"),
             "tx_rate": c.get("tx_rate"),
-            "tx_retries": None,
+            "tx_phy": c.get("tx_phy"),
+            "rx_phy": c.get("rx_phy"),
+            "standard": c.get("standard"),
+            "standard_label": st.STD_LABEL.get(c.get("standard") or "", ""),
+            "mcs": txp.get("mcs"),
+            "nss": txp.get("nss"),
+            "inactive_ms": c.get("inactive_ms"),
+            "tx_retries": tx.get("retry_pct"),
+            "tx_failed_pct": tx.get("failed_pct"),
+            "tx_packets": tx.get("packets"),
+            "tx_basis": tx.get("basis"),
+            "grade": grade,
+            "grade_reasons": reasons,
             "uptime": _uptime(c.get("connected_time")),
             "uptime_seconds": c.get("connected_time") or 0,
             "wired": False,
@@ -1769,6 +2041,10 @@ def _overview(cfg):
     out_clients.sort(key=lambda x: (x["name"] or "").lower())
     return {"ok": not errors, "aps": aps, "clients": out_clients,
             "errors": errors, "parity": parity, "flaps": flaps,
+            "problems": problems,
+            "hostkeys": _hostkey_status(cfg, results),
+            "manage_enabled": bool(cfg.get("manage_enabled")),
+            "state_ok": bool(ost.state_dir()),
             "source": "openwrt-ssh"}
 
 
@@ -1776,11 +2052,19 @@ def _incidents(cfg):
     data = _overview(cfg)
     incidents = []
     for err in data.get("errors") or []:
+        if err.get("hostkey_changed"):
+            incidents.append({
+                "key": "ap-hostkey:" + err["host"],
+                "severity": "critical",
+                "title": "Access point SSH host key changed: %s" % err["host"],
+                "detail": err["error"][:500],
+            })
+            continue
         incidents.append({
-            "key": "ap-offline:" + err["host"],
+            "key": "ap-offline:" + (err["host"] or "stats"),
             "severity": "warning",
-            "title": "Access point unreachable: %s" % err["host"],
-            "detail": "SSH collection failed: %s" % err["error"][:200],
+            "title": "Access point unreachable: %s" % err["host"] if err["host"] else "WiFi statistics failed",
+            "detail": "SSH collection failed: %s" % err["error"][:200] if err["host"] else err["error"][:200],
         })
     for ap in data.get("aps") or []:
         for radio in ap.get("radios") or []:
@@ -1818,6 +2102,10 @@ def _incidents(cfg):
             "detail": "%d disconnects / %d connects on %s in the log window — check signal, "
                       "power or interference." % (flap["disconnects"], flap["connects"], flap["ap"]),
         })
+    for p in data.get("problems") or []:
+        if p.get("incident"):
+            incidents.append({"key": p["key"][:80], "severity": p["severity"],
+                              "title": p["title"][:160], "detail": p["detail"][:600]})
     return {"ok": True, "incidents": incidents}
 
 
@@ -1867,7 +2155,282 @@ def _events(cfg, limit=100):
         limit = max(1, min(int(limit), 300))
     except (TypeError, ValueError):
         limit = 100
-    return {"ok": True, "events": events[:limit], "source": "openwrt-logread"}
+    return {"ok": True, "events": events[:limit], "source": "openwrt-logread",
+            "audit": ost.audit_log()[:50]}
+
+
+# ── Per-AP actions (management mode, confirm + audit) ───────────────────────
+
+
+def _target_host(cfg, payload):
+    host = str(payload.get("ap") or "").strip()
+    if host not in cfg["hosts"]:
+        raise RuntimeError("Unknown access point — pick one from the list")
+    return host
+
+
+def _run_action(cfg, action, host, script, detail, extra_timeout=12):
+    res = _apply_script(cfg, {host: script}, extra_timeout=extra_timeout).get(host) or \
+        {"ok": False, "error": "no response"}
+    ost.audit(action, host, detail, res.get("ok"), res.get("error"))
+    out = {"ok": bool(res.get("ok")), "ap": host}
+    if not res.get("ok"):
+        out["error"] = res.get("error") or "action failed"
+    return out
+
+
+def _needs_confirm(message):
+    return {"ok": False, "needs_confirm": True, "error": message}
+
+
+def _ap_reboot(cfg, payload):
+    _writable(cfg)
+    host = _target_host(cfg, payload)
+    if not payload.get("confirm"):
+        return _needs_confirm("Rebooting %s disconnects all its clients for about a minute. "
+                              "Send confirm:true." % host)
+    out = _run_action(cfg, "ap-reboot", host, act.reboot_script(), "reboot")
+    if out["ok"]:
+        out["message"] = "%s is rebooting — back in about a minute." % host
+    return out
+
+
+def _client_kick(cfg, payload):
+    _writable(cfg)
+    host = _target_host(cfg, payload)
+    try:
+        mac = st.valid_mac(payload.get("mac"))
+    except ValueError as exc:
+        raise RuntimeError(str(exc))
+    ban = st.clamp_int(payload.get("ban_seconds", 0), 0, 3600, 0)
+    if not payload.get("confirm"):
+        return _needs_confirm("Disconnect %s from %s%s? It will normally reconnect right away "
+                              "(possibly to a better AP)." % (mac.upper(), host,
+                                                              " and block it for %d s" % ban if ban else ""))
+    out = _run_action(cfg, "client-kick", host, act.kick_script(mac, ban),
+                      "client=%s ban=%ds" % (mac.upper(), ban))
+    if out["ok"]:
+        out["message"] = "%s disconnected." % mac.upper()
+    return out
+
+
+def _radio_restart(cfg, payload):
+    _writable(cfg)
+    host = _target_host(cfg, payload)
+    try:
+        radio = st.valid_radio(payload.get("radio"))
+    except ValueError as exc:
+        raise RuntimeError(str(exc))
+    if not payload.get("confirm"):
+        return _needs_confirm("Restart %s on %s? Its clients drop for ~10-30 s "
+                              "(longer on a DFS channel)." % (radio, host))
+    out = _run_action(cfg, "radio-restart", host, act.radio_restart_script(radio), "radio=%s" % radio)
+    if out["ok"]:
+        out["message"] = "%s on %s is restarting." % (radio, host)
+    return out
+
+
+def _ap_locate(cfg, payload):
+    _writable(cfg)
+    host = _target_host(cfg, payload)
+    secs = st.clamp_int(payload.get("seconds", 30), 5, 300, 30)
+    led = payload.get("led")
+    if not led:
+        raise RuntimeError("No LED reported by this access point")
+    try:
+        led = st.valid_led(led)
+    except ValueError as exc:
+        raise RuntimeError(str(exc))
+    if not payload.get("confirm"):
+        return _needs_confirm("Blink LED %s on %s for %d s?" % (led, host, secs))
+    out = _run_action(cfg, "ap-locate", host, act.locate_script(led, secs), "led=%s seconds=%d" % (led, secs))
+    if out["ok"]:
+        out["message"] = "Blinking %s on %s for %d s." % (led, host, secs)
+    return out
+
+
+# ── Firmware update check (read-only, downloads.openwrt.org) ────────────────
+
+FW_BASE = "https://downloads.openwrt.org/"
+FW_TTL = 12 * 3600
+
+
+def _http_json(url, limit=1 << 20, timeout=8):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "tuxwall-openwrt-plugin/0.5"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = resp.read(limit + 1)
+    if len(body) > limit:
+        raise RuntimeError("response too large")
+    return json.loads(body.decode("utf-8", "replace"))
+
+
+TARGET_RE = re.compile(r"^[a-z0-9_-]{1,32}/[a-z0-9_-]{1,32}\Z")
+
+
+def _fw_check(cfg, payload):
+    _writable(cfg)
+    if not payload.get("confirm"):
+        return _needs_confirm("The router fetches the OpenWrt release index from downloads.openwrt.org "
+                              "(nothing is installed). Send confirm:true.")
+    force = bool(payload.get("refresh"))
+    now = time.time()
+    with ost.Locked():
+        cache = (ost.load_state().get("fw") or {})
+    if force or now - (cache.get("t") or 0) > FW_TTL:
+        cache = {"t": now, "versions": None, "profiles": {}, "error": ""}
+        try:
+            cache["versions"] = _http_json(FW_BASE + ".versions.json", 1 << 16)
+        except Exception as exc:
+            cache["error"] = "release index unreachable: %s" % exc
+    results = _gather(cfg, script='echo "@@BOARD"\nubus call system board 2>/dev/null || echo "{}"\necho "@@DONE"\n')
+    aps = []
+    deadline = now + 12
+    for host in cfg["hosts"]:
+        res = results.get(host)
+        if isinstance(res, Exception) or res is None:
+            aps.append({"ap": host, "error": str(res) if res else "no response"})
+            continue
+        board = _json(_sections(res).get("@@BOARD", "{}"))
+        rel = board.get("release") or {}
+        cur, target, bname = rel.get("version") or "", rel.get("target") or "", board.get("board_name") or ""
+        entry = {"ap": host, "name": board.get("hostname") or host, "current": cur, "target": target,
+                 "board": bname, "revision": rel.get("revision") or ""}
+        if "SNAPSHOT" in cur.upper():
+            entry["status"] = "snapshot"
+            entry["note"] = "Snapshot build — no release to compare with."
+        elif not cache.get("versions"):
+            entry["status"] = "unknown"
+            entry["note"] = cache.get("error") or "release index unavailable"
+        else:
+            cand = st.firmware_candidates(cur, cache["versions"])
+            entry.update(cand)
+            newest = cand.get("series") or cand.get("stable")
+            entry["status"] = "update" if newest else ("current" if cand.get("comparable") else "unknown")
+            for ver in [v for v in (cand.get("series"), cand.get("stable")) if v]:
+                key = "%s|%s" % (ver, target)
+                if key not in cache["profiles"] and TARGET_RE.match(target) and time.time() < deadline:
+                    try:
+                        prof = _http_json("%sreleases/%s/targets/%s/profiles.json" % (FW_BASE, ver, target),
+                                          4 << 20)
+                        devs = set()
+                        for p in (prof.get("profiles") or {}).values():
+                            devs.update(p.get("supported_devices") or [])
+                        cache["profiles"][key] = sorted(devs)
+                    except Exception:
+                        cache["profiles"][key] = None
+                devs = cache["profiles"].get(key)
+                entry.setdefault("image", {})[ver] = (None if devs is None else bname in devs)
+        aps.append(entry)
+    with ost.Locked():
+        s = ost.load_state()
+        s["fw"] = cache
+        ost.save_state(s)
+    ost.audit("fw-check", "all", "firmware release check", True)
+    return {"ok": True, "aps": aps, "checked": int(cache.get("t") or now),
+            "latest_stable": ((cache.get("versions") or {}).get("stable_version")),
+            "note": "Read-only: compares each AP's release with downloads.openwrt.org. "
+                    "Upgrade with sysupgrade / attended sysupgrade after reading the release notes."}
+
+
+# ── SSH host-key re-trust ───────────────────────────────────────────────────
+
+def _keyscan(cfg, host):
+    """The AP's current host key(s), preferred type first."""
+    argv = ["/usr/bin/ssh-keyscan", "-T", str(cfg["timeout"]), "-p", str(cfg["port"]),
+            "-t", "ed25519,ecdsa,rsa", host]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=cfg["timeout"] + 8)
+        text = proc.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        text = ""
+    keys = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and not line.startswith("#"):
+            pins = ost.parse_pins("%s %s %s" % (host, parts[1], parts[2])).get(host) or []
+            keys.extend(pins)
+    order = {"ssh-ed25519": 0}
+    keys.sort(key=lambda k: order.get(k[0], 1 if k[0].startswith("ecdsa") else 2))
+    return keys
+
+
+def _hostkey_retrust(cfg, payload):
+    host = _target_host(cfg, payload)
+    keys = _keyscan(cfg, host)
+    if not keys:
+        raise RuntimeError("Could not read the host key of %s (is SSH reachable?)" % host)
+    ktype, b64 = keys[0]
+    fp = ost.fingerprint(b64)
+    old = (ost.effective_pins(cfg.get("host_keys")).get(host) or {}).get("keys") or []
+    info = {"ap": host, "type": ktype, "fingerprint": fp,
+            "pinned": [{"type": t, "fp": ost.fingerprint(b)} for t, b in old]}
+    if not payload.get("confirm"):
+        return dict(info, ok=False, needs_confirm=True,
+                    error="Verify on the AP's console (e.g. `dropbearkey -y -f /etc/dropbear/"
+                          "dropbear_ed25519_host_key`) that its key is %s, then confirm." % fp)
+    if str(payload.get("fingerprint") or "") != fp:
+        ost.audit("hostkey-retrust", host, "fingerprint mismatch", False, "key changed during confirmation")
+        raise RuntimeError("The key of %s changed again during confirmation (now %s) — not trusted." % (host, fp))
+    ost.replace_pin(host, [(ktype, b64)])
+    pins = ost.parse_pins(cfg.get("host_keys"))
+    pins[host] = [(ktype, b64)]
+    ost.audit("hostkey-retrust", host, "pinned %s %s" % (ktype, fp), True)
+    return dict(info, ok=True, save_config=ost.format_pins(pins),
+                message="Trusted the new host key of %s (%s)." % (host, fp))
+
+
+def _history(cfg):
+    s = ost.load_state()
+    hist = s.get("history") or []
+    hosts = set(cfg["hosts"])
+    for sample in hist:
+        sample["aps"] = {h: v for h, v in (sample.get("aps") or {}).items() if h in hosts}
+        sample["radios"] = {k: v for k, v in (sample.get("radios") or {}).items() if k.split("|")[0] in hosts}
+    return {"ok": True, "history": hist, "interval": st.HISTORY_MIN_GAP, "span": st.HISTORY_SECONDS,
+            "persistent": False, "state_ok": bool(ost.state_dir()),
+            "audit": ost.audit_log()[:50]}
+
+
+AUDITED = {
+    "wlan-save": ("band", "ssid", "new_ssid", "encryption", "network", "disabled"),
+    "wlan-add": ("band", "ssid", "encryption", "network"),
+    "wlan-delete": ("band", "ssid"),
+    "radio-channel": ("ap", "band", "channel"),
+    "vlan-add": ("vlan", "name", "ports"),
+    "vlan-save": ("vlan", "ports"),
+    "vlan-delete": ("vlan",),
+}
+
+
+def _audit_existing(action, payload, result):
+    """Audit line for the multi-AP SSID/VLAN/channel changes (never keys)."""
+    if action not in AUDITED or not payload.get("confirm") or result.get("needs_confirm"):
+        return
+    detail = " ".join("%s=%s" % (k, str(payload.get(k))[:40]) for k in AUDITED[action]
+                      if payload.get(k) not in (None, ""))
+    errs = "; ".join("%s: %s" % (h, r.get("error")) for h, r in (result.get("results") or {}).items()
+                     if isinstance(r, dict) and not r.get("ok"))
+    ost.audit(action, str(payload.get("ap") or "all"), detail, bool(result.get("ok")),
+              errs or result.get("error") or "")
+
+
+ACTIONS = {
+    "ap-reboot": _ap_reboot,
+    "client-kick": _client_kick,
+    "radio-restart": _radio_restart,
+    "ap-locate": _ap_locate,
+    "fw-check": _fw_check,
+    "hostkey-retrust": _hostkey_retrust,
+}
+
+
+def _legacy_write(cfg, action, payload):
+    return {
+        "wlan-save": _wlan_save, "wlan-add": _wlan_add, "wlan-delete": _wlan_delete,
+        "radio-channel": _radio_channel, "vlan-add": _vlan_add, "vlan-save": _vlan_save,
+        "vlan-delete": _vlan_delete,
+    }[action](cfg, payload)
 
 
 # Lease names handed over by the tuxwall root parent (it queries Kea -
@@ -1887,26 +2450,30 @@ def handle(req):
                     "error": "No access points configured — add AP IPs in the plugin settings."}
         if action == "test":
             return _test(cfg)
+        if action == "history":
+            return _history(cfg)
+        if action in ACTIONS:
+            payload = req.get("payload") or {}
+            try:
+                return ACTIONS[action](cfg, payload)
+            except Exception as exc:
+                if payload.get("confirm") and "management is disabled" not in str(exc):
+                    ost.audit(action, str(payload.get("ap") or ""), "rejected", False, str(exc))
+                raise
+        if action in AUDITED:
+            payload = req.get("payload") or {}
+            result = _legacy_write(cfg, action, payload)
+            try:
+                _audit_existing(action, payload, result)
+            except Exception:
+                pass
+            return result
         if action == "rf":
             return _rf(cfg)
         if action == "wlan-list":
             return _wlan_list(cfg)
-        if action == "wlan-save":
-            return _wlan_save(cfg, req.get("payload") or {})
-        if action == "wlan-add":
-            return _wlan_add(cfg, req.get("payload") or {})
-        if action == "wlan-delete":
-            return _wlan_delete(cfg, req.get("payload") or {})
-        if action == "radio-channel":
-            return _radio_channel(cfg, req.get("payload") or {})
         if action == "vlan-list":
             return _vlan_list(cfg)
-        if action == "vlan-add":
-            return _vlan_add(cfg, req.get("payload") or {})
-        if action == "vlan-save":
-            return _vlan_save(cfg, req.get("payload") or {})
-        if action == "vlan-delete":
-            return _vlan_delete(cfg, req.get("payload") or {})
         if action == "parity":
             results = _gather(cfg)
             uci_by_ap = {}
