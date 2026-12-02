@@ -1,9 +1,9 @@
 {
   "id": "openwrt",
   "name": "OpenWrt Access Points",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "api": 1,
-  "description": "OpenWrt AP view and management: access points, clients, signal, roaming events, RF channel advisor, and SSID management across all APs (opt-in).",
+  "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights, roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
   "enabled": true,
   "alerts": true,
   "uses-leases": true,
@@ -20,6 +20,8 @@
     { "key": "ssh_key", "label": "SSH private key", "type": "password", "secret": true, "placeholder": "Paste the OpenSSH private key (-----BEGIN ... KEY-----)" },
     { "key": "password", "label": "SSH password", "type": "password", "secret": true },
     { "key": "connect_timeout", "label": "Connect timeout (seconds)", "type": "text", "default": "6" },
-    { "key": "manage_enabled", "label": "Enable AP management (write access)", "type": "bool", "default": false }
+    { "key": "manage_enabled", "label": "Enable AP management (write access)", "type": "bool", "default": false },
+    { "key": "host_keys", "label": "Pinned AP SSH host keys", "type": "text", "default": "", "placeholder": "learned automatically on first connect",
+      "help": "Filled in automatically on the first successful connection to each AP. A changed key is refused until it is re-trusted on the WiFi page. Format: host keytype base64; ..." }
   ]
 }

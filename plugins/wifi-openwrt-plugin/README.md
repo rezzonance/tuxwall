@@ -1,16 +1,53 @@
 # OpenWrt Access Points plugin for TuxWall
 
-Read-only WiFi dashboard for OpenWrt **dumb APs** — no controller required.
-Companion to the UniFi plugin (same view model, different hardware): install
-whichever matches your access points, or both for mixed environments.
+WiFi dashboard for OpenWrt **dumb APs** — no controller required. Read-only
+by default; management is opt-in. Companion to the UniFi plugin (same view
+model, different hardware): install whichever matches your access points, or
+both for mixed environments.
+
+## What's new in 0.5.0
+
+- **AP health** on every AP card: CPU (busy % between polls, plus load average
+  and core count), memory used, temperature (thermal zones / hwmon), uptime,
+  firmware (OpenWrt release + kernel) and free overlay storage.
+- **Per-radio airtime**: channel, width, band, tx power, noise floor and
+  **channel busy %** from `iw dev … survey dump` (busy / receive / transmit
+  time deltas between polls), with an interference hint (congestion, high
+  noise floor, airtime used by neighbouring networks).
+- **Per-client link quality**: signal (and average), noise / SNR, tx / rx PHY
+  rate, Wi-Fi standard (4/5/6/7 from capabilities or HT/VHT/HE/EHT rate info),
+  MCS and spatial streams, connected and inactive time, tx retries and
+  **failed transmissions %** (deltas), and a **good / fair / poor** grade with
+  the reasons. Select a client row for the full detail panel.
+- **24-hour history** (5-minute samples): clients per AP and per band,
+  throughput per AP (to / from clients) and channel busy % per radio, drawn as
+  inline SVG charts.
+- **Highlights** — conservative problem checks, raised as TuxWall incidents
+  only when sustained: congested channels (busy ≥ 70 % averaged over the last
+  three samples), your own APs on overlapping channels (computed from the real
+  centre frequency and width), clients with many failed transmissions (≥ 25 %
+  over ≥ 500 packets in one poll window) and *possibly sticky* clients (very
+  weak on their current AP while another of your APs had them ≥ 10 dB better
+  within the last 30 minutes — OpenWrt cannot measure a client from an AP it is
+  not associated with, so this is a hint, not a measurement).
+- **Per-AP actions** (only with *AP management* enabled; each asks for
+  confirmation and is audited): reboot AP, disconnect a client (optional ban
+  time), restart a radio, locate (blink an LED for 30 s, then restore it) and a
+  **firmware update check** against downloads.openwrt.org (read-only — never
+  runs sysupgrade).
+- **SSH host-key pinning**: each AP's host key is pinned on the first
+  successful connection; a changed key is refused with a clear message and a
+  confirmed **Re-trust host key** action.
 
 ## What it does
 
-- **Overview** — per-AP cards (model, firmware, uptime, radios with channel /
-  width / tx-power, SSIDs with client counts) plus a live client table with
-  IP, SSID, AP, signal, rx/tx rates and connection time. Includes **config
-  parity** (wireless settings compared across APs — drift raises an incident)
-  and **flapping-client detection** from the hostapd log.
+- **Overview** — per-AP cards (model, firmware, kernel, uptime, health meters,
+  throughput, radios with channel / width / tx-power / noise / busy %, SSIDs
+  with client counts), highlights, 24-hour history charts, signal and
+  distribution charts, and a client table with IP, SSID, AP, signal / SNR,
+  link (rate, standard, MCS × streams), quality grade and connection time.
+  Includes **config parity** (wireless settings compared across APs — drift
+  raises an incident) and **flapping-client detection** from the hostapd log.
 - **Networks & VLANs** *(opt-in management)* — create, edit, rename, disable or
   delete SSIDs across **all APs in one pass**: security (WPA2 / WPA3 / mixed /
   open), passwords, and network binding (lan / iot / …). VLAN management
@@ -26,10 +63,39 @@ whichever matches your access points, or both for mixed environments.
   occupy). One click applies the recommendation to that AP. Scanning blips
   clients briefly, so it never runs automatically.
 - **Events** — connect / disconnect timeline parsed from hostapd logs
-  (`logread`), including the auth algorithm used.
-- **Incidents** — unreachable APs, radios that are down, weak-signal clients
-  (≤ -75 dBm), config drift between APs, and flapping clients.
-- **Inventory** — hardware / firmware table across all APs.
+  (`logread`), including the auth algorithm used, plus the **management
+  actions** audit list.
+- **Incidents** — unreachable APs, changed SSH host keys (critical), radios
+  that are down, weak-signal clients (≤ -75 dBm), config drift between APs,
+  flapping clients, congested channels, overlapping channels of your own APs,
+  clients with many failed transmissions and possibly sticky clients.
+- **Inventory** — hardware / firmware / target / kernel table across all APs,
+  with the firmware update check.
+
+## Actions (AP management)
+
+Enable **AP management** in the plugin settings first. Every action asks for
+confirmation in the dashboard and is written to three places: the plugin's
+audit list (Events tab), the router journal (`journalctl -t tuxwall-openwrt`)
+and the AP's own log (`logread -e tuxwall`). The TuxWall plugin interface does
+not tell the plugin *which* admin clicked, so audit lines record what and
+where, not who (the dashboard's access log has the session).
+
+| Action | What runs on the AP |
+| --- | --- |
+| Reboot AP | `reboot` (detached, after the SSH session has confirmed) |
+| Disconnect client | `ubus call hostapd.<iface> del_client` (deauth, reason 5, ban time 0 s by default, up to 1 h); falls back to `iw dev <iface> station del` |
+| Restart radio | `wifi down <radio>; wifi up <radio>` (detached) — only for a `wifi-device` that exists in `/etc/config/wireless` |
+| Locate | sets the chosen LED (status LED preferred) to the `timer` trigger for 30 s, then restores its previous trigger / brightness (netdev settings included) |
+| Firmware check | nothing — the **router** fetches `downloads.openwrt.org/.versions.json` (and the target's `profiles.json` to confirm an image exists for the board), cached 12 h |
+| Re-trust host key | nothing — `ssh-keyscan` of the AP; the new key is pinned only after you confirm its fingerprint |
+
+All values that reach a remote shell (client MAC, radio name, LED name,
+durations) are validated against strict patterns and shell-quoted; anything
+else is rejected before an SSH connection is made.
+
+The existing SSID / VLAN / channel management is unchanged and is now audited
+too (never including passphrases).
 
 ## How it talks to the APs
 
@@ -40,14 +106,114 @@ via stdin:
 ubus call system board / system info / network.wireless status
 iwinfo <iface> info + assoclist for every wireless interface
 ubus call hostapd.<iface> get_clients (when available)
+iw dev; iw dev <iface> station dump; iw dev <iface> survey dump (in-use channel)
+/sys/class/net/<iface>/statistics/{rx,tx}_bytes, /proc/stat, /proc/cpuinfo
+/sys/class/thermal/*/temp, /sys/class/hwmon/*/temp1_input, /sys/class/leds/*/trigger
 ip neigh show        → MAC → IP mapping for associated clients
 logread | grep AP-STA-…  → event timeline
 ```
 
+## Where history and state are kept
+
+TuxWall runs plugin code unprivileged with a read-only, content-pinned plugin
+directory (any file written there would break the integrity pin), so the
+plugin keeps its state in the TuxWall service's **private temporary area**:
+`/var/tmp/tuxwall-openwrt/` as seen by the plugin (on the host:
+`/var/tmp/systemd-private-*-tuxwall.service-*/tmp/tuxwall-openwrt/`), a
+`0700` directory with `0600` files:
+
+- `state.json` — 24-hour ring buffer (≤ 320 samples, one per ≥ 4 minutes,
+  ≤ 16 APs / 48 radios per sample), last counters for the deltas, recent
+  per-client signal per AP (sticky hints, 30 minutes), the audit list (last
+  200 actions) and the firmware-check cache;
+- `known_hosts` — host keys learned on first connect.
+
+Samples are taken whenever the plugin collects — mainly TuxWall's 5-minute
+incident check, so history builds up even when nobody has the page open.
+systemd clears this area when the TuxWall service restarts (package upgrade,
+reboot), so **history and the audit list start empty after a TuxWall
+restart**; the router journal keeps the audit lines. Host-key pins are
+additionally saved in the plugin settings (`host_keys`, root-only `0600`
+config file) by the dashboard, so they survive restarts — see below.
+
+## Security
+
+### SSH host-key pinning
+
+- First successful connection to an AP: its host key is accepted and pinned
+  (trust on first use) in the plugin's `known_hosts`. The next time an admin
+  opens the WiFi page, the dashboard copies new pins into the plugin settings
+  (`host_keys`), which is the authoritative, restart-proof copy.
+- Every later connection uses `StrictHostKeyChecking=yes` against the pin. A
+  different key is **refused**: the AP card shows *SSH host key changed —
+  refused*, collection and management for that AP stop, and a **critical**
+  incident is raised.
+- **Re-trust host key** (on the AP card) reads the AP's current key, shows its
+  SHA256 fingerprint next to the old one and pins it only after you confirm —
+  and only if the key did not change again in between. Verify the fingerprint
+  on the AP's console first:
+  `dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key`.
+- You can view or clear pins in **System → Plugins → OpenWrt Access Points →
+  Settings → Pinned AP SSH host keys** (clearing a pin means the next connect
+  trusts whatever key the AP presents).
+
+### Running as a non-root user on the AP
+
+`root` is the default because OpenWrt's management tools assume it. A
+dedicated user works for **monitoring**, with these limits:
+
+1. Create the user on each AP (e.g. `tuxwall`, shell `/bin/ash`, a home
+   directory with `.ssh/authorized_keys` — dropbear honours per-user keys).
+2. Grant read-only ubus access with an ACL file, e.g.
+   `/usr/share/acl.d/tuxwall.json`:
+   ```json
+   { "user": "tuxwall",
+     "access": {
+       "system": { "methods": ["board", "info"] },
+       "network.wireless": { "methods": ["status"] },
+       "hostapd.*": { "methods": ["get_clients"] },
+       "log": { "methods": ["read"] } } }
+   ```
+   then `service ubus restart` (or reboot).
+3. `iw` / `iwinfo` station and survey dumps, `/proc`, `/sys` thermal / LED
+   state and `ip neigh` are readable without root.
+
+Needs root (or will show as missing): **all management actions** (uci
+commit, `wifi`, reboot, LED writes, `del_client`), **RF scans** (need
+`CAP_NET_ADMIN`), and **config parity / SSID / VLAN views** (read
+`/etc/config/wireless`, which contains the passphrases). Lab-verify the ACL
+on your OpenWrt release before relying on it.
+
+## Tests
+
+`python3 plugins/wifi-openwrt-plugin/tests/test_openwrt.py` — stdlib-only
+unit tests for the parsers (iw dev / station dump / survey dump, ubus
+board / info, thermal, /proc/stat, LEDs), airtime and tx-failure deltas,
+quality grading, the history ring buffer bounds, problem rules, firmware
+version comparison, action script building (validation, shell syntax and a
+stub run proving no injection), host-key pinning (TOFU, strict checking,
+changed-key refusal, re-trust) and an end-to-end overview / incidents /
+history run on sanitised OpenWrt 25.12 fixtures. No network access.
+
+## Screenshots
+
+Taken with sanitised stub data (documentation MACs / addresses):
+
+- `overview-dark.png`, `overview-light.png` — AP cards with health, airtime,
+  throughput, highlights, 24-hour history, charts and the client table
+- `client-detail-dark.png` — link-quality detail panel with *Disconnect*
+- `history-busy-dark.png`, `history-throughput-light.png` — history views
+- `hostkey-changed-dark.png` — refused AP with *Re-trust host key*
+- `inventory-dark.png` — firmware update check
+- `events-audit-light.png` — management actions audit list
+- `mobile-dark-1-aps.png`, `mobile-dark-2-highlights-history.png`,
+  `mobile-light-3-client-detail.png` — phone layout
+
 Client hostnames are resolved locally through unbound and mDNS on the firewall.
-Read-only collection never writes to the APs; management actions (opt-in via
-the "AP management" setting) write wireless config only, and always through
-`uci commit wireless` + `wifi reload`.
+Read-only collection never writes to the APs. Management (opt-in via the
+"AP management" setting) changes wireless / network config through
+`uci commit` + `wifi reload` (or a detached network restart for VLANs), and
+runs the per-AP actions listed above — nothing else.
 
 ## Setup
 
@@ -107,7 +273,9 @@ the plugin reads at `/var/lib/tuxwall/kea-leases.csv`.
 
 - The plugin worker runs unprivileged (`tuxwall-plugin` / `nobody`) with a
   20-second timeout and a private /tmp; the private key is written to a
-  0600 temp file only for the duration of each collection.
+  0600 file inside a 0700 temp directory only for the duration of each
+  collection, and SSH runs with `BatchMode`, `IdentitiesOnly`, no user or
+  global ssh config and the pinned host key only.
 - For stricter AP-side control, deploy a read-only status script on each AP
   and restrict the authorized key with `command="/bin/sh /root/status.sh"`,
   then have the plugin use that (the collector sends its script via stdin,

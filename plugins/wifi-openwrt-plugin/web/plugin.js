@@ -18,6 +18,9 @@
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     rf: '<path d="M4 20v-2M9 20v-6M14 20v-10M19 20v-14"/><path d="M3 6l18 12" opacity="0.35"/>',
     net: '<circle cx="12" cy="12" r="2.5"/><path d="M7.5 7.5a6.4 6.4 0 0 0 0 9M16.5 7.5a6.4 6.4 0 0 1 0 9M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    alert: '<path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4M12 17h.01"/>',
+    chart: '<path d="M3 3v18h18"/><path d="m7 15 4-5 3 3 5-7"/>',
     vlan: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="7" cy="7" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="17" cy="17" r="1.1" fill="currentColor" stroke="none"/>'
   };
 
@@ -125,9 +128,9 @@
             <div class="wifi-kpi-sub" id="wifi-kpi-radios-sub">wireless interfaces</div>
           </article>
           <article class="wifi-card wifi-kpi" data-accent="amber">
-            <span class="wifi-kicker">Weak signal</span>
+            <span class="wifi-kicker">Link quality</span>
             <div class="wifi-kpi-row"><div class="wifi-num" id="wifi-kpi-weak">—</div></div>
-            <div class="wifi-kpi-sub">at or below &minus;75 dBm</div>
+            <div class="wifi-kpi-sub" id="wifi-kpi-weak-sub">clients with a good link</div>
           </article>
 
           <article class="wifi-card wifi-config" id="wifi-config-card">
@@ -178,7 +181,7 @@
                   <label for="wifi-manage" class="wifi-check-label">
                     <input id="wifi-manage" type="checkbox">
                     <span><b>Enable AP management</b> (write access)<br>
-                    <small class="muted">Allows creating and editing SSIDs and VLANs from this dashboard. Keep off if you only want monitoring.</small></span>
+                    <small class="muted">Allows editing SSIDs, VLANs and channels, rebooting APs, disconnecting clients, restarting radios, blinking the locate LED and checking for firmware updates. Keep off if you only want monitoring.</small></span>
                   </label>
                 </div>
                 <div class="wifi-actions wifi-wide">
@@ -192,6 +195,7 @@
                   <li id="wifi-note-write">Read-only over SSH — no changes are written to the APs.</li>
                   <li>One SSH round-trip per AP, run in parallel.</li>
                   <li>Credentials stay on the firewall; the key is only used for these hosts.</li>
+                  <li>Each AP's SSH host key is pinned on first connect — a changed key is refused.</li>
                 </ul>
               </aside>
               </div>
@@ -235,6 +239,17 @@
             </div>
             <div id="wifi-event-list" class="wifi-event-list"></div>
           </div>
+          <div class="wifi-card wifi-audit">
+            <div class="wifi-head">
+              ${headIcon("lock")}
+              <div class="wifi-head-copy">
+                <h2>Management actions</h2>
+                <p class="muted">Reboots, disconnects, radio restarts, locate, host-key and config changes made from this dashboard</p>
+              </div>
+              <span class="wifi-count" id="wifi-audit-count"></span>
+            </div>
+            <div id="wifi-audit-list" class="wifi-event-list"></div>
+          </div>
         </div>
 
         <div class="wifi-pane" data-wifi-pane="inventory" hidden>
@@ -246,7 +261,11 @@
                 <p class="muted">Hardware and firmware per access point</p>
               </div>
               <span class="wifi-count" id="wifi-inv-count"></span>
+              <div class="wifi-section-actions">
+                <button class="btn btn-sm" id="wifi-fw-check" type="button" title="Compare each AP's release with downloads.openwrt.org (read-only)">Check for updates</button>
+              </div>
             </div>
+            <div id="wifi-fw-note"></div>
             <div id="wifi-inventory-body"></div>
           </div>
         </div>
@@ -328,6 +347,16 @@
       else setMsg("Add access points and credentials first.", true);
     });
     escEl("#wifi-net-add").addEventListener("click", () => showNetForm(null));
+    state.el.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-act]");
+      if (btn && state.el.contains(btn)) { ev.preventDefault(); runAction(btn); }
+    });
+    state.el.addEventListener("keydown", (ev) => {
+      const tr = ev.target.closest && ev.target.closest("tr[data-client-mac]");
+      if (tr && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); tr.click(); }
+    });
+    const fwBtn = escEl("#wifi-fw-check");
+    if (fwBtn) fwBtn.addEventListener("click", runFwCheck);
     escEl("#wifi-vlan-add").addEventListener("click", () => showVlanForm(null));
   }
 
@@ -397,7 +426,7 @@
       if (manage) manage.checked = !!state.cfg.manage_enabled;
       const note = escEl("#wifi-note-write");
       if (note) note.textContent = state.cfg.manage_enabled
-        ? "Management enabled — SSID, VLAN and channel changes are written to every AP."
+        ? "Management enabled — SSID/VLAN/channel changes, reboots, client disconnects, radio restarts and LED locate are available (each asks first and is logged)."
         : "Read-only over SSH — no changes are written to the APs.";
       const key = escEl("#wifi-key");
       key.value = "";
@@ -488,63 +517,164 @@
     });
   }
 
+  /* ---- formatting helpers ------------------------------------------------ */
+
+  function esc(v) { return state.api.esc(v == null ? "" : String(v)); }
+  function manageOn() {
+    return !!((state.data && state.data.manage_enabled) || (state.cfg && state.cfg.manage_enabled));
+  }
+  function fmtBps(bytesPerSec) {
+    if (bytesPerSec == null || isNaN(bytesPerSec)) return "—";
+    const bits = Number(bytesPerSec) * 8;
+    if (bits >= 1e9) return (bits / 1e9).toFixed(2) + " Gbit/s";
+    if (bits >= 1e6) return (bits / 1e6).toFixed(1) + " Mbit/s";
+    if (bits >= 1e3) return Math.round(bits / 1e3) + " kbit/s";
+    return Math.round(bits) + " bit/s";
+  }
+  function fmtSecs(s) {
+    if (s == null || isNaN(s)) return "—";
+    s = Math.max(0, Math.round(Number(s)));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+    if (d) return `${d}d ${h}h`;
+    if (h) return `${h}h ${m}m`;
+    if (m) return `${m}m`;
+    return `${s}s`;
+  }
+  function fmtKB(kb) {
+    if (kb == null) return "—";
+    return kb >= 1048576 ? (kb / 1048576).toFixed(1) + " GB" : kb >= 1024 ? (kb / 1024).toFixed(1) + " MB" : kb + " KB";
+  }
+  function toneFor(v, warn, bad) {
+    if (v == null || isNaN(v)) return "is-unknown";
+    return v >= bad ? "is-bad" : v >= warn ? "is-warn" : "is-ok";
+  }
+  function meter(label, pct, text, tone, title) {
+    const w = pct == null || isNaN(pct) ? 0 : Math.max(2, Math.min(100, Number(pct)));
+    return `<div class="wifi-meter ${tone}" title="${esc(title || "")}">
+      <span class="wifi-meter-label">${esc(label)}</span>
+      <b>${esc(text)}</b>
+      <span class="wifi-meter-bar"><i style="width:${w}%"></i></span>
+    </div>`;
+  }
+  const BAND_SHORT = { "2g": "2.4 GHz", "5g": "5 GHz", "6g": "6 GHz" };
+  function bandLabel(b) { return BAND_SHORT[b] || b || "radio"; }
+
+  /* ---- AP cards ------------------------------------------------------------ */
+
+  function healthHtml(ap) {
+    const h = ap.health || {};
+    const cpuPct = h.cpu_pct != null ? h.cpu_pct : h.load_pct;
+    const cpuText = h.cpu_pct != null ? `${Math.round(h.cpu_pct)}%` : (h.load && h.load.length ? "load " + h.load[0].toFixed(2) : "—");
+    const cpuTitle = `Load ${(h.load || []).map((x) => x.toFixed(2)).join(" / ") || "—"} on ${h.cores || "?"} core${h.cores === 1 ? "" : "s"}`
+      + (h.cpu_pct != null ? ` · CPU busy ${h.cpu_pct}% since the last poll` : "");
+    const temp = h.temp;
+    const store = h.storage;
+    const sensors = (h.sensors || []).map((s) => `${s.type || s.name}: ${s.temp} °C`).join(" · ");
+    return `<div class="wifi-health-grid">
+      ${meter("CPU", cpuPct, cpuText, toneFor(cpuPct, 70, 90), cpuTitle)}
+      ${meter("Memory", h.mem_pct, h.mem_pct != null ? Math.round(h.mem_pct) + "%" : "—", toneFor(h.mem_pct, 80, 92),
+        h.mem_total_mb ? `${h.mem_pct}% of ${h.mem_total_mb} MB in use` : "")}
+      ${meter("Temp", temp != null ? Math.min(100, temp) : null, temp != null ? Math.round(temp) + " °C" : "—",
+        toneFor(temp, 80, 95), sensors || "No temperature sensor reported")}
+      ${meter("Storage", store ? 100 - store.free_pct : null, store ? fmtKB(store.free_kb) + " free" : "—",
+        store ? toneFor(100 - store.free_pct, 85, 95) : "is-unknown",
+        store ? `Overlay: ${fmtKB(store.free_kb)} of ${fmtKB(store.total_kb)} free` : "")}
+    </div>`;
+  }
+
+  function busyBar(r) {
+    const a = r.airtime;
+    if (!a || r.busy == null) return '<span class="wifi-busy is-unknown" title="No channel survey data">—</span>';
+    const tone = r.busy >= 80 ? "is-bad" : r.busy >= 60 ? "is-warn" : "is-ok";
+    const own = Math.max(0, Math.min(r.busy, (a.tx || 0)));
+    const title = `Channel busy ${a.busy}% (${a.basis === "interval" ? "since the last poll" : "since the radio came up"})`
+      + ` · transmit ${a.tx}% · receive ${a.rx}%` + (a.obss != null ? ` · other networks ${a.obss}%` : "");
+    return `<span class="wifi-busy ${tone}" title="${esc(title)}">
+      <span class="wifi-busy-bar"><i class="own" style="width:${own}%"></i><i class="rest" style="width:${Math.max(0, r.busy - own)}%"></i></span>
+      <b>${Math.round(r.busy)}%</b><em>busy</em></span>`;
+  }
+
   function apCard(ap) {
     const radios = ap.radios || [];
     const radioDown = radios.some((r) => r.up === false);
+    const manage = manageOn();
+    const hk = ((state.data && state.data.hostkeys && state.data.hostkeys.hosts) || {})[ap.ip] || {};
+    const h = ap.health || {};
     const radioHtml = radios.map((r) => {
       const band = bandInfo(r.radio);
-      const bits = [`ch ${r.channel || "—"}`, r.width || ""].filter(Boolean).join(" · ");
+      const bits = [`ch ${r.channel || "—"}`, r.width || "", r.tx_power ? r.tx_power + " dBm" : "",
+        r.noise != null ? `noise ${r.noise}` : ""].filter(Boolean).join(" · ");
+      const hint = r.hint && r.hint !== "clean" ? `<div class="wifi-radio-hint">${esc(r.hint)}</div>` : "";
       return `<div class="wifi-radio${r.up === false ? " is-down" : ""}">
-        <span class="wifi-band" data-band="${state.api.esc(band.key)}">${state.api.esc(band.short)}</span>
-        <span class="wifi-radio-meta">${state.api.esc(bits)}${r.tx_power ? " · " + state.api.esc(r.tx_power) + " dBm" : ""}</span>
+        <span class="wifi-band" data-band="${esc(band.key)}">${esc(band.short)}</span>
+        <span class="wifi-radio-meta" title="${esc(r.name + (r.htmode ? " · " + r.htmode : "") + (r.channel_cfg === "auto" ? " · auto channel" : ""))}">${esc(bits)}</span>
+        ${busyBar(r)}
         <span class="wifi-radio-count"><b>${fmtNum(r.clients)}</b><i>clients</i></span>
+        ${manage ? `<button class="wifi-icon-btn" type="button" title="Restart ${esc(r.name)}" aria-label="Restart ${esc(r.name)}"
+          data-act="radio-restart" data-ap="${esc(ap.ip)}" data-radio="${esc(r.name)}">${svg("refresh")}</button>` : ""}
+        ${hint}
       </div>`;
     }).join("") || '<div class="wifi-radio-none muted">No radios reported</div>';
 
     const ssids = (ap.vaps || []).map((v) => `
-      <span class="wifi-ssid${v.up === false ? " is-off" : ""}" title="${state.api.esc(v.ifname || "")}">
-        <i></i>${state.api.esc(v.ssid || v.ifname)}<b>${fmtNum(v.clients)}</b>
+      <span class="wifi-ssid${v.up === false ? " is-off" : ""}" title="${esc(v.ifname || "")}">
+        <i></i>${esc(v.ssid || v.ifname)}<b>${fmtNum(v.clients)}</b>
       </span>`).join("") || '<span class="wifi-radio-none muted">No SSIDs reported</span>';
+    const tp = ap.throughput || {};
+    const fw = [h.release ? "OpenWrt " + h.release : ap.version, h.kernel ? "kernel " + h.kernel : ""].filter(Boolean).join(" · ");
+    const actions = manage ? `<span class="wifi-ap-actions">
+        ${ap.locate_led ? `<button class="btn btn-sm btn-ghost" type="button" data-act="ap-locate" data-ap="${esc(ap.ip)}" data-led="${esc(ap.locate_led)}" title="Blink ${esc(ap.locate_led)} for 30 s">Locate</button>` : ""}
+        <button class="btn btn-sm btn-ghost" type="button" data-act="ap-reboot" data-ap="${esc(ap.ip)}">Reboot</button>
+      </span>` : "";
 
     return `
       <article class="wifi-card wifi-ap" data-state="${radioDown ? "warn" : "up"}">
         <div class="wifi-ap-top">
           <span class="wifi-ap-ico">${svg("wifi")}</span>
           <div class="wifi-ap-title">
-            <b>${state.api.esc(ap.name)}</b>
-            <small>${state.api.esc(ap.model || "OpenWrt device")}${ap.version ? " · " + state.api.esc(ap.version) : ""}</small>
+            <b>${esc(ap.name)}</b>
+            <small>${esc(ap.model || "OpenWrt device")}${fw ? " · " + esc(fw) : ""}</small>
           </div>
           <span class="wifi-pill ${radioDown ? "is-warn" : "is-up"}">${radioDown ? "Radio down" : "Online"}</span>
         </div>
         <div class="wifi-ap-meta">
-          <span class="mono">${state.api.esc(ap.ip || "")}</span>
-          <span>up ${state.api.esc(ap.uptime || "—")}</span>
+          <span class="mono">${esc(ap.ip || "")}</span>
+          <span>up ${esc(ap.uptime || "—")}</span>
+          ${hk.pinned ? `<span class="wifi-key-ok" title="SSH host key pinned (${esc(hk.source === "config" ? "saved in settings" : "learned, saving")}): ${esc((hk.fingerprints || []).map((f) => f.type + " " + f.fp).join(", "))}">${svg("lock")}key pinned</span>` : ""}
+        </div>
+        ${healthHtml(ap)}
+        <div class="wifi-tput" title="Sum of the AP's wireless interfaces${tp.window_s ? ` over the last ${fmtSecs(tp.window_s)}` : ""}">
+          <span><i class="dn">↓</i>${esc(fmtBps(tp.tx_bps))}<em>to clients</em></span>
+          <span><i class="up">↑</i>${esc(fmtBps(tp.rx_bps))}<em>from clients</em></span>
         </div>
         <div class="wifi-radios">${radioHtml}</div>
         <div class="wifi-ssids">${ssids}</div>
         <div class="wifi-ap-foot">
           <span><b>${fmtNum(ap.clients)}</b> clients</span>
-          <span class="mono">${state.api.esc(ap.mac || "")}</span>
+          ${actions || `<span class="mono">${esc(ap.mac || "")}</span>`}
         </div>
       </article>`;
   }
 
   function apErrorCard(err) {
+    const keyChanged = !!err.hostkey_changed;
     return `
       <article class="wifi-card wifi-ap is-down" data-state="down">
         <div class="wifi-ap-top">
-          <span class="wifi-ap-ico">${svg("wifiOff")}</span>
+          <span class="wifi-ap-ico">${svg(keyChanged ? "lock" : "wifiOff")}</span>
           <div class="wifi-ap-title">
-            <b>${state.api.esc(err.host)}</b>
-            <small>Unreachable access point</small>
+            <b>${esc(err.host)}</b>
+            <small>${keyChanged ? "SSH host key changed — refused" : "Unreachable access point"}</small>
           </div>
-          <span class="wifi-pill is-bad">Offline</span>
+          <span class="wifi-pill is-bad">${keyChanged ? "Key changed" : "Offline"}</span>
         </div>
-        <p class="wifi-ap-error">${state.api.esc(err.error || "No response")}</p>
-        <p class="wifi-ap-hint">Check that the AP is powered, on the LAN, and that the firewall's SSH key is authorised on it.</p>
+        <p class="wifi-ap-error">${esc(err.error || "No response")}</p>
+        <p class="wifi-ap-hint">${keyChanged
+          ? "The plugin will not talk to this AP until you confirm its new key. Check the fingerprint on the AP's console first."
+          : "Check that the AP is powered, on the LAN, and that the firewall's SSH key is authorised on it."}</p>
         <div class="wifi-ap-foot">
-          <span class="mono">${state.api.esc(err.host)}</span>
-          <span>SSH failed</span>
+          <span class="mono">${esc(err.host)}</span>
+          ${keyChanged ? `<button class="btn btn-sm" type="button" data-act="hostkey-retrust" data-ap="${esc(err.host)}">Re-trust host key</button>` : "<span>SSH failed</span>"}
         </div>
       </article>`;
   }
@@ -754,7 +884,12 @@
     setText("#wifi-kpi-clients-sub", clients.length === 1 ? "device associated" : "devices associated");
     setText("#wifi-kpi-radios", fmtNum(radiosUp));
     setText("#wifi-kpi-radios-sub", radiosTotal ? `of ${radiosTotal} interfaces` : "wireless interfaces");
-    setText("#wifi-kpi-weak", fmtNum(weak));
+    const graded = clients.filter((c) => c.grade);
+    const good = graded.filter((c) => c.grade === "good").length;
+    const fair = graded.filter((c) => c.grade === "fair").length;
+    const poor = graded.filter((c) => c.grade === "poor").length;
+    setText("#wifi-kpi-weak", graded.length ? Math.round((good / graded.length) * 100) + "%" : "—");
+    setText("#wifi-kpi-weak-sub", graded.length ? `good · ${fair} fair · ${poor} poor · ${weak} weak` : "clients with a good link");
 
     const mode = !aps.length && errors.length ? "down" : errors.length ? "degraded" : "live";
     setHero(
@@ -769,6 +904,8 @@
     escEl("#wifi-ap-grid").innerHTML = aps.map(apCard).join("") + errors.map(apErrorCard).join("");
 
     escEl("#wifi-overview-body").innerHTML = `
+      ${renderProblems(d)}
+      ${renderHistoryCard()}
       ${renderCharts(d)}
       ${renderHealth(d)}
       <div class="wifi-card wifi-clients">
@@ -776,39 +913,346 @@
           ${headIcon("users")}
           <div class="wifi-head-copy">
             <h2>WiFi Clients</h2>
-            <p class="muted">${clients.length} associated client${clients.length === 1 ? "" : "s"} across ${aps.length} AP${aps.length === 1 ? "" : "s"}</p>
+            <p class="muted">${clients.length} associated client${clients.length === 1 ? "" : "s"} across ${aps.length} AP${aps.length === 1 ? "" : "s"} · select a row for link details</p>
           </div>
         </div>
         <div class="wifi-tools">
-          <input type="search" id="wifi-client-search" placeholder="Filter by name, IP, SSID or AP…" autocomplete="off" value="${state.api.esc(state.clientFilter || "")}">
+          <input type="search" id="wifi-client-search" placeholder="Filter by name, IP, SSID, AP or quality…" autocomplete="off" value="${esc(state.clientFilter || "")}">
           <span class="wifi-count" id="wifi-client-count"></span>
         </div>
         <div class="table-wrap"><table class="wifi-table wifi-client-table">
-          <thead><tr><th>Client</th><th>IP</th><th>SSID</th><th>AP</th><th>Signal</th><th>Rx / Tx</th><th>Uptime</th></tr></thead>
-          <tbody id="wifi-client-body">${clients.map((c) => {
-            const flapping = flaps.some((f) => f.mac === c.mac);
-            return `
-            <tr data-client-mac="${state.api.esc(c.mac || "")}">
-              <td class="wifi-client-name">
-                <b>${state.api.esc(c.hostname || c.name || "Unknown device")}</b>
-                ${flapping ? '<span class="wifi-pill is-warn">flapping</span>' : ""}
-                <small class="mono">${state.api.esc(c.mac || "")}</small>
-              </td>
-              <td class="mono">${state.api.esc(c.ip || "—")}</td>
-              <td>${c.ssid ? `<span class="wifi-ssid-sm">${state.api.esc(c.ssid)}</span>` : '<span class="muted">—</span>'}</td>
-              <td>${state.api.esc(c.ap || "—")}</td>
-              <td>${signalCell(c.signal)}</td>
-              <td class="wifi-rate"><b>${c.rx_rate != null ? state.api.esc(c.rx_rate) : "—"}</b><i>/</i><b>${c.tx_rate != null ? state.api.esc(c.tx_rate) : "—"}</b><em>Mbps</em></td>
-              <td>${state.api.esc(c.uptime || "—")}</td>
-            </tr>`;
-          }).join("") || '<tr><td colspan="7" class="muted">No clients reported.</td></tr>'}
+          <thead><tr><th>Client</th><th>IP</th><th>SSID · AP</th><th>Signal</th><th>Link</th><th>Quality</th><th>Uptime</th></tr></thead>
+          <tbody id="wifi-client-body">${clients.map((c) => clientRow(c, flaps)).join("") || '<tr><td colspan="7" class="muted">No clients reported.</td></tr>'}
             <tr class="wifi-client-none" id="wifi-client-none" hidden><td colspan="7" class="muted">No clients match this filter.</td></tr>
           </tbody>
         </table></div>
       </div>`;
     const search = escEl("#wifi-client-search");
     if (search) search.addEventListener("input", () => { state.clientFilter = search.value; filterClients(); });
+    const body = escEl("#wifi-client-body");
+    if (body) body.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-act]")) return;
+      const tr = ev.target.closest("tr[data-client-mac]");
+      if (!tr) return;
+      const mac = tr.dataset.clientMac;
+      state.openClient = state.openClient === mac ? null : mac;
+      body.querySelectorAll("tr.wifi-client-detail").forEach((row) => {
+        row.hidden = row.dataset.detailFor !== state.openClient;
+      });
+      body.querySelectorAll("tr[data-client-mac]").forEach((row) => {
+        row.classList.toggle("is-open", row.dataset.clientMac === state.openClient);
+        row.setAttribute("aria-expanded", row.dataset.clientMac === state.openClient ? "true" : "false");
+      });
+    });
+    bindHistoryCard();
     filterClients();
+  }
+
+  const GRADE_LABEL = { good: "Good", fair: "Fair", poor: "Poor" };
+
+  function linkText(c) {
+    const p = c.tx_phy || {};
+    const bits = [];
+    if (c.standard_label) bits.push(c.standard_label);
+    if (p.mcs != null) bits.push(`MCS ${p.mcs}${p.nss ? " ×" + p.nss : ""}`);
+    if (p.width && p.width > 20) bits.push(p.width + " MHz");
+    return bits.join(" · ");
+  }
+
+  function clientRow(c, flaps) {
+    const flapping = (flaps || []).some((f) => f.mac === c.mac);
+    const open = state.openClient === c.mac;
+    const g = c.grade || "";
+    const reasons = (c.grade_reasons || []).join("; ");
+    const sig = c.signal_avg != null ? c.signal_avg : c.signal;
+    return `
+      <tr data-client-mac="${esc(c.mac || "")}" class="${open ? "is-open" : ""}" tabindex="0" aria-expanded="${open}">
+        <td class="wifi-client-name">
+          <b>${esc(c.hostname || c.name || "Unknown device")}</b>
+          ${flapping ? '<span class="wifi-pill is-warn">flapping</span>' : ""}
+          <small class="mono">${esc(c.mac || "")}</small>
+        </td>
+        <td class="mono">${esc(c.ip || "—")}</td>
+        <td>${c.ssid ? `<span class="wifi-ssid-sm">${esc(c.ssid)}</span>` : '<span class="muted">—</span>'}
+          <small class="wifi-sub">${esc(c.ap || "—")}${c.band ? " · " + esc(bandLabel(c.band)) : ""}</small></td>
+        <td>${signalCell(sig)}${c.snr != null ? `<small class="wifi-sub">SNR ${esc(c.snr)} dB</small>` : ""}</td>
+        <td class="wifi-rate"><b>${c.tx_rate != null ? esc(c.tx_rate) : "—"}</b><i>/</i><b>${c.rx_rate != null ? esc(c.rx_rate) : "—"}</b><em>Mbps</em>
+          <small class="wifi-sub">${esc(linkText(c) || "—")}</small></td>
+        <td>${g ? `<span class="wifi-grade is-${esc(g)}" title="${esc(reasons)}">${esc(GRADE_LABEL[g] || g)}</span>` : '<span class="muted">—</span>'}
+          ${g && g !== "good" ? `<small class="wifi-sub wifi-why">${esc((c.grade_reasons || [])[0] || "")}</small>` : ""}</td>
+        <td>${esc(c.uptime || "—")}</td>
+      </tr>
+      <tr class="wifi-client-detail" data-detail-for="${esc(c.mac || "")}" ${open ? "" : "hidden"}>
+        <td colspan="7">${clientDetail(c)}</td>
+      </tr>`;
+  }
+
+  function clientDetail(c) {
+    const p = c.tx_phy || {}, r = c.rx_phy || {};
+    const phy = (x) => x && x.mbps != null
+      ? `${x.mbps} Mbps${x.std && x.std !== "legacy" ? " · " + x.std.toUpperCase() : ""}${x.mcs != null ? " MCS " + x.mcs : ""}${x.nss ? " · " + x.nss + " stream" + (x.nss > 1 ? "s" : "") : ""}${x.width ? " · " + x.width + " MHz" : ""}${x.gi ? " · GI " + x.gi : ""}`
+      : "—";
+    const basis = c.tx_basis === "interval" ? "since the last poll" : c.tx_basis ? "since it connected" : "";
+    const items = [
+      ["Signal", c.signal != null ? `${c.signal} dBm${c.signal_avg != null ? ` (avg ${c.signal_avg})` : ""}` : "—"],
+      ["Noise / SNR", c.noise != null ? `${c.noise} dBm${c.snr != null ? ` · SNR ${c.snr} dB` : ""}` : "—"],
+      ["Standard", c.standard_label || "—"],
+      ["Tx PHY (AP → client)", phy(p)],
+      ["Rx PHY (client → AP)", phy(r)],
+      ["Tx retries", c.tx_retries != null ? `${c.tx_retries}%` : c.tx_packets === 0 ? "no transmissions since the last poll" : "—"],
+      ["Tx failed", c.tx_failed_pct != null ? `${c.tx_failed_pct}% of ${fmtNum(c.tx_packets)} packets${basis ? " " + basis : ""}` : c.tx_packets === 0 ? "no transmissions since the last poll" : "—"],
+      ["Connected", fmtSecs(c.uptime_seconds)],
+      ["Inactive", c.inactive_ms != null ? fmtSecs(c.inactive_ms / 1000) : "—"],
+      ["Interface", [c.ifname, c.network].filter(Boolean).join(" · ") || "—"],
+    ];
+    const g = c.grade;
+    const kick = manageOn() && c.ap_ip ? `
+      <div class="wifi-kick">
+        <label>Block for <select data-ban-for="${esc(c.mac)}">
+          <option value="0">0 s (reconnect at once)</option><option value="60">1 min</option>
+          <option value="300">5 min</option><option value="3600">1 h</option></select></label>
+        <button class="btn btn-sm" type="button" data-act="client-kick" data-ap="${esc(c.ap_ip)}" data-mac="${esc(c.mac)}">Disconnect</button>
+      </div>` : "";
+    return `<div class="wifi-detail">
+      <div class="wifi-detail-grade">${g ? `<span class="wifi-grade is-${esc(g)}">${esc(GRADE_LABEL[g])}</span>` : ""}
+        <span>${esc((c.grade_reasons || []).join(" · "))}</span></div>
+      <dl class="wifi-detail-grid">${items.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
+      ${kick}
+    </div>`;
+  }
+
+  /* ---- problem highlights -------------------------------------------------- */
+
+  const PROBLEM_ICON = { congested: "rf", busy: "rf", overlap: "rf", "tx-failed": "alert", sticky: "users" };
+
+  function renderProblems(d) {
+    const probs = d.problems || [];
+    const keyChanged = (d.errors || []).filter((e) => e.hostkey_changed);
+    if (!probs.length && !keyChanged.length) {
+      return `<div class="wifi-card wifi-problems is-clear" data-accent="green">
+        <div class="wifi-problems-clear">${svg("wifi")}<b>No WiFi problems detected</b>
+        <span class="muted">Channels, overlaps, failed transmissions and roaming look healthy.</span></div></div>`;
+    }
+    const sevRank = { critical: 0, warning: 1, info: 2 };
+    const rows = keyChanged.map((e) => ({ severity: "critical", kind: "hostkey", title: `SSH host key changed: ${e.host}`,
+      detail: "Collection from this AP is refused until you verify and re-trust its key." }))
+      .concat(probs).sort((a, b) => (sevRank[a.severity] ?? 3) - (sevRank[b.severity] ?? 3));
+    return `<div class="wifi-card wifi-problems" data-accent="amber">
+      <div class="wifi-head">${headIcon("alert")}
+        <div class="wifi-head-copy"><h2>Highlights</h2>
+          <p class="muted">Conservative checks — sustained problems also raise TuxWall incidents</p></div>
+        <span class="wifi-count">${rows.length} item${rows.length === 1 ? "" : "s"}</span></div>
+      <ul class="wifi-problem-list">${rows.map((p) => `
+        <li class="wifi-problem" data-sev="${esc(p.severity)}">
+          <span class="wifi-problem-ico">${svg(PROBLEM_ICON[p.kind] || (p.kind === "hostkey" ? "lock" : "alert"))}</span>
+          <div><b>${esc(p.title)}</b><p>${esc(p.detail)}</p></div>
+          <span class="wifi-pill ${p.severity === "info" ? "is-up" : p.severity === "warning" ? "is-warn" : "is-bad"}">${esc(p.incident ? "incident" : p.severity === "critical" ? "action" : "hint")}</span>
+        </li>`).join("")}</ul>
+    </div>`;
+  }
+
+  /* ---- 24 h history ---------------------------------------------------------- */
+
+  const HIST_VIEWS = [
+    { key: "ap", label: "Clients per AP" },
+    { key: "band", label: "Clients per band" },
+    { key: "tput", label: "Throughput" },
+    { key: "busy", label: "Channel busy" },
+  ];
+
+  function renderHistoryCard() {
+    const view = state.histView || "ap";
+    return `<div class="wifi-card wifi-history" data-accent="teal">
+      <div class="wifi-head">${headIcon("chart")}
+        <div class="wifi-head-copy"><h2>Last 24 hours</h2>
+          <p class="muted" id="wifi-hist-sub">5-minute samples collected by the plugin</p></div>
+        <div class="wifi-seg" role="tablist" aria-label="History view">${HIST_VIEWS.map((v) =>
+          `<button type="button" role="tab" class="${v.key === view ? "active" : ""}" aria-selected="${v.key === view}" data-hist="${v.key}">${esc(v.label)}</button>`).join("")}</div>
+      </div>
+      <div class="wifi-hist-body" id="wifi-hist-body">${historyChart(view)}</div>
+    </div>`;
+  }
+
+  function bindHistoryCard() {
+    const seg = state.el.querySelector(".wifi-history .wifi-seg");
+    if (!seg) return;
+    seg.addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-hist]");
+      if (!b) return;
+      state.histView = b.dataset.hist;
+      seg.querySelectorAll("button").forEach((x) => {
+        x.classList.toggle("active", x === b);
+        x.setAttribute("aria-selected", x === b ? "true" : "false");
+      });
+      const body = escEl("#wifi-hist-body");
+      if (body) body.innerHTML = historyChart(state.histView);
+    });
+  }
+
+  function historySeries(view) {
+    const hist = (state.history && state.history.history) || [];
+    const series = new Map();
+    const add = (key, name, t, v, dashed) => {
+      if (!series.has(key)) series.set(key, { name, points: [], dashed: !!dashed });
+      series.get(key).points.push([t, v]);
+    };
+    hist.forEach((s) => {
+      const t = s.t * 1000;
+      if (view === "ap" || view === "band" || view === "tput") {
+        const bands = {};
+        Object.entries(s.aps || {}).forEach(([host, a]) => {
+          if (view === "ap") add(host, a.n || host, t, a.c);
+          else if (view === "tput") {
+            add(host + ":tx", (a.n || host) + " ↓", t, a.tx != null ? a.tx * 8 / 1e6 : null);
+            add(host + ":rx", (a.n || host) + " ↑", t, a.rx != null ? a.rx * 8 / 1e6 : null, true);
+          } else Object.entries(a.b || {}).forEach(([b, n]) => { bands[b] = (bands[b] || 0) + n; });
+        });
+        if (view === "band") ["2g", "5g", "6g"].forEach((b) => { if (b in bands || series.has(b)) add(b, bandLabel(b), t, bands[b] || 0); });
+      } else {
+        Object.entries(s.radios || {}).forEach(([key, r]) =>
+          add(key, `${r.ap} · ${bandLabel(r.band)} ch ${r.ch}`, t, r.b));
+      }
+    });
+    return [...series.values()];
+  }
+
+  function historyChart(view) {
+    const h = state.history;
+    if (!h) return '<div class="wifi-empty"><span class="wifi-spinner"></span>Loading history…</div>';
+    const series = historySeries(view);
+    const pts = series.reduce((n, s) => n + s.points.filter((p) => p[1] != null).length, 0);
+    if (!pts && state.data && state.data.state_ok === false) {
+      return '<div class="wifi-empty is-bad"><b>History unavailable</b>The plugin cannot use its private state directory (/var/tmp/tuxwall-openwrt in the TuxWall service), so deltas and history are disabled.</div>';
+    }
+    if (!pts) {
+      return `<div class="wifi-empty"><b>Collecting…</b>History builds up from the 5-minute checks TuxWall runs for incidents.
+        It is kept by the plugin while TuxWall runs and starts empty after a TuxWall restart.</div>`;
+    }
+    const unit = view === "tput" ? "Mbit/s" : view === "busy" ? "%" : "clients";
+    const host = state.el && state.el.querySelector("#wifi-hist-body");
+    const W = Math.max(300, Math.round(((host && host.clientWidth) || 760) - 28));
+    const H = W < 560 ? 190 : 230, padL = 40, padR = 12, padT = 16, padB = 26;
+    const now = Date.now(), t0 = now - 24 * 3600 * 1000;
+    const vals = series.flatMap((s) => s.points.map((p) => p[1]).filter((v) => v != null));
+    let max = view === "busy" ? 100 : Math.max(1, ...vals);
+    if (view !== "busy") {
+      const mag = Math.pow(10, Math.floor(Math.log10(max)));
+      max = Math.ceil(max / mag * 1.1) * mag;
+    }
+    const px = (t) => padL + ((t - t0) / (now - t0)) * (W - padL - padR);
+    const py = (v) => padT + (1 - v / max) * (H - padT - padB);
+    const grid = [0, 0.25, 0.5, 0.75, 1].map((f) => {
+      const y = py(max * f);
+      const lbl = view === "tput" && max * f < 10 ? (max * f).toFixed(1) : Math.round(max * f);
+      return `<line class="wifi-grid-line" x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"/>`
+        + `<text class="wifi-axis" x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end">${lbl}</text>`;
+    }).join("");
+    const ticks = [24, 18, 12, 6, 0].map((hAgo) => {
+      const x = px(now - hAgo * 3600 * 1000);
+      return `<text class="wifi-axis" x="${x.toFixed(1)}" y="${H - 8}" text-anchor="${hAgo === 24 ? "start" : hAgo === 0 ? "end" : "middle"}">${hAgo ? "−" + hAgo + "h" : "now"}</text>`;
+    }).join("");
+    const paths = series.map((s, i) => {
+      let d = "", prevT = null;
+      s.points.forEach(([t, v]) => {
+        if (v == null || t < t0) { prevT = null; return; }
+        const gap = prevT == null || t - prevT > 16 * 60 * 1000;
+        d += `${gap ? "M" : "L"}${px(t).toFixed(1)} ${py(v).toFixed(1)}`;
+        prevT = t;
+      });
+      const last = s.points.filter((p) => p[1] != null).slice(-1)[0];
+      const dot = last ? `<circle class="wifi-hist-dot" cx="${px(last[0]).toFixed(1)}" cy="${py(last[1]).toFixed(1)}" r="2.6"/>` : "";
+      return `<g class="wifi-hist-series tone-${i % 6}${s.dashed ? " is-dashed" : ""}"><path d="${d}"><title>${esc(s.name)}</title></path>${dot}</g>`;
+    }).join("");
+    const legend = series.map((s, i) => {
+      const last = s.points.filter((p) => p[1] != null).slice(-1)[0];
+      const v = last ? (view === "tput" ? last[1].toFixed(1) : Math.round(last[1])) : "—";
+      return `<span class="wifi-hist-key tone-${i % 6}${s.dashed ? " is-dashed" : ""}"><i></i>${esc(s.name)}<b>${esc(v)}</b></span>`;
+    }).join("");
+    const first = Math.min(...series.flatMap((s) => s.points.map((p) => p[0])));
+    const span = (now - first) / 3600000;
+    return `<svg class="wifi-hist-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(HIST_VIEWS.find((v) => v.key === view).label)} over the last 24 hours">
+        <text class="wifi-axis-unit" x="${padL - 6}" y="${padT - 4}" text-anchor="end">${esc(unit)}</text>
+        ${grid}${ticks}${paths}
+      </svg>
+      <div class="wifi-hist-legend">${legend}</div>
+      ${span < 23 ? `<p class="wifi-hint wifi-hist-note">${span < 1 ? "Less than an hour" : "About " + Math.round(span) + " h"} of history so far — it is kept while TuxWall runs and starts empty after a TuxWall restart.</p>` : ""}`;
+  }
+
+  async function loadHistory() {
+    try {
+      const h = await state.api.api("history", {});
+      if (h && h.ok) {
+        state.history = h;
+        state.audit = h.audit || state.audit;
+        const body = escEl("#wifi-hist-body");
+        if (body) body.innerHTML = historyChart(state.histView || "ap");
+      }
+    } catch (_) { /* history is optional */ }
+  }
+
+  /* ---- per-AP / per-client actions ------------------------------------------ */
+
+  const ACTION_TEXT = {
+    "ap-reboot": (b) => `Reboot ${apName(b.ap)}?\n\nAll its clients lose WiFi for about a minute.`,
+    "radio-restart": (b) => `Restart ${b.radio} on ${apName(b.ap)}?\n\nIts clients drop for 10-30 s (longer on a DFS channel).`,
+    "ap-locate": (b) => `Blink the ${b.led} LED on ${apName(b.ap)} for 30 seconds?\n\nThe LED returns to its normal behaviour afterwards.`,
+    "client-kick": (b) => `Disconnect ${b.mac} from ${apName(b.ap)}?` + (Number(b.ban_seconds) ? `\n\nIt is blocked from this AP for ${fmtSecs(b.ban_seconds)}.` : "\n\nIt normally reconnects right away — possibly to a better AP."),
+  };
+
+  function apName(host) {
+    const ap = ((state.data && state.data.aps) || []).find((a) => a.ip === host);
+    return ap ? `${ap.name} (${host})` : host;
+  }
+
+  async function runAction(btn) {
+    const action = btn.dataset.act;
+    const body = { ap: btn.dataset.ap };
+    if (btn.dataset.radio) body.radio = btn.dataset.radio;
+    if (btn.dataset.led) { body.led = btn.dataset.led; body.seconds = 30; }
+    if (btn.dataset.mac) {
+      body.mac = btn.dataset.mac;
+      const sel = state.el.querySelector(`[data-ban-for="${CSS.escape(btn.dataset.mac)}"]`);
+      body.ban_seconds = sel ? Number(sel.value) || 0 : 0;
+    }
+    if (action === "hostkey-retrust") return retrustHostKey(body.ap);
+    if (!manageOn()) { setMsg("Enable AP management in the plugin settings first.", true); return; }
+    if (!window.confirm(ACTION_TEXT[action](body))) return;
+    btn.disabled = true;
+    try {
+      const d = await state.api.api(action, Object.assign(body, { confirm: true }));
+      if (!d || !d.ok) throw new Error((d && d.error) || "Action failed");
+      showToast(d.message || "Done.");
+      if (action === "client-kick" || action === "radio-restart") setTimeout(() => { if (state.tab === "overview") refreshData(); }, action === "client-kick" ? 3000 : 15000);
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function retrustHostKey(host) {
+    try {
+      const first = await state.api.api("hostkey-retrust", { ap: host });
+      if (!first || (!first.needs_confirm && !first.ok)) throw new Error((first && first.error) || "Could not read the host key");
+      const old = (first.pinned || []).map((p) => `${p.type} ${p.fp}`).join("\n  ") || "none";
+      if (!window.confirm(`Trust the NEW SSH host key of ${host}?\n\nNew key:\n  ${first.type} ${first.fingerprint}\n\nPreviously pinned:\n  ${old}\n\n`
+        + "Only continue if you reinstalled/reset this AP or otherwise know why the key changed. "
+        + "Verify on the AP's console: dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key")) return;
+      const d = await state.api.api("hostkey-retrust", { ap: host, confirm: true, fingerprint: first.fingerprint });
+      if (!d || !d.ok) throw new Error((d && d.error) || "Re-trust failed");
+      if (d.save_config != null) await persistHostKeys(d.save_config);
+      showToast(d.message || "Host key trusted.");
+      refreshData();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  async function persistHostKeys(value) {
+    if (value == null || (state.cfg && state.cfg.host_keys === value)) return;
+    const r = await state.api.saveConfig({ host_keys: value });
+    if (!r || !r.ok) throw new Error((r && r.error) || "Could not save the pinned host keys");
+    if (state.cfg) state.cfg.host_keys = value;
   }
 
   function filterClients() {
@@ -819,6 +1263,10 @@
       const hit = !q || tr.textContent.toLowerCase().includes(q);
       tr.hidden = !hit;
       if (hit) shown++;
+      const detail = tr.nextElementSibling;
+      if (detail && detail.classList.contains("wifi-client-detail")) {
+        detail.hidden = !hit || state.openClient !== tr.dataset.clientMac;
+      }
     });
     const none = escEl("#wifi-client-none");
     if (none) none.hidden = !q || shown > 0;
@@ -1295,6 +1743,9 @@
       if (!d.ok && !d.aps) throw new Error(d.error || "Could not collect AP data");
       renderOverview(d);
       setMsg("");
+      loadHistory();
+      const save = d.hostkeys && d.hostkeys.save_config;
+      if (save != null) persistHostKeys(save).catch((err) => setMsg(err.message, true));
     } catch (err) {
       setMsg(err.message, true);
     } finally {
@@ -1326,11 +1777,65 @@
           </div>`;
       }).join("");
       list.innerHTML = rows || '<div class="wifi-empty"><b>No hostapd events</b>Nothing has connected or disconnected in the current log window.</div>';
+      renderAudit(d.audit || []);
     } catch (err) {
       const count = escEl("#wifi-event-count");
       if (count) count.textContent = "";
       list.innerHTML = `<div class="wifi-empty is-bad">${state.api.esc(err.message)}</div>`;
     }
+  }
+
+  const AUDIT_LABEL = {
+    "ap-reboot": "Reboot", "client-kick": "Client disconnected", "radio-restart": "Radio restart",
+    "ap-locate": "Locate LED", "fw-check": "Firmware check", "hostkey-retrust": "Host key re-trusted",
+    "wlan-save": "SSID changed", "wlan-add": "SSID created", "wlan-delete": "SSID deleted",
+    "radio-channel": "Channel changed", "vlan-add": "VLAN created", "vlan-save": "VLAN changed", "vlan-delete": "VLAN deleted",
+  };
+
+  function renderAudit(entries) {
+    const list = escEl("#wifi-audit-list");
+    if (!list) return;
+    setText("#wifi-audit-count", entries.length ? `${entries.length} recent` : "");
+    list.innerHTML = entries.map((e) => `
+      <div class="wifi-event" data-sev="${e.ok ? "info" : "warning"}">
+        <span class="wifi-event-dot"></span>
+        <div class="wifi-event-copy">
+          <div class="wifi-event-title">${esc(AUDIT_LABEL[e.action] || e.action)}<span class="mono">${esc(apName(e.ap))}</span></div>
+          <div class="wifi-event-detail">${esc(e.detail || "")}${e.ok ? "" : ` · <b>failed</b>: ${esc(e.error || "")}`}</div>
+        </div>
+        <span class="wifi-event-time" title="${esc(new Date(e.t * 1000).toLocaleString())}">${state.api.formatRelative(e.t)}</span>
+      </div>`).join("") || '<div class="wifi-empty"><b>No actions yet</b>Actions are also written to the router journal (tuxwall-openwrt) and to each AP\'s log (logread -e tuxwall). This list restarts empty when TuxWall restarts.</div>';
+  }
+
+  async function runFwCheck() {
+    if (!manageOn()) { setMsg("Enable AP management in the plugin settings first.", true); return; }
+    if (!window.confirm("Check for OpenWrt firmware updates?\n\nThe router fetches the release index from downloads.openwrt.org and compares it with each AP. Nothing is downloaded to or installed on the APs.")) return;
+    const btn = escEl("#wifi-fw-check");
+    if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+    try {
+      const d = await state.api.api("fw-check", { confirm: true });
+      if (!d || !d.ok) throw new Error((d && d.error) || "Check failed");
+      state.fw = d;
+      renderInventory();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Check for updates"; }
+    }
+  }
+
+  function fwCell(ap) {
+    const r = ((state.fw && state.fw.aps) || []).find((x) => x.ap === ap.ip);
+    if (!r) return '<span class="muted">—</span>';
+    if (r.error) return `<span class="wifi-pill is-bad" title="${esc(r.error)}">error</span>`;
+    if (r.status === "current") return '<span class="wifi-pill is-up">up to date</span>';
+    if (r.status === "update") {
+      const v = r.series || r.stable;
+      const img = (r.image || {})[v];
+      return `<span class="wifi-pill is-warn">${esc(v)} available</span>`
+        + `<small class="wifi-sub">${img === true ? "image for this device" : img === false ? "no image for this board" : "image not verified"}${r.series && r.stable ? " · also " + esc(r.stable) : ""}</small>`;
+    }
+    return `<span class="muted" title="${esc(r.note || "")}">${esc(r.status || "—")}</span>`;
   }
 
   function renderInventory() {
@@ -1339,18 +1844,24 @@
     const aps = (d && d.aps) || [];
     const count = escEl("#wifi-inv-count");
     if (count) count.textContent = aps.length ? `${aps.length} AP${aps.length === 1 ? "" : "s"}` : "";
+    const fwBtn = escEl("#wifi-fw-check");
+    if (fwBtn) { fwBtn.hidden = !manageOn(); }
+    const note = escEl("#wifi-fw-note");
+    if (note) note.innerHTML = state.fw ? `<p class="wifi-hint wifi-pad">${esc(state.fw.note || "")} Checked ${esc(state.api.formatRelative(state.fw.checked))}${state.fw.latest_stable ? " · latest stable: " + esc(state.fw.latest_stable) : ""}.</p>` : "";
     if (!aps.length) {
       body.innerHTML = '<div class="wifi-empty"><b>Nothing to show yet</b>Open the Overview tab to collect inventory from your access points.</div>';
       return;
     }
     body.innerHTML = `
       <div class="table-wrap"><table class="wifi-table wifi-inv-table">
-        <thead><tr><th>Name</th><th>Model</th><th>Firmware</th><th>IP</th><th>MAC</th><th>Radios</th><th>Uptime</th><th class="td-right">Clients</th></tr></thead>
+        <thead><tr><th>Name</th><th>Model</th><th>Firmware</th><th>Updates</th><th>IP</th><th>MAC</th><th>Radios</th><th>Uptime</th><th class="td-right">Clients</th></tr></thead>
         <tbody>${aps.map((ap) => `
           <tr>
             <td><b>${state.api.esc(ap.name)}</b></td>
             <td>${state.api.esc(ap.model || "—")}</td>
-            <td><span class="wifi-fw">${state.api.esc(ap.version || "—")}</span></td>
+            <td><span class="wifi-fw">${state.api.esc(ap.version || "—")}</span>
+              <small class="wifi-sub">${esc([(ap.health || {}).target, (ap.health || {}).kernel ? "kernel " + ap.health.kernel : ""].filter(Boolean).join(" · "))}</small></td>
+            <td>${fwCell(ap)}</td>
             <td class="mono">${state.api.esc(ap.ip || "—")}</td>
             <td class="mono">${state.api.esc(ap.mac || "—")}</td>
             <td>${(ap.radios || []).map((r) => {

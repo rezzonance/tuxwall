@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+sys.dont_write_bytecode = True        # never leave __pycache__ in the plugin tree
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(HERE)
 sys.path.insert(0, PLUGIN)
