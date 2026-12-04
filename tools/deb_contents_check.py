@@ -81,6 +81,9 @@ REQUIRED = {
     "./var/www/html/includes/alert_history.py": None,
     # essential services list (3.4.2)
     "./var/www/html/includes/core_services.py": None,
+    # AI assistant diagnostics + its one command list (3.4.2)
+    "./usr/local/sbin/tuxwall-diag": "-rwxr-xr-x",
+    "./usr/local/lib/tuxwall/agent_commands.py": "-rwxr-xr-x",
 }
 ABSENT = (
     "./etc/rsyslog.d/45-tuxwall-unbound.conf",   # postinst-owned since 3.3.5
@@ -93,6 +96,7 @@ ABSENT = (
     "./etc/tuxwall/devices/",                    # admin overlays + the abuse.ch key, written on the box
     "./var/lib/tuxwall/",                        # runtime state (device monitoring, feeds) never shipped
     "./etc/unbound/unbound.conf.d/tuxwall-freebind.conf",   # postinst-managed (unbound transaction)
+    "./etc/sudoers.d/",                          # the agent's sudoers is generated on the box (agent_commands.py)
 )
 
 

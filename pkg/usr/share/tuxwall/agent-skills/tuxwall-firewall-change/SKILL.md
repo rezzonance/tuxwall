@@ -24,7 +24,7 @@ Read the "Firewall", "NAT" and "Zone policy" sections of the facts file first.
 - Start with the `tuxwall_firewall_rules` tool (owner, group, interfaces; filters; `include_hits`) and
   `tuxwall_firewall_findings` - read-only, no approval needed. Then confirm with the commands below.
 - `sudo ufw status numbered` and `sudo ufw status verbose` (defaults, logging)
-- `sudo iptables-save` (raw chains, NAT) - look, do not edit
+- `sudo tuxwall-diag firewall` (ufw + nftables summary), `sudo iptables-save` (raw chains, NAT) - look, do not edit
 - Facts file: findings count, latest snapshot id, NAT rule present, deception state
 - What exactly must be allowed/blocked: source zone/subnet, destination, port/proto, direction (in vs route/forward)
 
@@ -46,15 +46,18 @@ supply a session, use the API with header `Origin: http://127.0.0.1:8008`):
 4. Restore instead of edit: Snapshots > Restore shows a preview (`POST /api/firewall/snapshots/<id>/restore {"dry_run": true}`),
    then restores with the same 60 s confirm. Managed rules (deception, NAT) are kept on restore.
 
-## 4. Shell fallback (dashboard down, owner explicitly approved)
+## 4. Shell fallback (dashboard down) - the owner runs these in their own SSH session
+sudo refuses them for you by design; give the owner the exact lines:
+<!-- owner-only -->
 1. Back up: `sudo cp -a /etc/ufw /root/ufw.bak.$(date +%Y%m%d-%H%M%S)` and `sudo iptables-save > /root/iptables.bak.<ts>`.
 2. Arm a revert before changing anything, e.g. `sudo systemd-run --on-active=120 --unit=tw-fw-revert sh -c 'cp -a /root/ufw.bak.<ts>/. /etc/ufw/ && ufw reload'`.
 3. Make ONE change with `sudo ufw ... comment '...'`.
 4. Owner confirms LAN internet, dashboard and SSH still work -> `sudo systemctl stop tw-fw-revert.timer`.
+<!-- /owner-only -->
 
 ## 5. Verify
 - `sudo ufw status numbered`: the rule is there, commented, in the intended position.
-- NAT: `sudo iptables -t nat -S POSTROUTING` still has `-o <wan> -j MASQUERADE`.
+- NAT: `sudo tuxwall-diag nat` still says "MASQUERADE on <wan>: present".
 - Deception rules unchanged (count `tuxwall-honeypot` / `tuxwall-canary` lines before and after).
 - Firewall > Findings: no new critical/high/medium (the facts file refreshes within 5 min).
 - Ask the owner to test from an affected client; resolved only when they confirm.

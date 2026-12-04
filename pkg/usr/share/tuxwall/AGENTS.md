@@ -50,8 +50,8 @@ Rules:
    there every time you fetch) so it still works when tuxwall.org is
    unreachable (e.g. WAN down — read the cache instead).
 2. If the live system disagrees with the document, the live system wins —
-   verify with `ip addr`, `systemctl`, `iptables-save`, `journalctl`
-   before applying any playbook fix.
+   verify with `ip addr`, `systemctl status`, `sudo tuxwall-diag nat`,
+   `sudo tuxwall-diag health` before applying any playbook fix.
 3. Playbook fixes still follow the safety rules below: confirm before
    restarting unbound/kea/networkd/wireguard/suricata; never disable
    security services to troubleshoot.
@@ -131,20 +131,120 @@ ask instead of guessing.
 - Never change the dashboard theme (no `POST /api/themes/active`, no
   `active_theme` edits).
 - LAN NAT masquerade is owned by tuxwall-nat.service. After a reboot or
-  any IPv4 outage check `sudo iptables -t nat -S POSTROUTING` for
-  `-o <wan> -j MASQUERADE`; missing -> `sudo systemctl restart tuxwall-nat`
+  any IPv4 outage run `sudo tuxwall-diag nat`; "MASQUERADE on <wan>:
+  missing" -> ask the owner, then `sudo systemctl restart tuxwall-nat`
   (a missing rule after boot has caused LAN IPv4 outages).
 - ufw rule comments document purpose: every new rule gets one. Raw iptables
   ACCEPTs outside ufw are discouraged (Findings flags them).
 
-## Useful read-only commands (pre-approved)
+<!-- tuxwall:agent-commands begin - generated from agent_commands.py; upgrades replace this section -->
+## Commands you may run with sudo (exact lines only)
 
-`systemctl status/is-active *`, `journalctl *`, `ufw status`, `ip *`,
-`ss *`, `cat /var/log/*`, `tail/head/grep/ls`, `df`, `free`, `uptime`,
-`unbound-control status`, `unbound-control stats_noreset`,
-`cscli decisions list`, `cscli alerts list`, `wg show`
+sudo on this router accepts ONLY the exact command lines below (sudo-rs:
+no wildcards, no extra options - `sudo systemctl status unbound --no-pager`
+is refused while `sudo systemctl status unbound` works). Any other sudo
+command is refused by design: tell the owner the exact command and why
+instead of trying variants. Without sudo, the commands of the shell
+allowlist (`systemctl status *`, `journalctl *`, `ip *`, `ss -tulpn`, ...) run
+as your own user.
 
-Everything else defaults to ask — that is by design, not a malfunction.
+Diagnostics - read-only, secrets hidden, no approval needed. Use them
+first in any outage:
+- `sudo tuxwall-diag health` - every essential service
+  (running/degraded/stopped) + the functional checks
+- `sudo tuxwall-diag nat` - LAN NAT: POSTROUTING rules and "MASQUERADE on
+  <wan>: present/missing"
+- `sudo tuxwall-diag kea` - DHCP: Kea's config (secrets hidden), its socket on
+  each LAN interface, recent log
+- `sudo tuxwall-diag unbound` - DNS: unbound-control status, listen addresses,
+  a local and a recursive test query
+- `sudo tuxwall-diag leases` - current DHCP leases
+- `sudo tuxwall-diag network` - netplan + systemd-networkd files (secrets
+  hidden), networkctl, addresses, routes
+- `sudo tuxwall-diag firewall` - ufw status + nftables tables/chains summary
+- `sudo tuxwall-diag wg` - wg show (no private keys)
+- `sudo tuxwall-diag sockets` - listening TCP/UDP sockets with their processes
+  (ss -lntup)
+- `sudo tuxwall-diag boot` - this boot's warnings and errors, failed units
+- `sudo tuxwall-diag service <unit>` - status + last 50 journal lines of one
+  essential service; `sudo tuxwall-diag service <unit> -n 200` for more.
+  <unit> is one of:
+  unbound, kea-dhcp4-server, radvd, systemd-networkd, networkd-dispatcher,
+  wg-quick@wg0, ufw, tuxwall-nat, tuxwall-sqm, chrony, ssh.socket, ssh,
+  nginx, suricata, crowdsec, crowdsec-firewall-bouncer, zeek, opencanary,
+  tuxwall-tripwire, tuxwall-quarantine, tuxwall, tuxwall-agent,
+  tuxwall-devicewatch, cloudflared, tuxwall-blocklist-update.timer,
+  tuxwall-devicewatch-feeds.timer, suricata-update.timer,
+  crowdsec-hubupdate.timer, tuxwall-tls-renew.timer,
+  tuxwall-kea-mirror.timer, dailyaidecheck.timer, crowdsec-dedupe.timer
+- More log lines: `sudo tuxwall-diag kea -n 200`,
+  `sudo tuxwall-diag boot -n 200`
+
+Other read-only lines (no approval needed):
+- `sudo systemctl status <unit>` - tuxwall, tuxwall-agent, unbound,
+  kea-dhcp4-server, nginx, suricata, crowdsec, crowdsec-firewall-bouncer,
+  systemd-networkd, tuxwall-nat
+- `sudo systemctl is-active <unit>` - tuxwall, tuxwall-agent, unbound,
+  kea-dhcp4-server, nginx, suricata, crowdsec, systemd-networkd
+- `sudo journalctl -u <unit>` and `sudo journalctl --no-pager -u <unit>` -
+  tuxwall, tuxwall-agent, unbound, kea-dhcp4-server, nginx, suricata,
+  crowdsec, systemd-networkd
+- `sudo ufw status`, `sudo ufw status numbered`, `sudo ufw status verbose`,
+  `sudo ip addr`, `sudo ip route`, `sudo ip -s link`, `sudo ip -6 route`,
+  `sudo ip rule`, `sudo ip neigh`, `sudo ss`, `sudo ss -tulpn`, `sudo df`,
+  `sudo free`, `sudo uptime`, `sudo ls /var/log`, `sudo ls /var/log/suricata`,
+  `sudo unbound-control status`, `sudo unbound-control stats_noreset`,
+  `sudo cscli decisions list`, `sudo cscli alerts list`, `sudo wg show`,
+  `sudo tuxwall-sqm.sh --dry-run`, `sudo unbound-checkconf`, `sudo nginx -t`,
+  `sudo kea-dhcp4 -t /etc/kea/kea-dhcp4.conf`, `sudo iptables-save`,
+  `sudo nft list tables`, `sudo nft list table inet tuxwall_quarantine`,
+  `sudo tuxwall-tripwire status`, `sudo tuxwall-tripwire health`,
+  `sudo tuxwall-tripwire recovery-status`,
+  `sudo tuxwall-tripwire history --limit 20`, `sudo tuxwall-tls status`,
+  `sudo python3 /var/www/html/includes/quarantine.py status`,
+  `sudo python3 /var/www/html/includes/canary_egress.py --check`
+
+Repairs - ask the owner first; each runs only after the owner approves it in
+the chat:
+- `sudo systemctl restart tuxwall-nat`,
+  `sudo systemctl restart kea-dhcp4-server`, `sudo systemctl restart unbound`,
+  `sudo systemctl restart radvd`, `sudo systemctl restart wg-quick@wg0`,
+  `sudo systemctl restart ssh.socket`, `sudo systemctl restart opencanary`,
+  `sudo systemctl restart suricata`, `sudo systemctl restart crowdsec`,
+  `sudo systemctl restart crowdsec-firewall-bouncer`,
+  `sudo systemctl restart tuxwall-devicewatch`,
+  `sudo systemctl restart tuxwall`, `sudo systemctl restart nginx`
+- `sudo systemctl reload tuxwall`, `sudo systemctl reload unbound`,
+  `sudo systemctl reload kea-dhcp4-server`, `sudo systemctl reload nginx`,
+  `sudo systemctl reload suricata`,
+  `sudo systemctl reload-or-restart kea-dhcp4-server`,
+  `sudo systemctl reload-or-restart unbound`,
+  `sudo systemctl reload-or-restart nginx`, `sudo systemctl daemon-reload`,
+  `sudo tuxwall-sqm.sh`, `sudo speedtest --accept-license --accept-gdpr`
+
+Outage first steps:
+- LAN has no IPv4 internet (router itself pings out, or IPv6 still works):
+  `sudo tuxwall-diag nat`. "MASQUERADE on <wan>: missing" -> ask, then
+  `sudo systemctl restart tuxwall-nat`, then `sudo tuxwall-diag nat` again.
+- Devices get no address: `sudo tuxwall-diag kea`. "no socket on <iface>"
+  -> ask, then `sudo systemctl restart kea-dhcp4-server`; check again.
+- Names do not resolve: `sudo tuxwall-diag unbound`; a failing test query ->
+  ask, then `sudo systemctl restart unbound`.
+- Anything else: `sudo tuxwall-diag health`, then
+  `sudo tuxwall-diag service <unit>`.
+Never print secrets: tuxwall-diag hides them; do not try to read key,
+token or password files another way.
+<!-- tuxwall:agent-commands end -->
+
+## Shell commands without sudo
+
+Read-only commands of the shell allowlist run without a prompt as your own
+user: `systemctl status *`, `systemctl is-active *`, `ip *`, `ss -tulpn`,
+`tail/head/grep/ls`, `df`, `free`, `uptime`, `ping`. Your user cannot read
+the system journal, /var/log/kea, root-only configs or control sockets:
+logs, NAT, Kea, Unbound control, netplan and WireGuard need the sudo lines
+above - mostly the tuxwall-diag diagnostics.
+Everything else asks the owner - that is by design, not a malfunction.
 Batch related changes into one command and say what it does before running.
 
 ## Offline operation (WAN down — the local model is all you have)

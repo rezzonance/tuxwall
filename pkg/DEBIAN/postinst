@@ -1221,6 +1221,41 @@ agents_md_install() {       # agents_md_install [SRC] [HOME] [USER]
   echo "   installed AGENTS.md (agent context) for $user"
 }
 
+# AI assistant commands (3.4.2): /etc/sudoers.d/tuxwall-agent, the agent's
+# loaded AGENTS.md (~/.config/opencode/AGENTS.md) and the permission block of
+# its global opencode.json follow ONE list (agent_commands.py: read-only
+# tuxwall-diag diagnostics, repairs the owner approves). Each file changes
+# only where TuxWall wrote it: the sudoers file when it is a known
+# setup-opencode-agent.sh version or carries the generator's intact
+# checksum (visudo before and after, previous file in /var/backups/tuxwall,
+# never created here); AGENTS.md when it is an unedited shipped copy, else
+# only the marked command section / the old TuxWall paragraphs (owner text
+# kept, backup); opencode.json only a permission block TuxWall shipped. A
+# change restarts the agent once so opencode reads it. Never fails.
+AGENT_CMDS=/usr/local/lib/tuxwall/agent_commands.py
+agent_commands_update() {   # agent_commands_update [HELPER] -> status lines, never fails
+  local helper=${1:-$AGENT_CMDS} out rc=0 changed=0 line
+  [[ -f $helper ]] || { echo "   agent commands: $helper missing - skipped"; return 0; }
+  out="$(python3 "$helper" sudoers-install 2>&1)" || rc=$?
+  case $rc in
+    0)  echo "   agent sudo: ${out:-unchanged}" ;;
+    10) echo "   agent sudo: $out"; changed=1 ;;
+    3)  echo "   agent sudo: NOTE: $out" ;;
+    *)  echo "   agent sudo: WARNING: ${out:-agent_commands.py failed (rc $rc)}" ;;
+  esac
+  rc=0
+  out="$(python3 "$helper" agent-files 2>&1)" || rc=$?
+  while IFS= read -r line; do
+    [[ -n $line ]] && echo "   agent $line"
+  done <<<"$out"
+  (( rc == 10 )) && changed=1
+  if (( changed )); then
+    systemctl try-restart tuxwall-agent.service >/dev/null 2>&1 || true
+    echo "   agent commands updated (AI assistant restarted if it was running)"
+  fi
+  return 0
+}
+
 case "$1" in
   configure)
     FRESH_INSTALL=0; [[ -z ${2:-} ]] && FRESH_INSTALL=1     # no previously configured version
@@ -1829,6 +1864,7 @@ PY
     agents_md_install
     _oc_msg="$(agent_config_split)"
     echo "$_oc_msg"
+    agent_commands_update
     [[ $_oc_msg == *"owner settings now in"* ]] && ui_change "AI agent: your providers/default model moved to opencode.local.json"
     # Read-only TuxWall MCP tool for the agent: the API creates
     # /etc/tuxwall/agent/api.token at start (root:tuxwall-agent 0640) - make

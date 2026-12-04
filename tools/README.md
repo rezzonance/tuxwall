@@ -406,3 +406,24 @@ tagged `tuxwall-wireguard`, WAN only, plus SSH/DNS from the VPN subnets via
 `api_server.wg_ufw_open_rules`). A session over the WAN gets the same
 LAN-only rules; `--ssh-wan` adds a rate-limited WAN rule that Findings
 flags; the old defaults reproduce the VM's 2 high + 2 medium findings.
+
+## agent_commands_check.py — the AI assistant's commands (CI)
+
+```bash
+python3 tools/agent_commands_check.py [--context /srv/tuxwall-org/agent/tuxwall.json] [--system]
+```
+
+`pkg/usr/local/lib/tuxwall/agent_commands.py` is the one list of what the
+assistant may run with sudo. The check makes sure the shipped opencode.json
+rules and the AGENTS.md section are exactly what it generates, the sudoers
+file passes visudo (when available) without wildcards and names only known
+commands, and every `sudo ...` in AGENTS.md and the agent skills is an
+allowed line (exact match; commands the owner runs are marked "owner runs"
+or sit in an `<!-- owner-only -->` block). `tuxwall-diag`: injection
+attempts are refused (also as a real process), the redactor hides fake
+secrets of every kind, NAT "missing" leads to the repair line. The postinst
+helpers rewrite the sudoers file, AGENTS.md and the global opencode.json
+permission block only where TuxWall wrote them (fake visudo, rollback).
+`--context` also checks the commands an agent runs from the published
+context document; `--system` (on a router) requires every command path to
+exist.

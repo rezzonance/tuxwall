@@ -39,8 +39,9 @@ Live state without shell: `tuxwall_crowdsec_decisions` (pass `ip` to check one a
   egress while tripped (OUTPUT `TUXWALL-TRIPWIRE-EGRESS[-ALLOW]`, REJECT last): DNS only from uid unbound, NTP from the chrony
   uid, WAN DHCP/ND, replies, HTTPS to the alerts.json push targets (ipsets `tw-egress4/6`); unbound still answers all names.
   So while tripped, internet tools on the router (apt, curl, model providers) fail by design. Router-originated/loopback
-  traffic is always ignored. Read-only: `sudo tuxwall-tripwire config`, `history --check C`, `test CHECK` (dry run, no side
-  effects). No auto-restore: a trip is resolved deliberately by the owner in the dashboard (Security). Never change settings
+  traffic is always ignored. Read-only: `sudo tuxwall-tripwire status`, `sudo tuxwall-tripwire health`,
+  `sudo tuxwall-tripwire history --limit 20` (the owner runs `config`, `history --check C`, `test CHECK` - dry runs).
+  No auto-restore: a trip is resolved deliberately by the owner in the dashboard (Security). Never change settings
   on your own. Recovery mode (`sudo tuxwall-tripwire recovery-status`): a timed window while tripped that widens the router's
   egress to the AI/push allowlist (one `TUXWALL-TRIPWIRE-RECOVERY-ALLOW` rule per family above the egress REJECT, ipsets
   `tw-recovery4/6`, DNS limited to those names via unbound runtime zones); end/expiry returns to the tripped egress policy.
@@ -49,14 +50,15 @@ Live state without shell: `tuxwall_crowdsec_decisions` (pass `ip` to check one a
 - CrowdSec (`crowdsec`, `crowdsec-firewall-bouncer`): decisions block attackers; permanent bans in `/etc/tuxwall/custom-blocklist.txt`.
 
 ## Common tasks
-- A legitimate host is blocked: `sudo cscli decisions list -i <ip>` (or `| grep <ip>`), check `custom-blocklist.txt` and DNS client bans.
-  Remove only that decision (`sudo cscli decisions delete --ip <ip>`, ask first); recurring -> whitelist it (dashboard CrowdSec page).
+- A legitimate host is blocked: `tuxwall_crowdsec_decisions` with `ip`, or `sudo cscli decisions list` (look for the IP), check
+  `custom-blocklist.txt` and DNS client bans. Removing only that decision is the owner's call:
+  the owner runs `sudo cscli decisions delete --ip <ip>`; recurring -> whitelist it (dashboard CrowdSec page).
 - Want a service/port forward on a WAN port: first check it is not a honeypot or canary port (facts lists them). If it is,
   pick another external port - the dashboard guard refuses it anyway. Never move a decoy to make room without the owner's decision.
-- Incident "port X held by <process>": the deception layer needs that port; identify the process (`sudo ss -tlnp | grep :X`) and ask
+- Incident "port X held by <process>": the deception layer needs that port; identify the process (`sudo tuxwall-diag sockets`) and ask
   the owner how to move the other service. Do not stop the canary.
 - Findings like honeypot-missing / canary-missing / canary-egress-missing: repair through Firewall > Findings (guarded fix),
-  or with owner approval `sudo python3 /var/www/html/includes/canary_egress.py --apply` for containment. Snapshot first
+  or the owner runs `sudo python3 /var/www/html/includes/canary_egress.py --apply` for containment. Snapshot first
   (load `tuxwall-firewall-change`).
 - Adding a honeypot port: Firewall suggestions / Deception page (op honeypot-add runs the guard + auto snapshot).
 
@@ -67,6 +69,6 @@ Live state without shell: `tuxwall_crowdsec_decisions` (pass `ip` to check one a
 - Unbanning ranges wholesale or flushing all decisions.
 
 ## Verify
-`systemctl is-active crowdsec crowdsec-firewall-bouncer opencanary tuxwall-tripwire`; `sudo ufw status | grep -c tuxwall-honeypot`
-and `grep -c tuxwall-canary` unchanged from before; `canary_egress.py --check` exit 0; facts "Deception" line unchanged;
+`systemctl is-active crowdsec crowdsec-firewall-bouncer opencanary tuxwall-tripwire`; `tuxwall-honeypot` and `tuxwall-canary`
+lines in `sudo ufw status numbered` unchanged from before; `canary_egress.py --check` exit 0; facts "Deception" line unchanged;
 Firewall > Findings shows no new deception finding.

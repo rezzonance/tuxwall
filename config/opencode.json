@@ -235,37 +235,1022 @@
     },
     {
       "action": "shell",
-      "resource": "sudo systemctl status *",
+      "resource": "sudo tuxwall-diag health",
       "effect": "allow"
     },
     {
       "action": "shell",
-      "resource": "sudo systemctl is-active *",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag health",
       "effect": "allow"
     },
     {
       "action": "shell",
-      "resource": "sudo journalctl *",
+      "resource": "sudo tuxwall-diag nat",
       "effect": "allow"
     },
     {
       "action": "shell",
-      "resource": "sudo nft list *",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag nat",
       "effect": "allow"
     },
     {
       "action": "shell",
-      "resource": "sudo iptables-save",
+      "resource": "sudo tuxwall-diag kea",
       "effect": "allow"
     },
     {
       "action": "shell",
-      "resource": "sudo wg show*",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag kea",
       "effect": "allow"
     },
     {
       "action": "shell",
-      "resource": "sudo ufw status*",
+      "resource": "sudo tuxwall-diag unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag leases",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag leases",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag network",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag network",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag firewall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag firewall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag wg",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag wg",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag sockets",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag sockets",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag boot",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag boot",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag kea -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag kea -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag boot -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag boot -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service kea-dhcp4-server",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service kea-dhcp4-server",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service radvd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service radvd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service systemd-networkd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service systemd-networkd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service networkd-dispatcher",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service networkd-dispatcher",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service wg-quick@wg0",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service wg-quick@wg0",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service ufw",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service ufw",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-nat",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-nat",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-sqm",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-sqm",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service chrony",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service chrony",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service ssh.socket",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service ssh.socket",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service ssh",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service ssh",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service nginx",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service nginx",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec-firewall-bouncer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec-firewall-bouncer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service zeek",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service zeek",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service opencanary",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service opencanary",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-tripwire",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-tripwire",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-quarantine",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-quarantine",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-agent",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-agent",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-devicewatch",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-devicewatch",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service cloudflared",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service cloudflared",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-blocklist-update.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-blocklist-update.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-devicewatch-feeds.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-devicewatch-feeds.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service suricata-update.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service suricata-update.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec-hubupdate.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec-hubupdate.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-tls-renew.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-tls-renew.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-kea-mirror.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-kea-mirror.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service dailyaidecheck.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service dailyaidecheck.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec-dedupe.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec-dedupe.timer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service unbound -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service unbound -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service kea-dhcp4-server -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service kea-dhcp4-server -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service radvd -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service radvd -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service systemd-networkd -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service systemd-networkd -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service networkd-dispatcher -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service networkd-dispatcher -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service wg-quick@wg0 -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service wg-quick@wg0 -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service ufw -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service ufw -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-nat -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-nat -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-sqm -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-sqm -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service chrony -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service chrony -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service ssh.socket -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service ssh.socket -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service ssh -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service ssh -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service nginx -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service nginx -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service suricata -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service suricata -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec-firewall-bouncer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec-firewall-bouncer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service zeek -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service zeek -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service opencanary -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service opencanary -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-tripwire -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-tripwire -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-quarantine -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-quarantine -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-agent -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-agent -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-devicewatch -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-devicewatch -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service cloudflared -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service cloudflared -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-blocklist-update.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-blocklist-update.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-devicewatch-feeds.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-devicewatch-feeds.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service suricata-update.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service suricata-update.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec-hubupdate.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec-hubupdate.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-tls-renew.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-tls-renew.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-kea-mirror.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-kea-mirror.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service dailyaidecheck.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service dailyaidecheck.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service crowdsec-dedupe.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service crowdsec-dedupe.timer -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status tuxwall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status tuxwall-agent",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status kea-dhcp4-server",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status nginx",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status crowdsec",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status crowdsec-firewall-bouncer",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status systemd-networkd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl status tuxwall-nat",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active tuxwall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active tuxwall-agent",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active kea-dhcp4-server",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active nginx",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active crowdsec",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl is-active systemd-networkd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u tuxwall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u tuxwall-agent",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u kea-dhcp4-server",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u nginx",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u crowdsec",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl -u systemd-networkd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u tuxwall",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u tuxwall-agent",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u unbound",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u kea-dhcp4-server",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u nginx",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u crowdsec",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo journalctl --no-pager -u systemd-networkd",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ufw status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ufw status numbered",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ufw status verbose",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ip addr",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ip route",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ip -s link",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ip -6 route",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ip rule",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ip neigh",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ss",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ss -tulpn",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo df",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo free",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo uptime",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ls /var/log",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo ls /var/log/suricata",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo unbound-control status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo unbound-control stats_noreset",
       "effect": "allow"
     },
     {
@@ -280,33 +1265,238 @@
     },
     {
       "action": "shell",
-      "resource": "sudo systemctl restart tuxwall",
+      "resource": "sudo wg show",
       "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-sqm.sh --dry-run",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-sqm.sh --dry-run",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo unbound-checkconf",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo nginx -t",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo kea-dhcp4 -t /etc/kea/kea-dhcp4.conf",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo iptables-save",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo nft list tables",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo nft list table inet tuxwall_quarantine",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-tripwire status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-tripwire status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-tripwire health",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-tripwire health",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-tripwire recovery-status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-tripwire recovery-status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-tripwire history --limit 20",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-tripwire history --limit 20",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-tls status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-tls status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo python3 /var/www/html/includes/quarantine.py status",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo python3 /var/www/html/includes/canary_egress.py --check",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart tuxwall-nat",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart kea-dhcp4-server",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart unbound",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart radvd",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart wg-quick@wg0",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart ssh.socket",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart opencanary",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart suricata",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart crowdsec",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart crowdsec-firewall-bouncer",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart tuxwall-devicewatch",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl restart tuxwall",
+      "effect": "ask"
     },
     {
       "action": "shell",
       "resource": "sudo systemctl restart nginx",
-      "effect": "allow"
+      "effect": "ask"
     },
     {
       "action": "shell",
-      "resource": "sudo systemctl reload *",
-      "effect": "allow"
+      "resource": "sudo systemctl reload tuxwall",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload unbound",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload kea-dhcp4-server",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload nginx",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload suricata",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload-or-restart kea-dhcp4-server",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload-or-restart unbound",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo systemctl reload-or-restart nginx",
+      "effect": "ask"
     },
     {
       "action": "shell",
       "resource": "sudo systemctl daemon-reload",
-      "effect": "allow"
+      "effect": "ask"
     },
     {
       "action": "shell",
-      "resource": "sudo speedtest *",
-      "effect": "allow"
+      "resource": "sudo tuxwall-sqm.sh",
+      "effect": "ask"
     },
     {
       "action": "shell",
       "resource": "sudo /usr/local/sbin/tuxwall-sqm.sh",
-      "effect": "allow"
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo speedtest --accept-license --accept-gdpr",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/bin/speedtest --accept-license --accept-gdpr",
+      "effect": "ask"
     },
     {
       "action": "shell",

@@ -11,7 +11,8 @@
 #       /etc/tuxwall/agent-password.env, loaded by both units (EnvironmentFile=)
 #    6. Web root writable by the agent - only with TUXWALL_AGENT_EDIT_WEBROOT=1
 #       (tuxwall-install.sh --agent-edit-webroot); by default it stays root's
-#    7. Restricted sudo so the agent can run read-only gateway diagnostics
+#    7. Restricted sudo: read-only diagnostics (tuxwall-diag) + repairs the
+#       owner approves - exact lines from agent_commands.py
 #
 #  Shipped in the package (/usr/local/share/tuxwall/scripts/); the postinst
 #  runs it when the opencode binary is missing (fresh installs).
@@ -314,24 +315,25 @@ main() {
         chmod 755 /var/www/html/includes/api_server.py /var/www/html/scripts/*.sh 2>/dev/null || true
     fi
 
-    # ── 7. Restricted sudo for read-only gateway diagnostics ────────────────
-    # NOTE: Ubuntu 26.04 ships sudo-rs, which rejects wildcards in sudoers
-    # command arguments — so every allowed invocation is enumerated exactly
-    # (no `*`). Mirrors the shell "allow" rules in opencode.json `permissions`.
-    local sudoers_file=/etc/sudoers.d/tuxwall-agent
-    cat > "$sudoers_file" <<'EOF'
-Cmnd_Alias TUXWALL_SVC = /usr/bin/systemctl status tuxwall, /usr/bin/systemctl status tuxwall-agent, /usr/bin/systemctl status unbound, /usr/bin/systemctl status kea-dhcp4-server, /usr/bin/systemctl status nginx, /usr/bin/systemctl status suricata, /usr/bin/systemctl status crowdsec, /usr/bin/systemctl status crowdsec-firewall-bouncer, /usr/bin/systemctl status systemd-networkd, /usr/bin/systemctl status tuxwall-nat, /usr/bin/systemctl is-active tuxwall, /usr/bin/systemctl is-active tuxwall-agent, /usr/bin/systemctl is-active unbound, /usr/bin/systemctl is-active kea-dhcp4-server, /usr/bin/systemctl is-active nginx, /usr/bin/systemctl is-active suricata, /usr/bin/systemctl is-active crowdsec, /usr/bin/systemctl is-active systemd-networkd
-Cmnd_Alias TUXWALL_LOGS = /usr/bin/journalctl -u tuxwall, /usr/bin/journalctl -u tuxwall-agent, /usr/bin/journalctl -u unbound, /usr/bin/journalctl -u kea-dhcp4-server, /usr/bin/journalctl -u nginx, /usr/bin/journalctl -u suricata, /usr/bin/journalctl -u crowdsec, /usr/bin/journalctl -u systemd-networkd, /usr/bin/journalctl --no-pager -u tuxwall, /usr/bin/journalctl --no-pager -u tuxwall-agent, /usr/bin/journalctl --no-pager -u unbound, /usr/bin/journalctl --no-pager -u kea-dhcp4-server, /usr/bin/journalctl --no-pager -u nginx, /usr/bin/journalctl --no-pager -u suricata, /usr/bin/journalctl --no-pager -u crowdsec, /usr/bin/journalctl --no-pager -u systemd-networkd
-Cmnd_Alias TUXWALL_NET = /usr/sbin/ufw status, /usr/sbin/ufw status numbered, /usr/sbin/ufw status verbose, /usr/sbin/ip addr, /usr/sbin/ip route, /usr/sbin/ip -s link, /usr/sbin/ip -6 route, /usr/sbin/ip rule, /usr/sbin/ip neigh, /usr/bin/ss, /usr/bin/ss -tulpn, /usr/bin/df, /usr/bin/free, /usr/bin/uptime, /usr/bin/ls /var/log, /usr/bin/ls /var/log/suricata
-Cmnd_Alias TUXWALL_SVC_CTL = /usr/sbin/unbound-control status, /usr/sbin/unbound-control stats_noreset, /usr/bin/cscli decisions list, /usr/bin/cscli alerts list, /usr/bin/wg show
-# Bounded ops: what the agent may CHANGE (named services + shaping tools +
-# tuxwall's own scripts only — no blanket admin). Keeps hand-editing
-# sudoers unnecessary for routine gateway work.
-Cmnd_Alias TUXWALL_OPS = /usr/bin/systemctl restart tuxwall, /usr/bin/systemctl restart unbound, /usr/bin/systemctl restart kea-dhcp4-server, /usr/bin/systemctl restart nginx, /usr/bin/systemctl restart suricata, /usr/bin/systemctl restart crowdsec, /usr/bin/systemctl restart crowdsec-firewall-bouncer, /usr/bin/systemctl restart systemd-networkd, /usr/bin/systemctl reload tuxwall, /usr/bin/systemctl reload unbound, /usr/bin/systemctl reload kea-dhcp4-server, /usr/bin/systemctl reload nginx, /usr/bin/systemctl reload suricata, /usr/bin/systemctl reload-or-restart kea-dhcp4-server, /usr/bin/systemctl reload-or-restart unbound, /usr/bin/systemctl reload-or-restart nginx, /usr/bin/systemctl daemon-reload, /usr/local/bin/speedtest, /usr/local/sbin/tuxwall-sqm.sh
-tuxwall-agent ALL=(root) NOPASSWD: TUXWALL_SVC, TUXWALL_LOGS, TUXWALL_NET, TUXWALL_SVC_CTL, TUXWALL_OPS
-EOF
-    chmod 440 "$sudoers_file"
-    visudo -cf "$sudoers_file" >/dev/null || { echo "[!] sudoers syntax error — removing"; rm -f "$sudoers_file"; }
+    # ── 7. Restricted sudo: diagnostics + approved repairs ─────────────────
+    # 3.4.2: generated from ONE list (agent_commands.py) that also feeds the
+    # opencode.json permission rules and the AGENTS.md command section.
+    # Ubuntu 26.04 ships sudo-rs: every allowed line is listed exactly (no
+    # wildcards). visudo checks the file before it is moved in; the previous
+    # file is kept in /var/backups/tuxwall. tuxwall-diag (read-only
+    # diagnostics, secrets redacted) is what the agent mostly runs.
+    local ac="" cand
+    for cand in /usr/local/lib/tuxwall/agent_commands.py \
+                "$(dirname "$(readlink -f "$0")")/../../../lib/tuxwall/agent_commands.py"; do
+        [[ -f $cand ]] && { ac=$cand; break; }
+    done
+    if [[ -n $ac ]]; then
+        local s_rc=0
+        python3 "$ac" sudoers-install --force || s_rc=$?
+        (( s_rc == 0 || s_rc == 10 )) || echo "[!] sudoers for $AGENT_USER not updated (see above)"
+    else
+        echo "[!] agent_commands.py missing - /etc/sudoers.d/tuxwall-agent not written (the agent gets no sudo)"
+    fi
 
     # ── 8. Go ───────────────────────────────────────────────────────────────
     systemctl daemon-reload

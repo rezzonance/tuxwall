@@ -607,6 +607,13 @@ Description: TuxWall Network Firewall Dashboard
  tuxwall understanding instead of from scratch every conversation.
  Context refresh is interaction-driven (the agent refetches and
  re-caches on every fetch) - no timer shipped.
+ 3.4.2: the assistant can diagnose outages - tuxwall-diag runs fixed,
+ read-only checks as root (NAT, Kea, Unbound, leases, network, firewall,
+ WireGuard, sockets, boot log, any essential service) with every secret
+ redacted, and repairs (service restarts) run after the owner approves
+ them. One list (agent_commands.py) generates the sudoers file, the
+ opencode.json rules and the AGENTS.md command section; upgrades update
+ them only where TuxWall wrote them.
  .
  v3.0.3 restores the Ban/Unban buttons in Security -> Top Attackers,
  accidentally removed with the v3.0.1 reporting cleanup (the CrowdSec

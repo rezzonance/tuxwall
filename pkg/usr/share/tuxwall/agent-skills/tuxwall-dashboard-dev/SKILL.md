@@ -34,13 +34,13 @@ description: Use when changing the TuxWall dashboard itself - HTML, JavaScript, 
 ## API change
 1. Back up `api_server.py` (and any module you touch).
 2. Edit; `python3 -m py_compile` on a copy outside the web root (avoid creating `__pycache__` there), e.g. compile with `cfile=/tmp/x.pyc`.
-3. Reload: `sudo systemctl reload tuxwall` (SIGUSR1 re-exec, ~2 s; every dashboard user is logged out). Restarting tuxwall,
+3. Reload (ask first): `sudo systemctl reload tuxwall` (SIGUSR1 re-exec, ~2 s; every dashboard user is logged out). Restarting tuxwall,
    nginx or tuxwall-agent is dashboard-only and safe for the network.
 4. Check it came back: `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8008/api/auth/session` (expect 200) and
-   `journalctl -u tuxwall -n 30` for tracebacks. If it does not come up within ~20 s: restore the backup, reload again.
+   `sudo tuxwall-diag service tuxwall` for tracebacks. If it does not come up within ~20 s: restore the backup, reload again.
 5. Background threads must never die on exceptions and must stay cheap (the API also serves the live network pages).
 
 ## Debugging a page
-- `journalctl -u tuxwall --since -10min` (tracebacks, `[fw]`, `[incidents]` lines), `journalctl -u nginx`, `/var/log/nginx/error.log`.
+- `sudo tuxwall-diag service tuxwall -n 200` (tracebacks, `[fw]`, `[incidents]` lines), `sudo tuxwall-diag service nginx`.
 - Endpoints are dispatched in `Handler.do_GET` / `do_POST` of api_server.py: `grep -n '"/api/<name>' /var/www/html/includes/api_server.py`.
 - Dashboard down but network fine = control plane only: restart `tuxwall` / `nginx`, roll back the newest backup if an edit caused it.
