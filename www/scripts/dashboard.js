@@ -7852,7 +7852,10 @@
       loadPluginsView();
       loadAvailablePlugins();
     }
-    if (pane === "alerts") refreshAlertsPage();
+    if (pane === "alerts") {
+      refreshAlertsPage();
+      showAlertSettings();
+    }
   }
   document.querySelectorAll("#sys-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setSysTab(btn.dataset.sysPane));
@@ -13010,18 +13013,22 @@
     document.querySelectorAll("#view-settings .fw-pane[data-settings-pane]").forEach((p) => {
       p.hidden = p.dataset.settingsPane !== pane;
     });
-    if (pane === "alerts") loadAlertConfig();
   }
   document.querySelectorAll("#settings-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setSettingsTab(btn.dataset.settingsPane));
   });
-  // Deep link into a Settings sub-tab (e.g. #settings/alerts). The click runs
+  // Deep link into a Settings sub-tab (e.g. #settings/users). The click runs
   // after switchView's restore of the remembered sub-tab, and is remembered
   // itself. The former Settings > Threat tab lives on Security > Local now:
-  // old links (#settings/threat, data-tw-settings="threat") land there.
+  // old links (#settings/threat, data-tw-settings="threat") land there; the
+  // former Settings > Alerts is part of System > Alerts (3.4.3).
   function openSettingsPane(pane) {
     if (pane === "threat") {
       openSecurityPane("local", "dev-src-card");
+      return;
+    }
+    if (pane === "alerts") {
+      openAlertsPage("settings", { replace: true });
       return;
     }
     switchView("settings");
@@ -16082,6 +16089,7 @@
     document.querySelectorAll('.nav-item[data-view="settings"], .nav-item[data-view="ai"], .nav-item[data-view="logs"], #ai-panel-btn')
       .forEach((el) => { el.hidden = !isAdmin; });
     document.dispatchEvent(new CustomEvent("tw:role", { detail: { admin: isAdmin } }));
+    if (alertsVisible()) showAlertSettings();
     const pluginTab = document.querySelector('#sys-subtabs [data-sys-pane="plugins"]');
     if (pluginTab) pluginTab.hidden = !isAdmin;
     if (!isAdmin && pluginTab && pluginTab.classList.contains("active")) setSysTab("status");
@@ -16552,10 +16560,10 @@
       });
     }
     if (els.incidentSettings) {
-      // the bell's "view all": System > Alerts (its own "Alert settings" button leads on)
+      // the bell's "view all": System > Alerts, at the history (its "Alert settings" button scrolls to the settings)
       els.incidentSettings.addEventListener("click", () => {
         setIncidentPanel(false);
-        openAlertsPage();
+        openAlertsPage("history");
       });
     }
     bindAlertsPage();
@@ -16568,9 +16576,31 @@
 
   function alertsEl(id) { return document.getElementById(id); }
 
-  function openAlertsPage() {
-    if (window.twGo) window.twGo("system", "alerts", { push: true });
-    else { switchView("system"); setSysTab("alerts"); }
+  // System > Alerts, scrolled to a section: "history" (the list) or
+  // "settings" (notifications, device alerts, alert types; 3.4.3: the former
+  // Settings > Alerts). opts.replace: no new history entry (old deep links).
+  function openAlertsPage(section, opts) {
+    const target = section === "settings" ? "sys-alerts-settings-section" : section === "history" ? "sys-alerts-card" : "";
+    const scroll = () => {
+      const el = target && alertsEl(target);
+      if (el) el.scrollIntoView({ block: "start", behavior: "smooth" });
+    };
+    // the history above the settings may still be loading: scroll again once it is drawn
+    alertsPage.scrollTo = section === "settings" ? scroll : null;
+    if (alertsVisible()) { scroll(); return; }
+    if (window.twGo) window.twGo("system", "alerts", { push: !(opts && opts.replace) }).then(() => setTimeout(scroll, 60));
+    else { switchView("system"); setSysTab("alerts"); setTimeout(scroll, 60); }
+  }
+
+  window.twAlerts = { open: openAlertsPage };
+
+  // the settings cards of System > Alerts: admins only (the channel URLs carry tokens)
+  function showAlertSettings() {
+    const admin = isAdminUser();
+    const card = alertsEl("sys-alerts-notify-card");
+    if (card) card.hidden = !admin;
+    if (admin) loadAlertConfig();
+    document.dispatchEvent(new CustomEvent("tw:alerts-pane", { detail: { admin } }));
   }
 
   function alertsQuery() {
@@ -16688,6 +16718,11 @@
     alertsPage.items = d.items || [];
     fillAlertSources(d.sources);
     renderAlertsRows();
+    if (alertsPage.scrollTo) {
+      const again = alertsPage.scrollTo;
+      alertsPage.scrollTo = null;
+      requestAnimationFrame(again);
+    }
     const c = d.counts || {};
     const card = alertsEl("sys-alerts-card");
     if (card) card.dataset.state = c.critical_open ? "bad" : c.open ? "idle" : "ok";
@@ -16727,10 +16762,7 @@
       if (alertsPage.offset + alertsPage.limit < alertsPage.total) { alertsPage.offset += alertsPage.limit; refreshAlertsPage(); }
     });
     const settings = alertsEl("sys-alerts-settings");
-    if (settings) settings.addEventListener("click", () => {
-      if (window.twGo) window.twGo("settings", "alerts", { push: true }).then(loadAlertConfig);
-      else { switchView("settings"); setSettingsTab("alerts"); loadAlertConfig(); }
-    });
+    if (settings) settings.addEventListener("click", () => openAlertsPage("settings"));
     const ackAll = alertsEl("sys-alerts-ack-all");
     if (ackAll) ackAll.addEventListener("click", async () => {
       ackAll.disabled = true;

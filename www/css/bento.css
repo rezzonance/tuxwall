@@ -4204,6 +4204,12 @@ body.light-theme .is-allowed .fw-legend-pct { color: #18762b; }
 #sys-alerts td.trip-hist-empty strong { display: block; font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
 #sys-alerts td.trip-hist-empty .muted { font-size: 12.5px; }
 #view-system .bl-note.sys-alerts-about { margin-top: 14px; }
+/* System > Alerts settings (3.4.3: moved from Settings > Alerts) */
+#view-system .sys-alerts-cfgs { display: grid; gap: 16px; margin-top: 18px; scroll-margin-top: 84px; }
+#view-system .sys-alerts-cfgs > .card { margin: 0; }
+#view-system .sys-alerts-card { scroll-margin-top: 84px; }
+#view-system .sys-alerts-cfg:hover { transform: none; }
+#view-system .sys-alerts-cfg > .card-head > .muted { margin-left: auto; font-size: 12px; }
 /* ≤900px: rows become cards (the tripwire history pattern) */
 @media (max-width: 900px) {
   .sys-alerts-card .trip-hist-filters .fw-field,

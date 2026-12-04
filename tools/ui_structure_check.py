@@ -13,7 +13,7 @@ Security > Local (device monitoring):
 - the silence dialog (#dev-s-modal) is global (opened from Security and from
   the Clients device panel, so it must not sit inside one view).
 Settings:
-- no "Threat" sub-tab or pane any more; Device alerts stay in Settings > Alerts;
+- no "Threat" sub-tab or pane any more (3.4.3: no "Alerts" either - System > Alerts);
 - old deep links (#settings/threat, data-tw-settings="threat") land on
   Security > Local (dashboard.js openSettingsPane -> openSecurityPane), and
   #security/<pane> works as a deep link.
@@ -189,12 +189,11 @@ def main():
     check(sm is not None and "modal" in sm.cls() and not any("view" in a.cls() for a in sm.ancestors()),
           "#dev-s-modal: a global modal (outside every .view)")
 
-    # Settings: no Threat tab/pane; Device alerts stay in Alerts
+    # Settings: no Threat tab/pane; no Alerts tab/pane (3.4.3: part of System > Alerts)
     check(not [n for n in t.root.walk() if n.attrs.get("data-settings-pane") == "threat"],
           "Settings: no Threat sub-tab or pane")
-    alerts = [n for n in t.root.walk() if n.attrs.get("data-settings-pane") == "alerts" and "fw-pane" in n.cls()]
-    check(bool(alerts) and "dev-alerts-card" in ids and alerts[0] in ids["dev-alerts-card"].ancestors(),
-          "Device alerts stay in Settings > Alerts")
+    check(not [n for n in t.root.walk() if n.attrs.get("data-settings-pane") == "alerts"],
+          "Settings: no Alerts sub-tab or pane (3.4.3)")
     check('href="#settings/threat"' not in html and 'data-tw-settings="threat"' not in html,
           "index.html: no link to Settings > Threat")
 
@@ -445,11 +444,41 @@ def main():
     check(re.search(r'id="sys-alerts-settings"[^>]*>Alert settings</button>', html), "Alerts page: Alert settings button")
     check(re.search(r'id="incident-settings"[^>]*>All alerts</button>', html), "bell panel: \"All alerts\" button")
     m = re.search(r"function setSysTab\(pane\) \{(.*?)\n  \}", dash, re.S)
-    check(bool(m) and 'if (pane === "alerts") refreshAlertsPage();' in m.group(1), "setSysTab loads the alerts")
-    check('window.twGo("system", "alerts"' in dash and "openAlertsPage();" in dash,
-          "the bell's All alerts opens #system/alerts")
+    check(bool(m) and re.search(r'if \(pane === "alerts"\) \{\s*refreshAlertsPage\(\);\s*showAlertSettings\(\);', m.group(1)),
+          "setSysTab loads the alerts and (admins) the alert settings")
+    check('window.twGo("system", "alerts"' in dash and 'openAlertsPage("history");' in dash,
+          "the bell's All alerts opens #system/alerts at the history")
     m = re.search(r"function bindAlertsPage\(\) \{(.*?)\n  \}", dash, re.S)
-    check(bool(m) and 'setSettingsTab("alerts")' in m.group(1), "Alerts page: Alert settings -> Settings > Alerts")
+    check(bool(m) and 'openAlertsPage("settings")' in m.group(1) and "setSettingsTab" not in m.group(1),
+          "Alerts page: Alert settings -> the settings section of System > Alerts")
+    m = re.search(r"function openAlertsPage\(section, opts\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and '"sys-alerts-settings-section"' in m.group(1) and '"sys-alerts-card"' in m.group(1)
+          and "scrollIntoView" in m.group(1), "openAlertsPage scrolls to the settings / history section")
+
+    # 3.4.3 Settings > Alerts merged into System > Alerts: same IDs, old links redirected
+    sec = ids.get("sys-alerts-settings-section")
+    check(sec is not None and apane and apane[0] in sec.ancestors(), "alert settings section inside System > Alerts")
+    for i in ("sys-alerts-notify-card", "alerts-enabled", "alerts-webhook", "alerts-ntfy", "alerts-severity",
+              "alerts-resolved", "alerts-webdown", "alerts-save", "alerts-test", "alerts-msg", "alerts-hint",
+              "dev-alerts-card", "dev-al-new", "dev-al-sev", "dev-al-findings", "dev-al-quar", "dev-al-save", "dev-al-msg"):
+        check(i in ids and sec is not None and sec in ids[i].ancestors(), "#%s moved to System > Alerts (same id)" % i)
+    check("view-settings" in ids and not any(ids["view-settings"] in ids[i].ancestors()
+                                             for i in ("alerts-save", "dev-alerts-card") if i in ids),
+          "no alert settings left in the Settings view")
+    m = re.search(r"function openSettingsPane\(pane\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and re.search(r'pane === "alerts"\)\s*\{\s*openAlertsPage\("settings", \{ replace: true \}\);\s*return;', m.group(1)),
+          "dashboard.js: #settings/alerts (openSettingsPane) -> System > Alerts settings")
+    check('"settings/alerts": "system/alerts"' in enh, "enhance.js: #settings/alerts -> #system/alerts")
+    check('setSettingsTab("alerts")' not in dash and 'twGo("settings", "alerts"' not in dash
+          and 'data-tw-settings="alerts"' not in html and 'href="#settings/alerts"' not in html,
+          "no link to Settings > Alerts left")
+    check('data-tw-alerts="settings"' in html and "window.twAlerts = { open: openAlertsPage };" in dash
+          and "[data-tw-alerts]" in read(DEVJS), "Device alerts link -> System > Alerts (data-tw-alerts)")
+    m = re.search(r"function showAlertSettings\(\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and "sys-alerts-notify-card" in m.group(1) and "loadAlertConfig()" in m.group(1)
+          and "tw:alerts-pane" in m.group(1), "alert settings: admin-only card, loaded when the pane shows")
+    check('"tw:alerts-pane"' in read(DEVJS) and '#settings-subtabs [data-settings-pane]")' not in read(DEVJS),
+          "devices.js loads the device alert settings with System > Alerts")
     check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
           "Alerts page reads GET /api/incidents/history (routed)")
     check("els.incidentSettings.hidden" not in dash, "the bell's All alerts button is shown to viewers too")

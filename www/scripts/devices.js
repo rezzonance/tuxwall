@@ -10,7 +10,7 @@
    monitoring sources and their warnings
    (Suricata without a LAN interface, Zeek without MACs / with bad checksums;
    the Zeek "Ignore checksums" switch), threat intelligence (feeds, abuse.ch
-   Auth-Key, local indicators). Settings > Alerts > Device alerts. The same
+   Auth-Key, local indicators). System > Alerts > Device alerts. The same
    source warnings show on Clients with a link to Security > Local
    ([data-tw-local="<card id>"] -> window.twSecurity.open; the old
    Settings > Threat links land there too). Every finding row (device panel,
@@ -1273,7 +1273,7 @@
     if (el) el.textContent = msg || "";
   }
 
-  // ── Settings > Alerts > Device alerts ───────────────────────────────────
+  // ── System > Alerts > Device alerts (Settings > Alerts before 3.4.3) ────
   async function loadAlerts() {
     if (!$("dev-alerts-card") || !isAdmin) return;
     try {
@@ -1395,12 +1395,9 @@
   document.addEventListener("tw:view", (e) => {
     activeView = (e.detail && e.detail.view) || "";
     schedulePoll();
-    if (activeView === "settings" && isAdmin) loadAlerts();
   });
-  document.addEventListener("click", (e) => {
-    const t = e.target.closest && e.target.closest("#settings-subtabs [data-settings-pane]");
-    if (t && t.dataset.settingsPane === "alerts" && isAdmin) loadAlerts();
-  });
+  // System > Alerts shown (dashboard.js)
+  document.addEventListener("tw:alerts-pane", () => { if (isAdmin) loadAlerts(); });
   // Security > Local: fetch only while it is shown
   document.addEventListener("click", (e) => {
     if (e.target.closest && e.target.closest('#sec-subtabs [data-sec-pane]')) schedulePoll();
@@ -1418,6 +1415,13 @@
       } else {
         window.twSecurity.open("local", l.dataset.twLocal);
       }
+      return;
+    }
+    const al = e.target.closest && e.target.closest("[data-tw-alerts]");
+    if (al && window.twAlerts) {
+      e.preventDefault();
+      closePanel();
+      window.twAlerts.open(al.dataset.twAlerts);
       return;
     }
     const a = e.target.closest && e.target.closest("[data-tw-settings]");

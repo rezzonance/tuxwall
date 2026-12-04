@@ -414,10 +414,12 @@
     var pane = strip ? paneOf(strip.querySelector(".fw-subtab.active")) : "";
     return "#" + v + (pane ? "/" + pane : "");
   }
-  // Panes that moved (3.3.7, 3.4.1, 3.4.2): old deep links land on the new place.
-  // The old VLANs page (#vlans, #vlans/...) is Interfaces > VLANs.
+  // Panes that moved (3.3.7, 3.4.1, 3.4.2, 3.4.3): old deep links land on the new place.
+  // The old VLANs page (#vlans, #vlans/...) is Interfaces > VLANs; Settings >
+  // Alerts is part of System > Alerts.
   var MOVED = { "system/dhcp": "clients/pools", "settings/threat": "security/local",
-                "system/shaping": "bandwidth/shaping", "vlans": "interfaces/vlans" };
+                "system/shaping": "bandwidth/shaping", "vlans": "interfaces/vlans",
+                "settings/alerts": "system/alerts" };
   function parseHash(h) {
     var s = decodeURIComponent((h || "").replace(/^#/, ""));
     if (/^vlans\//.test(s)) s = "vlans";

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=202612040129">
   <link rel="stylesheet" href="/css/polish.css?v=202612040123">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202612040129">
+  <link rel="stylesheet" href="/css/bento.css?v=202612041800">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
@@ -1619,7 +1619,7 @@
           <span class="badge" id="dev-src-badge">…</span>
         </div>
         <div class="vl-info">
-          <p>The router watches what every LAN, VLAN and VPN device does through it — nothing is installed on the devices. Connections (Zeek) and DNS lookups are matched against the threat intelligence below, and Suricata IDS alerts are attributed to the device involved. Results show on the Clients page (Health column, device panel) and above (Device threats); push notifications are set under <a href="#settings" data-tw-settings="alerts">Settings → Alerts → Device alerts</a>.</p>
+          <p>The router watches what every LAN, VLAN and VPN device does through it — nothing is installed on the devices. Connections (Zeek) and DNS lookups are matched against the threat intelligence below, and Suricata IDS alerts are attributed to the device involved. Results show on the Clients page (Health column, device panel) and above (Device threats); push notifications are set under <a href="#system/alerts" data-tw-alerts="settings">System → Alerts → Device alerts</a>.</p>
           <p>The sources below decide what can be seen: without a LAN interface in Suricata's capture its alerts carry only the router's own address, and without MAC addresses in Zeek's log a reused or IPv6 privacy address is matched from the neighbour table alone.</p>
         </div>
         <div id="dev-src-body"></div>
@@ -3170,6 +3170,103 @@
         </div>
       </div>
       <p class="muted bl-note sys-alerts-about" id="sys-alerts-about">Every incident the router raised, open and resolved, from the same store as the bell. The newest resolved incidents are kept (up to 400 in total, open ones always); dismissing one in the bell removes it here too. <b>Push</b> shows what happened to the notification (ntfy / webhook) when the alert opened and resolved. Device alerts (new device, device flagged, quarantine) are push-only and listed for admins.</p>
+
+      <!-- alert settings (moved from Settings > Alerts in 3.4.3; same IDs and handlers) -->
+      <div class="sys-alerts-cfgs" id="sys-alerts-settings-section">
+      <div class="card card-wide svc-card sys-alerts-cfg" id="sys-alerts-notify-card" data-state="idle" hidden>
+        <div class="card-head">
+          <span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/></svg></span>
+          <h2>Notifications</h2>
+          <span class="muted" id="alerts-hint">In-app timeline is always on</span>
+        </div>
+        <div class="alerts-grid">
+          <label class="alerts-check alerts-wide"><input type="checkbox" id="alerts-enabled"> Send external notifications</label>
+          <label class="fw-field alerts-wide">
+            <span>Webhook URL</span>
+            <input type="text" id="alerts-webhook" placeholder="https://example.com/tuxwall-hook" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="fw-field alerts-wide">
+            <span>ntfy URL or topic</span>
+            <input type="text" id="alerts-ntfy" placeholder="https://ntfy.sh/your-topic" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="fw-field">
+            <span>Minimum severity</span>
+            <select id="alerts-severity">
+              <option value="info">Info</option>
+              <option value="warning" selected>Warning</option>
+              <option value="critical">Critical</option>
+            </select>
+          </label>
+          <label class="alerts-check">
+            <input type="checkbox" id="alerts-resolved" checked>
+            Notify when an incident resolves
+          </label>
+          <label class="alerts-check alerts-wide">
+            <input type="checkbox" id="alerts-webdown" checked>
+            Push when the web server (nginx) is down
+          </label>
+        </div>
+        <div class="card-toolbar alerts-actions">
+          <button class="btn btn-primary" id="alerts-save" type="button">Save alerts</button>
+          <button class="btn" id="alerts-test" type="button">Send test</button>
+          <span class="muted" id="alerts-msg" role="status" aria-live="polite"></span>
+        </div>
+        <p class="muted alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message. A web server outage is sent as a push only: the dashboard itself is unreachable while nginx is down.</p>
+      </div>
+
+      <div class="card card-wide svc-card sys-alerts-cfg" id="dev-alerts-card" data-state="idle" hidden>
+        <div class="card-head">
+          <span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg></span>
+          <h2>Device alerts</h2>
+          <span class="muted">Sent through the channels above</span>
+        </div>
+        <div class="alerts-grid">
+          <label class="fw-field">
+            <span>New device</span>
+            <select id="dev-al-new">
+              <option value="lan">On the main LAN</option>
+              <option value="all">On any network (LAN, VLANs, VPN)</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+          <label class="fw-field">
+            <span>Findings from</span>
+            <select id="dev-al-sev">
+              <option value="medium">Warning (medium) and above</option>
+              <option value="high">High and above</option>
+              <option value="critical">Critical only</option>
+            </select>
+          </label>
+          <label class="alerts-check"><input type="checkbox" id="dev-al-findings"> Notify when a device is flagged</label>
+          <label class="alerts-check"><input type="checkbox" id="dev-al-quar"> Notify on quarantine, release and expiry</label>
+        </div>
+        <div class="card-toolbar alerts-actions">
+          <button class="btn btn-primary" id="dev-al-save" type="button">Save device alerts</button>
+          <span class="muted" id="dev-al-msg" role="status" aria-live="polite"></span>
+        </div>
+        <p class="muted alerts-note">Device alerts use the notification channels above (they need "Send external notifications") but not its minimum severity. At most 10 detection alerts per hour; the same finding is announced once a day unless it gets worse. "Mark as expected" on a finding stops its alerts.</p>
+      </div>
+
+      <div class="card card-wide svc-card sys-alerts-cfg" data-state="idle">
+        <div class="card-head"><span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg></span><h2>Monitored checks</h2><span class="muted">Every 30 seconds</span></div>
+        <div class="alerts-checks">
+          <span>WAN default route / link</span>
+          <span>LAN link</span>
+          <span>Configured VLAN links</span>
+          <span>Unbound DNS service</span>
+          <span>Kea DHCP service</span>
+          <span>CrowdSec + firewall bouncer</span>
+          <span>Root filesystem usage</span>
+          <span>Memory usage</span>
+          <span>CPU temperature</span>
+          <span>Port ownership conflicts (any process on a Tuxwall port)</span>
+          <span>Unexpected WAN-reachable services</span>
+          <span>AIDE integrity freshness</span>
+          <span>System backup freshness</span>
+          <span>NAT masquerade health</span>
+        </div>
+      </div>
+      </div>
       </div>
 
       <!-- ── Pane: Maintenance ──────────────────────────────────────────── -->
@@ -3731,7 +3828,6 @@
         <button class="fw-subtab" type="button" data-settings-pane="map">Map</button>
         <button class="fw-subtab" type="button" data-settings-pane="users">Users</button>
         <button class="fw-subtab" type="button" data-settings-pane="security">Security</button>
-        <button class="fw-subtab" type="button" data-settings-pane="alerts">Alerts</button>
         <span class="fw-subtabs-fill"></span>
       </div>
 
@@ -3872,101 +3968,6 @@
         <div id="https-body"></div>
       </div>
 
-      </div>
-
-      <!-- ── Pane: Alerts ─────────────────────────────────────────── -->
-      <div class="fw-pane" data-settings-pane="alerts" hidden>
-      <div class="card">
-        <div class="card-head">
-          <h2>Alerts &amp; Notifications</h2>
-          <span class="muted" id="alerts-hint">In-app timeline is always on</span>
-        </div>
-        <div class="alerts-grid">
-          <label class="alerts-check alerts-wide"><input type="checkbox" id="alerts-enabled"> Send external notifications</label>
-          <label class="fw-field alerts-wide">
-            <span>Webhook URL</span>
-            <input type="text" id="alerts-webhook" placeholder="https://example.com/tuxwall-hook" autocomplete="off" spellcheck="false">
-          </label>
-          <label class="fw-field alerts-wide">
-            <span>ntfy URL or topic</span>
-            <input type="text" id="alerts-ntfy" placeholder="https://ntfy.sh/your-topic" autocomplete="off" spellcheck="false">
-          </label>
-          <label class="fw-field">
-            <span>Minimum severity</span>
-            <select id="alerts-severity">
-              <option value="info">Info</option>
-              <option value="warning" selected>Warning</option>
-              <option value="critical">Critical</option>
-            </select>
-          </label>
-          <label class="alerts-check">
-            <input type="checkbox" id="alerts-resolved" checked>
-            Notify when an incident resolves
-          </label>
-          <label class="alerts-check alerts-wide">
-            <input type="checkbox" id="alerts-webdown" checked>
-            Push when the web server (nginx) is down
-          </label>
-        </div>
-        <div class="card-toolbar alerts-actions">
-          <button class="btn btn-primary" id="alerts-save" type="button">Save alerts</button>
-          <button class="btn" id="alerts-test" type="button">Send test</button>
-          <span class="muted" id="alerts-msg" role="status" aria-live="polite"></span>
-        </div>
-        <p class="muted alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message. A web server outage is sent as a push only: the dashboard itself is unreachable while nginx is down.</p>
-      </div>
-
-      <div class="card" id="dev-alerts-card" hidden>
-        <div class="card-head">
-          <h2>Device alerts</h2>
-          <span class="muted">Sent through the channels above</span>
-        </div>
-        <div class="alerts-grid">
-          <label class="fw-field">
-            <span>New device</span>
-            <select id="dev-al-new">
-              <option value="lan">On the main LAN</option>
-              <option value="all">On any network (LAN, VLANs, VPN)</option>
-              <option value="off">Off</option>
-            </select>
-          </label>
-          <label class="fw-field">
-            <span>Findings from</span>
-            <select id="dev-al-sev">
-              <option value="medium">Warning (medium) and above</option>
-              <option value="high">High and above</option>
-              <option value="critical">Critical only</option>
-            </select>
-          </label>
-          <label class="alerts-check"><input type="checkbox" id="dev-al-findings"> Notify when a device is flagged</label>
-          <label class="alerts-check"><input type="checkbox" id="dev-al-quar"> Notify on quarantine, release and expiry</label>
-        </div>
-        <div class="card-toolbar alerts-actions">
-          <button class="btn btn-primary" id="dev-al-save" type="button">Save device alerts</button>
-          <span class="muted" id="dev-al-msg" role="status" aria-live="polite"></span>
-        </div>
-        <p class="muted alerts-note">Device alerts use the notification channels above (they need "Send external notifications") but not its minimum severity. At most 10 detection alerts per hour; the same finding is announced once a day unless it gets worse. "Mark as expected" on a finding stops its alerts.</p>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><h2>Monitored checks</h2><span class="muted">Every 30 seconds</span></div>
-        <div class="alerts-checks">
-          <span>WAN default route / link</span>
-          <span>LAN link</span>
-          <span>Configured VLAN links</span>
-          <span>Unbound DNS service</span>
-          <span>Kea DHCP service</span>
-          <span>CrowdSec + firewall bouncer</span>
-          <span>Root filesystem usage</span>
-          <span>Memory usage</span>
-          <span>CPU temperature</span>
-          <span>Port ownership conflicts (any process on a Tuxwall port)</span>
-          <span>Unexpected WAN-reachable services</span>
-          <span>AIDE integrity freshness</span>
-          <span>System backup freshness</span>
-          <span>NAT masquerade health</span>
-        </div>
-      </div>
       </div>
 
       <div class="modal" id="user-modal" hidden>
@@ -4265,10 +4266,10 @@
 <script src="/scripts/worldmap.js?v=202611280850"></script>
 <script src="/scripts/community-settings.js?v=202611280850"></script>
 <script src="/scripts/https-settings.js?v=202611280850"></script>
-<script src="/scripts/devices.js?v=202611282230"></script>
+<script src="/scripts/devices.js?v=202612041800"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202612040129"></script>
-<script src="/scripts/enhance.js?v=202612040123"></script>
+<script src="/scripts/dashboard.js?v=202612041800"></script>
+<script src="/scripts/enhance.js?v=202612041800"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
 <script src="/scripts/interfaces.js?v=202612040123"></script>

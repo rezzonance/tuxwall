@@ -24049,7 +24049,7 @@ def save_alert_config(body):
         raise ValueError("min_severity must be info, warning or critical")
     cfg["min_severity"] = sev
     with _INCIDENT_LOCK:
-        # the device alert settings (Settings > Alerts > Devices) live in the same file
+        # the device alert settings (System > Alerts > Device alerts) live in the same file
         dev = _incident_read_json(ALERT_CONFIG_FILE, {}).get("devices")
         out = dict(cfg, devices=dev) if isinstance(dev, dict) else cfg
         _incident_write_json(ALERT_CONFIG_FILE, out)
@@ -25000,7 +25000,7 @@ def _incident_conditions():
 # (svc_health.py): once per minute from the incident monitor, ignored for
 # 120 s after boot or a (re)start, an incident after two failed runs in a
 # row, resolved (with the [RESOLVED] push) on the first healthy run. The
-# web server problem is push-only (Settings > Alerts, default on).
+# web server problem is push-only (System > Alerts, default on).
 _SVC_HEALTH = None           # svc_health.Monitor, created on the first check
 _SVC_HEALTH_LOCK = threading.Lock()
 
