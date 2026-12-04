@@ -34,6 +34,7 @@ from .const import (
     LOGGER,
 )
 from .coordinator import TuxwallCoordinator
+from .summary_data import down_units
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR, Platform.UPDATE]
 
@@ -140,6 +141,4 @@ def _watch_ha_login_failures(hass: HomeAssistant) -> None:
 
 def down_services(coordinator: TuxwallCoordinator) -> list[str]:
     """Core service units currently not active (for attributes/events)."""
-    services = (coordinator.data or {}).get("services", [])
-    present = {s.get("unit"): s.get("active") for s in services}
-    return [u for u in CORE_SERVICES if u in present and present[u] != "active"]
+    return down_units(coordinator.data, CORE_SERVICES)

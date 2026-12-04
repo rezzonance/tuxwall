@@ -35,6 +35,7 @@ from .summary_data import (
     packages_latest,
     router_latest,
     section,
+    stopped_units,
 )
 
 # legacy (routers without /api/integration/summary): CrowdSec counts
@@ -193,6 +194,4 @@ class TuxwallCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.hass.bus.async_fire(etype, payload)
 
     def _down_list(self, data: dict[str, Any]) -> list[str]:
-        services = data.get("services", [])
-        present = {s.get("unit"): s.get("active") for s in services}
-        return [u for u in CORE_SERVICES if u in present and present[u] != "active"]
+        return stopped_units(data, CORE_SERVICES)

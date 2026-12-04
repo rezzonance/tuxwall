@@ -396,7 +396,9 @@ html.tw-mascots .fw-hero-sub #fw-logging-state { white-space: nowrap; }
 .tw-svc-sum-more { color: var(--muted); font-weight: 500; padding-left: 8px; border-left: 1px solid color-mix(in srgb, currentColor 30%, transparent); }
 .tw-svc-sum .tw-chev { width: 13px; height: 13px; color: var(--muted); transition: transform .2s; }
 .tw-svc-sum[aria-expanded="true"] .tw-chev { transform: rotate(180deg); }
-.tw-svc:not(.tw-svc-open) .ov-svc-chip.ok { display: none; }
+.tw-svc:not(.tw-svc-open) .ov-svc-chip.ok,
+.tw-svc:not(.tw-svc-open) .ov-svc-chip.off { display: none; }
+.tw-svc:not(.tw-svc-open) .ov-svc-group:not(:has(.ov-svc-chip:not(.ok):not(.off))) { display: none; }
 .tw-svc.tw-svc-allok:not(.tw-svc-open) .ov-svc-grid { display: none; }
 .tw-svc.tw-svc-allok:not(.tw-svc-open) .card-head { border-bottom: 0; }
 

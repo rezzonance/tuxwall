@@ -868,7 +868,8 @@
     if (head) head.appendChild(btn);
     var open = lsGet("tw.svcOpen", "0") === "1";
     var paint = function () {
-      var chips = $$(".ov-svc-chip", grid);
+      // "Off" units (disabled on purpose) are listed but not counted
+      var chips = $$(".ov-svc-chip", grid).filter(function (c) { return !c.classList.contains("off"); });
       var bad = chips.filter(function (c) { return !c.classList.contains("ok"); }).length;
       var total = chips.length;
       card.classList.add("tw-svc");

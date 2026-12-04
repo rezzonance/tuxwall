@@ -94,6 +94,11 @@ except Exception as _exc:  # WAN incidents open on the first failed check withou
     print("tuxwall: wan_watch module unavailable: %r" % _exc, flush=True)
     _ww = None
 try:
+    import core_services as _cs
+except Exception as _exc:  # the Overview card falls back to systemd's list without it
+    print("tuxwall: core_services module unavailable: %r" % _exc, flush=True)
+    _cs = None
+try:
     import alert_history as _ah
 except Exception as _exc:  # System > Alerts answers 503 and pushes are not logged without it
     print("tuxwall: alert_history module unavailable: %r" % _exc, flush=True)
@@ -876,7 +881,42 @@ def list_system_services():
         for unit, (label, msg) in KNOWN_CONFLICT_SERVICES.items()
         if unit in active_units
     ]
-    return {"ok": True, "services": services, "conflicts": conflicts}
+    try:
+        essential = build_essential_services()
+    except Exception as exc:
+        print("[services] essential list: %r" % (exc,), flush=True)
+        essential = None
+    return {"ok": True, "services": services, "conflicts": conflicts, "essential": essential}
+
+
+# The essential services (core_services.py: one list for the Overview card,
+# the Home Assistant summary, the AI facts and the "not running" incidents),
+# with svc_health's active problems as "Degraded". One systemctl call per
+# ESSENTIAL_TTL; a service action drops the cache.
+ESSENTIAL_TTL = 5
+_ESSENTIAL_LOCK = threading.Lock()
+_ESSENTIAL_CACHE = {"at": 0.0, "data": None}
+
+
+def _svc_health_active_units():
+    if _SVC_HEALTH is None:
+        return []
+    with _SVC_HEALTH_LOCK:
+        active = dict(_SVC_HEALTH.active)
+    return [{"unit": p.unit, "key": k, "title": p.title} for k, p in sorted(active.items())]
+
+
+def build_essential_services(max_age=ESSENTIAL_TTL):
+    if _cs is None:
+        return None
+    now = time.time()
+    with _ESSENTIAL_LOCK:
+        if _ESSENTIAL_CACHE["data"] is not None and now - _ESSENTIAL_CACHE["at"] < max_age:
+            return _ESSENTIAL_CACHE["data"]
+    data = _cs.collect(problems=_svc_health_active_units(), now=now)
+    with _ESSENTIAL_LOCK:
+        _ESSENTIAL_CACHE.update(at=now, data=data)
+    return data
 
 
 def service_action(unit, action):
@@ -892,6 +932,8 @@ def service_action(unit, action):
         ["systemctl", action, unit],
         capture_output=True, text=True, timeout=45,
     )
+    with _ESSENTIAL_LOCK:
+        _ESSENTIAL_CACHE["at"] = 0.0
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip().splitlines()
         raise ValueError(detail[-1] if detail else "systemctl {} failed".format(action))
@@ -22363,13 +22405,17 @@ def _integ_devices():
 # whole response. Counts and states only: no logs, paths or keys.
 INTEGRATION_SUMMARY_SCHEMA = 1
 INTEGRATION_WAIT = 2.0
-# mirrors CORE_SERVICES in integrations/home-assistant/tuxwall/const.py
+# Without core_services.py only: mirrors CORE_SERVICES in
+# integrations/home-assistant/tuxwall/const.py (the integration's own
+# fallback for routers before 3.4.2). With it, services.units is the
+# essential list (core_services.ENTRIES) with status/ok per unit.
 INTEGRATION_CORE_UNITS = (
     "unbound.service", "kea-dhcp4-server.service", "radvd.service", "nginx.service",
     "suricata.service", "crowdsec.service", "crowdsec-firewall-bouncer.service",
     "wg-quick@wg0.service", "tuxwall.service", "tuxwall-agent.service",
-    "tuxwall-collector.service", "tuxwall-nat.service", "tuxwall-sqm.service",
+    "tuxwall-nat.service", "tuxwall-sqm.service",
 )
+INTEGRATION_UNIT_KEYS = ("unit", "active", "sub", "desc", "label", "group", "kind", "status", "ok", "counted")
 INTEGRATION_WAN_SAMPLE_MAX_AGE = 90     # latency samples arrive every ~11-15 s
 INTEGRATION_PEER_ONLINE = 180           # WireGuard handshake younger than this
 APT_LISTS_DIR = "/var/lib/apt/lists"
@@ -22379,10 +22425,18 @@ def _integ_services():
     res = list_system_services()
     services = res.get("services") or []
     by_unit = {s.get("unit"): s for s in services}
+    ess = res.get("essential")
+    if ess and ess.get("units"):
+        # 3.4.2: the router's essential list (HA 1.4.0 follows it; older HA filters by its own list)
+        units = [{k: r.get(k) for k in INTEGRATION_UNIT_KEYS} for r in ess["units"]]
+    else:
+        units = [{"unit": u, "active": by_unit[u].get("active"), "sub": by_unit[u].get("sub"),
+                  "desc": by_unit[u].get("desc")}
+                 for u in INTEGRATION_CORE_UNITS if u in by_unit]
     return {"ok": True,
-            "units": [{"unit": u, "active": by_unit[u].get("active"), "sub": by_unit[u].get("sub"),
-                       "desc": by_unit[u].get("desc")}
-                      for u in INTEGRATION_CORE_UNITS if u in by_unit],
+            "units": units,
+            "essential": bool(ess and ess.get("units")),
+            "healthy": (ess or {}).get("healthy"), "counted": (ess or {}).get("counted"),
             "failed": sum(1 for s in services if s.get("active") == "failed"),
             # 3.4.0: functional problems of active units (Kea without a DHCP
             # socket, Unbound not answering); HA 1.3.2 counts them as unhealthy
@@ -24767,7 +24821,7 @@ def _incident_conditions():
     except Exception:
         pass
 
-    services = (
+    services = _cs.incident_units() if _cs is not None else (
         ("unbound.service", "Unbound DNS", "critical"),
         ("kea-dhcp4-server.service", "Kea DHCP", "critical"),
         ("crowdsec.service", "CrowdSec", "warning"),
@@ -25325,7 +25379,7 @@ AGENT_FACTS_START_DELAY = 30
 AGENT_FACTS_SERVICES = (
     "systemd-networkd", "tuxwall-nat", "ufw", "kea-dhcp4-server", "unbound", "radvd",
     "wg-quick@wg0", "crowdsec", "crowdsec-firewall-bouncer", "suricata", "opencanary",
-    "tuxwall-tripwire", "tuxwall-sqm", "nginx", "tuxwall", "tuxwall-agent", "tuxwall-collector",
+    "tuxwall-tripwire", "tuxwall-sqm", "nginx", "tuxwall", "tuxwall-agent",
 )
 _AGENT_FACTS_HEADER_LINES = 4
 
@@ -25490,6 +25544,19 @@ def _af_section_policy():
 
 
 def _af_section_services():
+    try:
+        ess = build_essential_services()
+    except Exception:
+        ess = None
+    if ess and ess.get("units"):
+        up = [r["unit"] for r in ess["units"] if r["status"] in ("running", "ok")]
+        off = [r["unit"] for r in ess["units"] if r["status"] == "off"]
+        bad = ["%s (%s%s)" % (r["unit"], r["status_label"], ": " + r["note"] if r.get("note") else "")
+               for r in ess["units"] if not r["ok"]]
+        return ["## Services (essential list, %d/%d healthy)" % (ess.get("healthy", 0), ess.get("counted", 0)),
+                "- ok: %s" % (", ".join(up) or "none"),
+                "- NOT ok: %s" % (", ".join(bad) or "none"),
+                "- off (disabled on purpose): %s" % (", ".join(off) or "none")]
     try:  # one call; is-active exits 3 when any unit is down, stdout still lists every state
         states = subprocess.run(["systemctl", "is-active"] + list(AGENT_FACTS_SERVICES),
                                 capture_output=True, text=True, timeout=10).stdout.split()

@@ -42,6 +42,8 @@ Session 2 (A4/A5/A8/B):
 3.4.2 System > Alerts: a sub-tab after Status (#system/alerts) with the
   incident history card (filters, table, pager, Alert settings button); the
   bell's "All alerts" button opens it.
+3.4.2 Overview Services: built from the router's essential list (groups,
+  "what stops working" tooltips, Degraded, timers; Off not counted).
 
     python3 tools/ui_structure_check.py
 """
@@ -448,6 +450,24 @@ def main():
     check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
           "Alerts page reads GET /api/incidents/history (routed)")
     check("els.incidentSettings.hidden" not in dash, "the bell's All alerts button is shown to viewers too")
+
+    # 3.4.2 Overview Services: the router's essential list (grouped, why-texts, Degraded, timers); no client list
+    check("const OV_SERVICES" not in dash and "ensureOvServicesCard" not in dash and "ov-svc-table" not in dash,
+          "dashboard.js: no hard-coded OV_SERVICES list / dead services table left")
+    m = re.search(r"function renderOvServices\(\) \{(.*?)\n  \}", dash, re.S)
+    rs = m.group(1) if m else ""
+    check("ovEssential()" in rs and "ov-svc-group" in rs and "ess.healthy" in rs and "ess.counted" in rs,
+          "renderOvServices: groups + N of M healthy from the router's list")
+    m = re.search(r"function ovSvcChip\(r, isAdmin\) \{(.*?)\n  \}", dash, re.S)
+    ch = m.group(1) if m else ""
+    check("If it is down: " in ch and "OV_PROTECTED_SERVICES[r.unit]" in ch and "r.actions" in ch and "Last run" in ch,
+          "service chip: what-breaks tooltip, nginx protected, server-side actions, timer last run")
+    check("running: \"ok\", ok: \"ok\", off: \"off\", degraded: \"warn\", run_failed: \"warn\", stopped: \"bad\", failed: \"bad\"" in dash,
+          "chip classes: Running ok, Degraded / failed run warn, Stopped / Failed bad, Off neutral")
+    check('!c.classList.contains("off")' in enh, "enhance.js: N/M healthy leaves Off units out")
+    enh_css = read(os.path.join(CSS_DIR, "enhance.css"))
+    check(".ov-svc-group:not(:has(.ov-svc-chip:not(.ok):not(.off)))" in enh_css,
+          "collapsed card: only groups with a problem are shown")
 
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",

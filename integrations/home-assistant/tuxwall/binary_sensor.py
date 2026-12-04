@@ -30,7 +30,6 @@ FRIENDLY = {
     "wg-quick@wg0.service": "WireGuard",
     "tuxwall.service": "tuxwall",
     "tuxwall-agent.service": "tuxwall-agent",
-    "tuxwall-collector.service": "tuxwall-collector",
     "tuxwall-nat.service": "tuxwall-nat",
     "tuxwall-sqm.service": "tuxwall-sqm",
 }
@@ -55,9 +54,8 @@ async def async_setup_entry(
     coordinator: TuxwallCoordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
     entities: list[BinarySensorEntity] = [CoreServicesHealthy(coordinator, entry)]
     entities.extend(
-        ServiceBinarySensor(coordinator, entry, unit)
-        for unit in CORE_SERVICES
-        if _service(coordinator, unit) is not None
+        ServiceBinarySensor(coordinator, entry, row["unit"], row.get("label"))
+        for row in summary_data.core_units(coordinator.data, CORE_SERVICES)
     )
     entities.extend(TuxwallBinarySensor(coordinator, entry, desc) for desc in BINARY_SENSORS)
     async_add_entities(entities)
@@ -78,10 +76,11 @@ def _services_known(coordinator: TuxwallCoordinator) -> bool:
 class ServiceBinarySensor(TuxwallEntity, BinarySensorEntity):
     _attr_device_class = BinarySensorDeviceClass.RUNNING
 
-    def __init__(self, coordinator: TuxwallCoordinator, entry: ConfigEntry, unit: str) -> None:
+    def __init__(self, coordinator: TuxwallCoordinator, entry: ConfigEntry, unit: str,
+                 label: str | None = None) -> None:
         super().__init__(coordinator, entry)
         self.unit = unit
-        self._attr_name = f"TuxWall {FRIENDLY.get(unit, unit)}"
+        self._attr_name = f"TuxWall {FRIENDLY.get(unit) or label or unit}"
         self._attr_unique_id = f"{entry.entry_id}_svc_{unit.replace('@', '_')}"
 
     @property
@@ -90,12 +89,15 @@ class ServiceBinarySensor(TuxwallEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool:
-        return (_service(self.coordinator, self.unit) or {}).get("active") == "active"
+        return summary_data.unit_running(_service(self.coordinator, self.unit))
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         svc = _service(self.coordinator, self.unit) or {}
-        return {"sub": svc.get("sub"), "description": svc.get("desc")}
+        attrs = {"sub": svc.get("sub"), "description": svc.get("desc")}
+        if "status" in svc:      # TuxWall 3.4.2+: running / degraded / stopped / failed
+            attrs["status"] = svc.get("status")
+        return attrs
 
 
 class CoreServicesHealthy(TuxwallEntity, BinarySensorEntity):
@@ -108,11 +110,7 @@ class CoreServicesHealthy(TuxwallEntity, BinarySensorEntity):
         self._attr_unique_id = f"{entry.entry_id}_core_healthy"
 
     def _down(self) -> list[str]:
-        return [
-            s.get("unit")
-            for s in _services(self.coordinator)
-            if s.get("unit") in CORE_SERVICES and s.get("active") != "active"
-        ]
+        return summary_data.down_units(self.coordinator.data, CORE_SERVICES)
 
     def _health(self) -> list[dict[str, Any]]:
         return summary_data.health_problems(self.coordinator.data)

@@ -41,9 +41,12 @@ ATTR_IPV6: Final = "ipv6"
 ATTR_ROLE: Final = "role"
 ATTR_USERNAME: Final = "username"
 
-# Core gateway services surfaced as binary sensors (mirrors the dashboard's
-# Services Status card). Only services present in the systemd list are
-# created, so a unit absent on an install is skipped rather than shown down.
+# Core gateway services surfaced as binary sensors for routers before
+# TuxWall 3.4.2. From 3.4.2 the router sends its own essential-services list
+# (summary_data.router_listed) and the integration follows it. Only services
+# present in the systemd list are created, so a unit absent on an install is
+# skipped rather than shown down. tuxwall-collector is not a gateway service
+# (it runs only on the tuxwall.org hub) and is never listed (1.4.0).
 CORE_SERVICES: Final[list[str]] = [
     "unbound.service",
     "kea-dhcp4-server.service",
@@ -55,7 +58,6 @@ CORE_SERVICES: Final[list[str]] = [
     "wg-quick@wg0.service",
     "tuxwall.service",
     "tuxwall-agent.service",
-    "tuxwall-collector.service",
     "tuxwall-nat.service",
     "tuxwall-sqm.service",
 ]

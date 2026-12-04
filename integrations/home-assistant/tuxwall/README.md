@@ -68,12 +68,18 @@ apt repository's index itself, at most every 6 hours. The release notes link
 opens the GitHub release. Installing stays on the router (dashboard **System
 → Updates**, or `sudo apt update && sudo apt upgrade`).
 
-**Binary sensors (since 1.0)** — one per core gateway service (Unbound, Kea,
-radvd, nginx, Suricata, CrowdSec + bouncer, WireGuard, tuxwall,
-tuxwall-agent, tuxwall-collector, tuxwall-nat, tuxwall-sqm) plus an aggregate
-"TuxWall core services healthy" with a `down_services` attribute (1.3.2:
-also off while a running service does not serve - attribute
-`health_problems`, TuxWall 3.4.0+).
+**Binary sensors (since 1.0)** — one per core gateway service plus an
+aggregate "TuxWall core services healthy" with a `down_services` attribute
+(1.3.2: also off while a running service does not serve - attribute
+`health_problems`, TuxWall 3.4.0+). 1.4.0, TuxWall 3.4.2+: the router sends
+its own list of essential services (the Overview Services card: network,
+security and TuxWall services, scheduled jobs) and the integration follows
+it - one sensor per service the router lists as in use (a `status`
+attribute: running / degraded / stopped / failed), and the aggregate is off
+while any listed item needs attention (stopped, failed, degraded, or a
+scheduled job whose last run failed). Older routers: Unbound, Kea, radvd,
+nginx, Suricata, CrowdSec + bouncer, WireGuard, tuxwall, tuxwall-agent,
+tuxwall-nat, tuxwall-sqm (the units present).
 
 **Services** — `tuxwall.ban_device` / `tuxwall.unban_device` (UFW deny +
 Unbound DNS block; requires an **admin** tuxwall user).
@@ -128,7 +134,7 @@ Home Assistant start only records them, so a restart never replays old ones):
    every file and adding the new ones (1.2.0 adds `entity.py`,
    `summary_data.py`, `update.py`, `icons.json`; 1.2.1 `brand/`). With the
    *Terminal & SSH* add-on:
-   `rm -rf /config/custom_components/tuxwall && tar -xzf tuxwall-ha-1.3.2.tar.gz -C /config`
+   `rm -rf /config/custom_components/tuxwall && tar -xzf tuxwall-ha-1.4.0.tar.gz -C /config`
    (the archive holds `custom_components/tuxwall/`). Over the *Samba share*
    add-on: replace the `config/custom_components/tuxwall` folder.
 2. Restart Home Assistant (**Settings → System → Restart**). The config
@@ -141,6 +147,16 @@ Home Assistant start only records them, so a restart never replays old ones):
 
 ## Changelog
 
+- **1.4.0** — Follows the router's essential-services list (TuxWall 3.4.2+):
+  sensors and *TuxWall core services healthy* use the list the router's
+  Overview shows (more services, e.g. Zeek with a real process check, SSH,
+  chrony, the honeypot, scheduled jobs; units that are off on purpose are
+  skipped); older routers keep the built-in list. `service_down` /
+  `service_up` fire for stopped or failed services only (functional problems
+  keep their `service_unhealthy` events). tuxwall-collector is no longer
+  listed: it is not a gateway service (it runs only on the tuxwall.org hub)
+  and showed as missing on every other router - its old sensor stays
+  unavailable; remove it under *Settings → Entities* if you like.
 - **1.3.2** — Service health (TuxWall 3.4.0): *TuxWall core services
   healthy* is also off when a running service does not do its job (Kea
   without a DHCP socket on a network, Unbound not answering on an address),

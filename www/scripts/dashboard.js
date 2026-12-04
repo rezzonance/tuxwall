@@ -12096,20 +12096,19 @@
     let lost = 0;
     const sys = (state.ovData && state.ovData.sys) || {};
     const usage = sys.usage || {};
-    const rows = ((state.svcData || {}).services || []);
-    const byUnit = new Map(rows.map((r) => [r.unit, r]));
 
-    // ── services ──────────────────────────────────────────────────────
+    // ── services (the router's essential list; not installed / off = not judged) ──
     let known = 0;
-    for (const [unit, name] of OV_SERVICES) {
-      const svc = byUnit.get(unit);
-      if (!svc) continue;                       // not installed
+    for (const r of ((ovEssential() || {}).units || [])) {
+      if (!r.counted) continue;
       known += 1;
-      if (svc.active === "active") continue;
-      const w = OV_SERVICE_WEIGHT[unit] || 3;
-      const failed = svc.active === "failed";
-      lost += ovPenalty(issues, w, failed ? "crit" : "warn",
-        `${name} is ${failed ? "failed" : "stopped"}`, "system");
+      if (r.ok) continue;
+      const full = OV_SERVICE_WEIGHT[r.unit] || (r.kind === "timer" ? 1 : 3);
+      const crit = r.status === "failed" || r.status === "stopped";
+      const w = crit ? full : Math.max(1, Math.ceil(full / 2));
+      const what = r.kind === "timer" && r.status === "run_failed" ? "last run failed"
+        : (r.status_label || r.status).toLowerCase();
+      lost += ovPenalty(issues, w, crit && r.kind !== "timer" ? "crit" : "warn", `${r.label}: ${what}`, "system");
     }
 
     // ── resource pressure ─────────────────────────────────────────────
@@ -12672,54 +12671,11 @@
       : `<tr><td colspan="4" class="empty">No services match this filter.</td></tr>`;
   }
 
-  const OV_SERVICES = [
-    ["unbound.service", "Unbound DNS"],
-    ["kea-dhcp4-server.service", "Kea DHCP"],
-    ["radvd.service", "radvd"],
-    ["nginx.service", "nginx"],
-    ["suricata.service", "Suricata IDS"],
-    ["crowdsec.service", "CrowdSec"],
-    ["crowdsec-firewall-bouncer.service", "CS Bouncer"],
-    ["wg-quick@wg0.service", "WireGuard"],
-    ["tuxwall.service", "tuxwall"],
-    ["tuxwall-agent.service", "tuxwall-agent"],
-    ["tuxwall-sqm.service", "tuxwall-sqm"],
-  ];
+  // The essential services come from the router (core_services.py via
+  // /api/system/services "essential", 3.4.2): grouped, with a "what stops
+  // working" text, Degraded from the functional checks and the timers' last run.
   const OV_PROTECTED_SERVICES = { "nginx.service": "it serves this dashboard" };
-
-  function ensureOvServicesCard() {
-    if (!els.ovWanGrid || document.getElementById("ov-svc-card")) return;
-    els.ovWanGrid.insertAdjacentHTML("beforeend", `
-      <div class="card" id="ov-svc-card">
-        <div class="card-head"><h2>Services Status</h2><span class="muted" id="ov-svc-hint"></span></div>
-        <div class="table-wrap">
-          <table id="ov-svc-table">
-            <thead><tr><th>Service</th><th>Description</th><th>Status</th><th>Actions</th></tr></thead>
-            <tbody id="ov-svc-tbody"></tbody>
-          </table>
-        </div>
-      </div>`);
-    document.getElementById("ov-svc-tbody").addEventListener("click", async (ev) => {
-      const btn = ev.target.closest("button[data-action]");
-      if (!btn || btn.disabled) return;
-      const unit = btn.dataset.unit;
-      const action = btn.dataset.action;
-      const warn = {
-        stop: `Stop ${unit}? It will stay stopped until started again.`,
-        restart: `Restart ${unit}? Active connections through it may drop.`,
-        start: `Start ${unit}?`,
-      }[action];
-      if (!(await (window.twConfirm || window.confirm)(warn))) return;
-      btn.disabled = true;
-      try {
-        await postJSON("/api/system/services/action", { unit, action });
-        showBanner(false);
-      } catch (err) {
-        showBanner(true, `${unit} ${action}: ` + err.message);
-      }
-      await refreshServices();
-    });
-  }
+  const OV_SVC_CLASS = { running: "ok", ok: "ok", off: "off", degraded: "warn", run_failed: "warn", stopped: "bad", failed: "bad" };
 
   // Weight = how much of the 100-point health budget this unit is worth.
   // DNS and NAT take the whole LAN down; the agent does not.
@@ -12727,52 +12683,69 @@
     "unbound.service": 25,
     "tuxwall-nat.service": 14,
     "kea-dhcp4-server.service": 12,
+    "systemd-networkd.service": 12,
     "nginx.service": 8,
     "tuxwall.service": 8,
+    "ufw.service": 8,
     "suricata.service": 7,
     "crowdsec.service": 7,
     "crowdsec-firewall-bouncer.service": 5,
     "wg-quick@wg0.service": 4,
     "radvd.service": 4,
+    "ssh.socket": 3,
     "tuxwall-sqm.service": 2,
     "tuxwall-agent.service": 1,
   };
+
+  function ovEssential() {
+    const e = (state.svcData || {}).essential;
+    return e && Array.isArray(e.units) ? e : null;
+  }
+
+  function ovSvcWhen(ts) {
+    return ts ? formatRelative(ts) : "";
+  }
+
+  function ovSvcChip(r, isAdmin) {
+    const cls = OV_SVC_CLASS[r.status] || "warn";
+    let state = r.status_label || r.status;
+    if (r.kind === "timer" && r.status === "ok") state = r.running ? "Running now" : (r.last_run ? "Ran " + ovSvcWhen(r.last_run) : "Not run yet");
+    const tip = [r.label + " (" + r.unit + ")", (r.status_label || r.status) + (r.note ? ": " + r.note : "")];
+    if (r.kind === "timer") {
+      if (r.last_run) tip.push("Last run: " + formatDateTime(r.last_run) + (r.last_result ? " (" + r.last_result + ")" : ""));
+      if (r.next_run) tip.push("Next run: " + formatDateTime(r.next_run));
+    }
+    tip.push("If it is down: " + r.why);
+    let action = "";
+    const acts = r.actions || [];
+    if (isAdmin && !OV_PROTECTED_SERVICES[r.unit] && acts.length) {
+      const a = acts[0];
+      action = `<button class="ov-svc-act" data-action="${esc(a)}" data-unit="${esc(r.unit)}" type="button" title="${a === "restart" ? "Restart" : "Start"} ${esc(r.unit)}">${SVC_ACTION_ICONS[a]}</button>`;
+    }
+    return `<div class="ov-svc-chip ${cls}" data-unit="${esc(r.unit)}" data-status="${esc(r.status)}" title="${esc(tip.join("\n"))}">` +
+      `<span class="ov-svc-dot"></span>` +
+      `<span class="ov-svc-name">${esc(r.label)}</span>` +
+      `<span class="ov-svc-state">${esc(state)}</span>${action}</div>`;
+  }
 
   let _ovSvcBound = false;
   function renderOvServices() {
     const grid = document.getElementById("ov-svc-grid");
     if (!grid) return;
-    const rows = ((state.svcData || {}).services || []);
-    const byUnit = new Map(rows.map((s) => [s.unit, s]));
+    const ess = ovEssential();
     const isAdmin = state.role === "admin";
-    const chips = [];
-    let up = 0, seen = 0;
-
-    for (const [unit, name] of OV_SERVICES) {
-      const svc = byUnit.get(unit);
-      if (!svc) continue;                     // not installed - do not judge it
-      seen += 1;
-      const ok = svc.active === "active";
-      const failed = svc.active === "failed";
-      if (ok) up += 1;
-      const label = failed ? "Failed" : ok ? (svc.sub === "running" ? "Running" : "Active") : "Stopped";
-      const cls = failed ? "bad" : ok ? "ok" : "warn";
-      let action = "";
-      if (isAdmin && !OV_PROTECTED_SERVICES[unit]) {
-        action = ok
-          ? `<button class="ov-svc-act" data-action="restart" data-unit="${esc(unit)}" type="button" title="Restart ${esc(unit)}">${SVC_ACTION_ICONS.restart}</button>`
-          : `<button class="ov-svc-act" data-action="start" data-unit="${esc(unit)}" type="button" title="Start ${esc(unit)}">${SVC_ACTION_ICONS.start}</button>`;
-      }
-      chips.push(
-        `<div class="ov-svc-chip ${cls}" title="${esc(unit)} - ${esc(svc.desc || "")}">` +
-        `<span class="ov-svc-dot"></span>` +
-        `<span class="ov-svc-name">${esc(name)}</span>` +
-        `<span class="ov-svc-state">${esc(label)}</span>${action}</div>`);
-    }
+    const units = ess ? ess.units : [];
+    const groups = ess ? (ess.groups || []) : [];
+    const html = groups.map((g) => {
+      const rows = units.filter((r) => r.group === g.id);
+      if (!rows.length) return "";
+      return `<div class="ov-svc-group" data-group="${esc(g.id)}"><div class="ov-svc-group-h">${esc(g.label)}</div>` +
+        `<div class="ov-svc-group-chips">${rows.map((r) => ovSvcChip(r, isAdmin)).join("")}</div></div>`;
+    }).join("");
 
     const hint = document.getElementById("ov-svc-hint");
-    if (hint) hint.textContent = seen ? `${up} of ${seen} running` : "";
-    grid.innerHTML = chips.length ? chips.join("") : `<p class="muted">No service data.</p>`;
+    if (hint) hint.textContent = ess ? `${ess.healthy} of ${ess.counted} healthy` : "";
+    grid.innerHTML = html || `<p class="muted">No service data.</p>`;
 
     if (!_ovSvcBound) {
       _ovSvcBound = true;

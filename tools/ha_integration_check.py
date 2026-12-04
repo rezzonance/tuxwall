@@ -265,6 +265,54 @@ def t_health():
     check("health_events(self.prev, data)" in coord, "coordinator fires the health events")
 
 
+def t_core_list():
+    # 1.4.0 / TuxWall 3.4.2: the router's essential list wins; older routers: CORE_SERVICES
+    const = ha_module("const")
+    check("tuxwall-collector.service" not in const.CORE_SERVICES, "CORE_SERVICES: no tuxwall-collector")
+    bsrc = open(os.path.join(HA_DIR, "binary_sensor.py")).read()
+    check("tuxwall-collector" not in bsrc, "binary_sensor: no tuxwall-collector name")
+    row = lambda u, st, kind="service", ok=None, counted=True, label="L": {  # noqa: E731
+        "unit": u, "active": "active" if st in ("running", "degraded", "ok", "run_failed") else "inactive",
+        "sub": "x", "desc": "d", "label": label, "group": "network", "kind": kind, "status": st,
+        "ok": st in ("running", "ok", "off") if ok is None else ok, "counted": counted}
+    units = [row("unbound.service", "running", label="Unbound DNS"), row("zeek.service", "stopped"),
+             row("kea-dhcp4-server.service", "degraded"), row("ssh.socket", "running", kind="socket"),
+             row("wg-quick@wg0.service", "off", counted=False), row("suricata-update.timer", "run_failed", kind="timer"),
+             row("tuxwall-agent.service", "failed")]
+    new = sd.normalize_summary(dict(SUMMARY, services={"ok": True, "units": units, "essential": True}))
+    check(sd.router_listed(new), "3.4.2 payload: router list detected")
+    cu = [r["unit"] for r in sd.core_units(new, const.CORE_SERVICES)]
+    check(cu == ["unbound.service", "zeek.service", "kea-dhcp4-server.service", "ssh.socket", "tuxwall-agent.service"],
+          "sensors: router rows, no timers, no Off units (%r)" % cu)
+    check(sd.down_units(new, const.CORE_SERVICES) == ["zeek.service", "kea-dhcp4-server.service",
+                                                       "suricata-update.timer", "tuxwall-agent.service"],
+          "core services healthy: every counted row that is not ok (%r)" % sd.down_units(new, const.CORE_SERVICES))
+    check(sd.stopped_units(new, const.CORE_SERVICES) == ["zeek.service", "tuxwall-agent.service"],
+          "service_down events: stopped/failed services only")
+    check(sd.unit_running(units[2]) and not sd.unit_running(units[1]) and sd.unit_running(units[0])
+          and not sd.unit_running(None), "per-service sensor: running/degraded = on")
+    old = sd.normalize_summary(SUMMARY)
+    check(not sd.router_listed(old), "pre-3.4.2 payload: fallback")
+    check([r["unit"] for r in sd.core_units(old, const.CORE_SERVICES)] == ["unbound.service", "nginx.service"]
+          and sd.down_units(old, const.CORE_SERVICES) == ["nginx.service"]
+          and sd.stopped_units(old, const.CORE_SERVICES) == ["nginx.service"]
+          and sd.unit_running({"active": "active"}), "fallback: CORE_SERVICES filter as before")
+    collector_only = sd.normalize_summary(dict(SUMMARY, services={"ok": True, "units": [
+        {"unit": "tuxwall-collector.service", "active": "failed", "sub": "failed", "desc": "x"}]}))
+    check(sd.down_units(collector_only, const.CORE_SERVICES) == [] and sd.core_units(collector_only, const.CORE_SERVICES) == [],
+          "a failed tuxwall-collector never counts")
+    legacy = sd.normalize_legacy(LEGACY, now=NOW)
+    check(not sd.router_listed(legacy), "legacy endpoints: fallback")
+    check("summary_data.core_units(coordinator.data, CORE_SERVICES)" in bsrc
+          and "summary_data.down_units(self.coordinator.data, CORE_SERVICES)" in bsrc
+          and "summary_data.unit_running(" in bsrc, "binary_sensor uses the shared helpers")
+    coord = open(os.path.join(HA_DIR, "coordinator.py")).read()
+    check("stopped_units(data, CORE_SERVICES)" in coord, "coordinator: service_down/up from stopped_units")
+    readme = open(os.path.join(HA_DIR, "README.md")).read()
+    check("1.4.0" in readme and "tuxwall-collector" not in readme.split("## Install")[0].replace(
+        "tuxwall-collector is not", ""), "README: 1.4.0 note, collector not listed as a sensor")
+
+
 def t_packages():
     text = ("Package: tuxwall\nVersion: 3.3.6\nArchitecture: all\nDescription: x\n continued\n\n"
             "Package: tuxwall-doc\nVersion: 9.0\n\n"
@@ -290,7 +338,7 @@ def t_metadata():
                "documentation", "integration_type", "iot_class", "issue_tracker", "loggers", "requirements",
                "version", "quality_scale", "single_config_entry"}
     check(set(man) <= allowed, "manifest keys known (%s)" % sorted(set(man) - allowed))
-    check(man["domain"] == "tuxwall" and man["version"] == "1.3.2" and man["iot_class"] == "local_polling"
+    check(man["domain"] == "tuxwall" and man["version"] == "1.4.0" and man["iot_class"] == "local_polling"
           and re.fullmatch(r"\d+\.\d+\.\d+", man["version"]), "manifest domain/version/iot_class")
     for name, size in (("icon.png", 256), ("icon@2x.png", 512)):
         path = os.path.join(HA_DIR, "brand", name)
@@ -348,7 +396,7 @@ def t_metadata():
               "%s: no blocking I/O helpers" % f)
 
 
-for t in (t_summary_shape, t_legacy_shape, t_device_events, t_health, t_packages, t_metadata):
+for t in (t_summary_shape, t_legacy_shape, t_device_events, t_health, t_core_list, t_packages, t_metadata):
     try:
         t()
     except Exception as exc:

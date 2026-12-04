@@ -5232,6 +5232,15 @@ body.light-theme .svc-banner {
 .ov-svc-act:hover { border-color: var(--accent); color: var(--accent); }
 .ov-svc-act svg { width: 13px; height: 13px; fill: currentColor; }
 .ov-svc-act:disabled { opacity: 0.4; cursor: default; }
+/* 3.4.2: grouped (Network / Security / TuxWall / Optional / Scheduled jobs) */
+.ov-svc-group { grid-column: 1 / -1; min-width: 0; }
+.ov-svc-group-h {
+  margin: 2px 0 6px; font-size: 10px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted);
+}
+.ov-svc-group-chips { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); }
+.ov-svc-chip.off { --sc: var(--muted); opacity: .72; }
+.ov-svc-chip.off .ov-svc-dot { box-shadow: none; }
 
 /* ── Tile mini-bars ────────────────────────────────────────────────────── */
 .ov-tile-bar {

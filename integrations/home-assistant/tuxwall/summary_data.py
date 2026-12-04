@@ -278,6 +278,53 @@ def section(data: Any, name: str) -> dict | None:
     return sec if isinstance(sec, dict) else None
 
 
+def router_listed(data: Any) -> bool:
+    """TuxWall 3.4.2+ sends its own essential-services list (rows with a
+    ``status``); older routers send units filtered by CORE_SERVICES."""
+    return any(isinstance(s, dict) and "status" in s for s in _d(data).get("services") or [])
+
+
+def core_units(data: Any, fallback: list[str]) -> list[dict]:
+    """The service/socket rows to show as binary sensors: the router's list
+    (timers and units that are off on purpose left out) or, for older
+    routers, the ``fallback`` units that are present."""
+    rows = [s for s in _d(data).get("services") or [] if isinstance(s, dict) and s.get("unit")]
+    if router_listed(data):
+        return [s for s in rows if s.get("kind", "service") != "timer" and s.get("status") != "off"]
+    by = {s["unit"]: s for s in rows}
+    return [by[u] for u in fallback if u in by]
+
+
+def unit_running(row: dict | None) -> bool:
+    if not row:
+        return False
+    if "status" in row:
+        return row.get("status") in ("running", "degraded")
+    return row.get("active") == "active"
+
+
+def down_units(data: Any, fallback: list[str]) -> list[str]:
+    """Units of the essential list that need attention: with the router's
+    list every counted row that is not ok (stopped, failed, degraded, a
+    failed timer run); before 3.4.2 the fallback units not active."""
+    rows = [s for s in _d(data).get("services") or [] if isinstance(s, dict) and s.get("unit")]
+    if router_listed(data):
+        return [s["unit"] for s in rows if s.get("counted", True) and not s.get("ok", False)]
+    present = {s["unit"]: s.get("active") for s in rows}
+    return [u for u in fallback if u in present and present[u] != "active"]
+
+
+def stopped_units(data: Any, fallback: list[str]) -> list[str]:
+    """Units that are not running at all (service_down / service_up events):
+    Degraded rows and failed timer runs are not "down" here - functional
+    problems have their own service_unhealthy events."""
+    rows = [s for s in _d(data).get("services") or [] if isinstance(s, dict) and s.get("unit")]
+    if router_listed(data):
+        return [s["unit"] for s in rows if s.get("counted", True) and s.get("kind", "service") != "timer"
+                and s.get("status") in ("stopped", "failed")]
+    return down_units(data, fallback)
+
+
 def health_problems(data: Any) -> list[dict]:
     """Functional problems of running core services (TuxWall 3.4.0+: Kea
     without a DHCP socket, Unbound not answering): [{key, unit, severity,
