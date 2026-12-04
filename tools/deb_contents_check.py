@@ -79,6 +79,7 @@ REQUIRED = {
     "./var/www/html/includes/wan_watch.py": None,
     # System > Alerts (3.4.2)
     "./var/www/html/includes/alert_history.py": None,
+    "./var/www/html/includes/alert_types.py": None,
     # essential services list (3.4.2)
     "./var/www/html/includes/core_services.py": None,
     # AI assistant diagnostics + its one command list (3.4.2)

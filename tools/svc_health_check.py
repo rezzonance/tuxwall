@@ -497,7 +497,7 @@ def t_api_glue():
     A.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
     check(A._svch is not None, "api_server loads svc_health")
     pushed = []
-    A._notify_async = lambda inc, transition, force=False, priority=None: pushed.append((transition, dict(inc)))
+    A._notify_async = lambda inc, transition, force=False, priority=None, gate=None: pushed.append((transition, dict(inc)))
     steps = ["Restart it over SSH: sudo systemctl restart nginx", "Check: sudo nginx -t"]
     web = ("critical", "Web server (nginx) is down", "nginx is failed - ...", {"steps": steps, "push_only": True})
     dhcp = ("critical", "DHCP is not running on lan0 (LAN)", "Kea is active but ...", {"steps": steps[:1]})

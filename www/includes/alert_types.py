@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Alert types (3.4.3): every kind of alert TuxWall can raise, from one list.
+
+A TYPE groups incident keys: the core checks of api_server._incident_conditions
+(disk:root, wan:route, lan:<iface>, service:<unit>, health:dhcp:<iface>, ...),
+the device monitoring push alerts (device:n:<id>, device:f:<id>, device:q-<id>)
+and the plugins' incidents (plugin:<id>:<key>). Each type has a title, a short
+description, a source (the System > Alerts source ids of alert_history.py),
+its severities and a default MODE:
+
+  push       "Push + dashboard": opened as an incident (bell, System > Alerts)
+             and pushed through ntfy / webhook - the global minimum severity
+             still applies to these;
+  dashboard  "Dashboard only": opened as an incident, never pushed (the push
+             log records "dashboard only");
+  off        not raised at all; an open incident of the type resolves
+             silently (no push).
+
+Every type that existed before 3.4.3 defaults to "push" - its behaviour
+until then (the minimum severity decided whether it reached the phone).
+The admin's choices live in /etc/tuxwall/alerts.json under "types"
+({type id: mode}, only the ones that differ from the default); unknown ids
+(an uninstalled plugin's types) are kept but inert.
+
+Keys map to types by pattern: an exact key, or the key followed by ":"
+and a dynamic suffix ("plugin:openwrt:flapping-client" covers
+"plugin:openwrt:flapping-client:<mac>"); a pattern ending in "*" is a plain
+prefix. The longest match wins. A plugin key no declared type covers is the
+plugin's "Other" type; a core key no type covers is "Other core alerts".
+
+Pure stdlib; tools/alert_types_check.py runs it on fixtures.
+"""
+
+import re
+
+MODES = ("push", "dashboard", "off")
+MODE_LABELS = {"push": "Push + dashboard", "dashboard": "Dashboard only", "off": "Off"}
+SEVERITIES = ("info", "warning", "critical")
+SEVERITY_RANK = {"info": 1, "warning": 2, "critical": 3}
+SOURCE_LABELS = {
+    "wan": "WAN",
+    "core": "Core",
+    "services": "Service health",
+    "honeypot": "Honeypot",
+    "devices": "Device monitoring",
+}
+SOURCE_ORDER = ("wan", "core", "services", "honeypot", "devices")
+TYPE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9:._@-]{0,119}$")
+CONFIG_MAX = 1000          # stored type modes (alerts.json "types")
+
+
+def _t(tid, match, title, description, source, severities, default="push", can_off=True, fixed=None):
+    return {"id": tid, "match": tuple(match), "title": title, "description": description, "source": source,
+            "severities": tuple(severities), "default": default, "can_off": can_off, "fixed": fixed}
+
+
+# Core incident checks (api_server._incident_conditions and the modules it
+# calls). can_off=False: safety alarms that may be kept off the phone
+# ("Dashboard only") but never switched off.
+CORE_TYPES = (
+    _t("wan-route", ("wan:route",), "WAN has no default route",
+       "No default route: all internet access is down (after two failed checks).", "wan", ("critical",)),
+    _t("wan-link", ("wan:link",), "WAN link is down",
+       "The WAN port reports no link (after two failed checks).", "wan", ("critical",)),
+    _t("wan-unstable", ("wan:unstable",), "WAN link is unstable",
+       "The WAN port keeps losing its link: several drops within an hour.", "wan", ("warning",)),
+    _t("lan-link", ("lan",), "LAN link down or missing",
+       "A LAN interface is down or gone.", "core", ("warning", "critical")),
+    _t("vlan-link", ("vlan",), "VLAN link down or missing",
+       "A configured VLAN interface is down or gone.", "core", ("warning",)),
+    _t("fw-function", ("fw:function-*",), "Firewall is not enforcing",
+       "INPUT/FORWARD are not DROP: the packet filter is failing open (IPv4 or IPv6).", "core", ("critical",),
+       can_off=False),
+    _t("ids-eve-stale", ("ids:eve-stale",), "IDS is blind (eve.json frozen)",
+       "Suricata alerts but writes to an orphaned eve.json: the dashboard and the tripwire see nothing.",
+       "core", ("critical",)),
+    _t("tripwire-engine", ("tripwire:engine",), "Tripwire is not watching",
+       "The tripwire is armed (or tripped) but its engine or watchers are not running.", "core",
+       ("warning", "critical"), can_off=False),
+    _t("disk", ("disk:root",), "Root filesystem filling up",
+       "Root filesystem 88 % used (warning) or 92 % (critical).", "core", ("warning", "critical")),
+    _t("memory", ("memory:root",), "Memory usage high",
+       "Memory 92 % used (warning) or 97 % (critical, OOM risk).", "core", ("warning", "critical")),
+    _t("temperature", ("temp:cpu",), "CPU temperature high",
+       "CPU package at 85 °C (warning) or 92 °C (critical).", "core", ("warning", "critical")),
+    _t("port-owner", ("portowner",), "Port taken by another program",
+       "A process that is not TuxWall's holds (or shares) a port a TuxWall service needs.", "core",
+       ("warning", "critical")),
+    _t("sshd-wan", ("sshd:wan",), "Real sshd on the WAN address",
+       "The real SSH server listens on the WAN, where only the honeypot's fake SSH belongs.", "core",
+       ("critical",), can_off=False),
+    _t("port-conflict", ("portconflict",), "Port conflicts with the deception layer",
+       "A port forward or WAN allow rule uses a honeypot/canary port: traffic goes to the trap.", "core",
+       ("warning",)),
+    _t("wan-listener", ("listener",), "Unexpected service reachable from the WAN",
+       "A service listens on every interface (or the WAN address) on a port that is not expected.", "core",
+       ("warning",)),
+    _t("aide-stale", ("aide:stale",), "AIDE integrity check is stale",
+       "The nightly file-integrity check has not run for more than 30 hours.", "core", ("warning",)),
+    _t("backup-never", ("backup:never",), "No system backup yet",
+       "No configuration backup has been created.", "core", ("warning",)),
+    _t("backup-stale", ("backup:stale",), "System backup is stale",
+       "The newest system backup is older than the threshold set under System > Backups.", "core",
+       ("warning",)),
+    _t("backup-failed", ("backup:failed",), "System backup failed",
+       "The last backup run failed or was interrupted (until the next successful one).", "core",
+       ("warning",)),
+    _t("backup-usb-failed", ("backup:usb-failed",), "USB backup copy failed",
+       "The copy of the backup to the USB drive failed.", "core", ("warning",)),
+    _t("nat-duplicates", ("nat:duplicates",), "Duplicate NAT masquerade rules",
+       "A legacy NAT stanza in before.rules is re-appended on every firewall reload.", "core", ("warning",)),
+    _t("plugin-integrity", (), "Plugin blocked (integrity)",
+       "A plugin's files changed since they were pinned, or are unsafe: it is not run.", "core",
+       ("warning", "critical"), can_off=False),
+    _t("core-other", ("*",), "Other core alerts",
+       "Any core alert not listed above.", "core", ("info", "warning", "critical")),
+    # service health (systemd state + what the services actually do)
+    _t("service-unbound-function", ("service:unbound-function",), "Unbound runs but does not resolve",
+       "DNS answers nothing while the WAN path works: every client's lookups fail.", "services", ("critical",)),
+    _t("health-dhcp", ("health:dhcp",), "Kea is not serving DHCP on a network",
+       "Kea runs but holds no DHCP socket on a network it serves.", "services", ("critical",)),
+    _t("health-dns", ("health:dns",), "Unbound is not answering on an address",
+       "A test query to one of Unbound's addresses gets no answer.", "services", ("critical",)),
+    _t("health-ssh", ("health:ssh",), "SSH is not reachable on the LAN",
+       "The SSH server does not answer on the LAN address.", "services", ("warning",)),
+    _t("health-restarts", ("health:restarts",), "Service restart loop",
+       "A core service keeps restarting.", "services", ("warning", "critical")),
+    _t("health-web", ("health:web",), "Web server (nginx) down",
+       "Sent as a push only: the dashboard is unreachable while nginx is down.", "services", ("critical",),
+       fixed="notify_web_down"),
+    # honeypot
+    _t("canary-libs", ("canary:libs",), "Honeypot libraries with known vulnerabilities",
+       "The weekly check found advisories for the canary's Python libraries.", "honeypot",
+       ("warning", "critical")),
+)
+
+# "<label> is not running" (service:<unit>), from core_services.incident_units()
+# when the module is there; this is its 3.4.2 list.
+SERVICE_UNITS = (
+    ("unbound.service", "Unbound DNS", "critical"),
+    ("kea-dhcp4-server.service", "Kea DHCP", "critical"),
+    ("crowdsec.service", "CrowdSec", "warning"),
+    ("suricata.service", "Suricata IDS", "warning"),
+    ("crowdsec-firewall-bouncer.service", "CrowdSec firewall bouncer", "warning"),
+)
+
+# Device monitoring push alerts (api_server.devices_alert_pass and the
+# quarantine actions): push-only notices, no incident. "Dashboard only"
+# lists them in System > Alerts without a push. Which events qualify is set
+# on the Device alerts card.
+DEVICE_TYPES = (
+    _t("device-new", ("device:n",), "New device",
+       "A device joined the network (main LAN or any network, see Device alerts).", "devices", ("info",)),
+    _t("device-finding", ("device:f",), "Device flagged",
+       "Device monitoring flagged a device (threat feeds, IDS, behaviour).", "devices", ("warning", "critical")),
+    _t("device-quarantine", ("device:q-*",), "Device quarantined or released",
+       "A device was quarantined, released, or its quarantine expired.", "devices", ("info", "warning")),
+    _t("device-held", ("device:held",), "Device alerts held back",
+       "More device alerts than the hourly limit: the rest are summed up in one alert.", "devices", ("warning",)),
+)
+
+
+def service_types(units=None):
+    out = []
+    for unit, label, severity in (units or SERVICE_UNITS):
+        base = unit[:-len(".service")] if unit.endswith(".service") else unit
+        out.append(_t("service-" + base, ("service:" + unit,), "%s is not running" % label,
+                      "%s is not active." % unit, "services",
+                      (severity,) if severity in SEVERITIES else ("warning",)))
+    return out
+
+
+def plugin_types(pid, name, declared=()):
+    """A plugin's types: the declared ones (parse_manifest_types), its
+    check-error type unless declared, and "Other"."""
+    out = []
+    seen = set()
+    label = "Plugin: %s" % (name or pid)
+    for d in declared or ():
+        tid = "plugin:%s:%s" % (pid, d["type"])
+        if tid in seen:
+            continue
+        seen.add(tid)
+        out.append(dict(_t(tid, (tid,), d["title"], d.get("description") or "", "plugin:" + pid,
+                           (d.get("severity") or "warning",), d.get("default") or "push"),
+                        source_label=label, declared=True))
+    ce = "plugin:%s:check-error" % pid
+    if ce not in seen:
+        out.append(dict(_t(ce, (ce,), "Plugin check failed",
+                           "The plugin's check raised an error or timed out.", "plugin:" + pid, ("warning",)),
+                        source_label=label, declared=False))
+    out.append(dict(_t("plugin:%s:other" % pid, ("plugin:%s:*" % pid,), "Other alerts from this plugin",
+                       "Alerts the plugin raises without declaring their type.", "plugin:" + pid,
+                       ("info", "warning", "critical")),
+                    source_label=label, declared=False))
+    return out
+
+
+def compose(plugins=(), units=None):
+    """The registry: core + service + device types, then for every plugin
+    that may run (installed, enabled, not blocked) its types. plugins:
+    [{"id", "name", "types": [declared]}] - the caller filters.
+    -> [type dict] (with source_label)."""
+    out = []
+    core = service_types(units) + list(CORE_TYPES)
+    # grouped by source (stable: list order within a group), "Other core alerts" last in Core
+    core.sort(key=lambda t: (SOURCE_ORDER.index(t["source"]), t["id"] == "core-other"))
+    for t in core + list(DEVICE_TYPES):
+        out.append(dict(t, source_label=SOURCE_LABELS.get(t["source"], t["source"]), declared=False))
+    for p in sorted(plugins or (), key=lambda p: str(p.get("name") or p.get("id") or "").lower()):
+        pid = str(p.get("id") or "")
+        if pid:
+            out.extend(plugin_types(pid, p.get("name") or pid, p.get("types") or ()))
+    return out
+
+
+class Index:
+    """key -> type lookup for one registry."""
+
+    _INTEGRITY = re.compile(r"^plugin:[^:]+:integrity$")
+
+    def __init__(self, registry):
+        self.types = {t["id"]: t for t in registry}
+        self.exact, self.prefix = {}, []
+        for t in registry:
+            for pat in t["match"]:
+                if pat.endswith("*"):
+                    self.prefix.append((pat[:-1], t["id"]))
+                else:
+                    self.exact.setdefault(pat, t["id"])
+                    self.prefix.append((pat + ":", t["id"]))
+        self.prefix.sort(key=lambda x: -len(x[0]))
+
+    def type_id(self, key):
+        """Incident key -> type id ("" when no type covers it: a plugin
+        that is not installed/enabled, or an unknown device key)."""
+        key = str(key or "")
+        if self._INTEGRITY.match(key):
+            return "plugin-integrity" if "plugin-integrity" in self.types else ""
+        if key in self.exact:
+            return self.exact[key]
+        for pre, tid in self.prefix:
+            if key.startswith(pre):
+                if pre == "" and key.startswith(("plugin:", "device:")):
+                    return ""          # "Other core alerts" covers core keys only
+                return tid
+        return ""
+
+    def get(self, key):
+        return self.types.get(self.type_id(key))
+
+
+def clean_modes(raw):
+    """alerts.json "types" -> {type id: mode}, invalid entries dropped."""
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if len(out) >= CONFIG_MAX:
+            break
+        if isinstance(k, str) and TYPE_ID_RE.match(k) and v in MODES:
+            out[k] = v
+    return out
+
+
+def mode_of(t, modes, cfg=None):
+    """Effective mode of a type: the admin's choice if allowed, else the
+    default. A fixed type follows its setting (health-web: notify_web_down)."""
+    if t is None:
+        return "push"
+    if t.get("fixed"):
+        return "push" if (cfg or {}).get(t["fixed"], True) else "off"
+    m = (modes or {}).get(t["id"])
+    if m not in MODES or (m == "off" and not t.get("can_off", True)):
+        m = t.get("default") or "push"
+    return m
+
+
+def mode_for_key(index, key, modes, cfg=None):
+    """Mode for an incident key; keys no type covers keep "push"."""
+    return mode_of(index.get(key), modes, cfg)
+
+
+def apply_changes(modes, changes, registry):
+    """Admin edits {type id: mode} -> (new modes, [(id, old, new)]).
+    Only types of the current registry can change (not fixed ones, "off"
+    only where allowed); a mode equal to the default is dropped so the
+    type follows its default; other stored ids are kept untouched.
+    Raises ValueError on an invalid change."""
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError("modes must be an object {type: mode}")
+    if len(changes) > 500:
+        raise ValueError("too many changes")
+    by_id = {t["id"]: t for t in registry}
+    new = dict(clean_modes(modes))
+    done = []
+    for tid, mode in changes.items():
+        t = by_id.get(tid) if isinstance(tid, str) else None
+        if t is None:
+            raise ValueError("unknown alert type: %s" % str(tid)[:120])
+        if mode not in MODES:
+            raise ValueError("mode must be push, dashboard or off")
+        if t.get("fixed"):
+            raise ValueError("%s is set with its own switch" % t["title"])
+        if mode == "off" and not t.get("can_off", True):
+            raise ValueError("%s cannot be switched off (Dashboard only is possible)" % t["title"])
+        old = mode_of(t, new)
+        if mode == t.get("default", "push"):
+            new.pop(tid, None)
+        else:
+            new[tid] = mode
+        if old != mode:
+            done.append((tid, old, mode))
+    if len(new) > CONFIG_MAX:
+        raise ValueError("too many stored alert types")
+    return new, done
+
+
+def view(registry, modes, cfg=None):
+    """GET /api/incidents/types: the rows for the Alert types table."""
+    cfg = cfg or {}
+    min_rank = SEVERITY_RANK.get(cfg.get("min_severity", "warning"), 2)
+    rows = []
+    for t in registry:
+        mode = mode_of(t, modes, cfg)
+        sev = [s for s in SEVERITIES if s in t["severities"]] or ["warning"]
+        rows.append({
+            "id": t["id"], "title": t["title"], "description": t["description"],
+            "source": t["source"], "source_label": t.get("source_label") or t["source"],
+            "severities": sev, "default": t["default"], "mode": mode,
+            "customised": mode != t["default"] and not t.get("fixed"),
+            "can_off": bool(t.get("can_off", True)), "fixed": t.get("fixed") or "",
+            "declared": bool(t.get("declared")),
+            # a push type whose every severity is under the minimum: shown, never pushed
+            "below_min": (mode == "push" and t["source"] != "devices"
+                          and max(SEVERITY_RANK[s] for s in sev) < min_rank),
+        })
+    groups = []
+    for r in rows:
+        if r["source"] not in [g["id"] for g in groups]:
+            groups.append({"id": r["source"], "label": r["source_label"]})
+    return {"types": rows, "groups": groups, "modes": [{"id": m, "label": MODE_LABELS[m]} for m in MODES],
+            "min_severity": cfg.get("min_severity", "warning")}

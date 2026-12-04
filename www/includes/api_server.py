@@ -104,6 +104,11 @@ except Exception as _exc:  # System > Alerts answers 503 and pushes are not logg
     print("tuxwall: alert_history module unavailable: %r" % _exc, flush=True)
     _ah = None
 try:
+    import alert_types as _at
+except Exception as _exc:  # every alert keeps "Push + dashboard" (the 3.4.2 behaviour) without it
+    print("tuxwall: alert_types module unavailable: %r" % _exc, flush=True)
+    _at = None
+try:
     import quarantine as _qm
 except Exception as _exc:  # quarantine routes answer 503 without it
     print("tuxwall: quarantine module unavailable: %r" % _exc, flush=True)
@@ -18253,6 +18258,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": str(exc)})
         elif path == "/api/alerts/config":
             self._send(200, {"ok": True, "config": _load_alert_config()})
+        elif path == "/api/incidents/types":
+            try:
+                self._send(*build_alert_types(identity))
+            except Exception as exc:
+                self._send(500, {"ok": False, "error": str(exc)})
         elif path == "/api/crowdsec/community-bans":
             self._send(200, build_community_bans())
         elif path == "/api/crowdsec/reporting/status":
@@ -19140,6 +19150,12 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == "/api/alerts/test":
             self._send(200, test_alert_config())
+
+        elif path == "/api/alerts/types":
+            try:
+                self._send(*save_alert_types(body, identity))
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
 
         elif path == "/api/crowdsec/blocklist/add":
             try:
@@ -22212,6 +22228,7 @@ def devices_alert_pass():
             devices, findings, _g, _r = _devices_state()
         by_dev = {d["id"]: d for d in devices or []}
         by_fid = {f.get("id"): f for f in findings or []}
+        mode_of = _alert_mode_fn() if events else None
         for ev in events[-500:]:
             typ = ev.get("type")
             dev = by_dev.get(ev.get("device")) or {}
@@ -22250,7 +22267,14 @@ def devices_alert_pass():
                        "critical" if sev == "critical" else "warning")
             else:
                 continue
+            mode = mode_of("device:" + key)
+            if mode == "off":                  # alert type switched off (3.4.3)
+                continue
             sent_keys[key] = now
+            if mode == "dashboard":            # listed in System > Alerts, no push, not rate-limited
+                _alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
+                                 "title": msg[0], "detail": msg[1]}, "device", "dashboard_only")
+                continue
             if len(window) >= DEVICE_ALERT_MAX_PER_HOUR:
                 held += 1
                 _alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
@@ -24049,9 +24073,13 @@ def save_alert_config(body):
         raise ValueError("min_severity must be info, warning or critical")
     cfg["min_severity"] = sev
     with _INCIDENT_LOCK:
-        # the device alert settings (System > Alerts > Device alerts) live in the same file
-        dev = _incident_read_json(ALERT_CONFIG_FILE, {}).get("devices")
-        out = dict(cfg, devices=dev) if isinstance(dev, dict) else cfg
+        # the device alert settings (System > Alerts > Device alerts) and the
+        # alert type modes (3.4.3) live in the same file
+        raw = _incident_read_json(ALERT_CONFIG_FILE, {})
+        out = dict(cfg)
+        for key in ("devices", "types"):
+            if isinstance(raw.get(key), dict):
+                out[key] = raw[key]
         _incident_write_json(ALERT_CONFIG_FILE, out)
     return {"ok": True, "config": cfg}
 
@@ -24130,7 +24158,98 @@ def _alert_log_push(incident, transition, result, channels=(), failed=()):
         print("[incidents] push log: %r" % (exc,), flush=True)
 
 
-def _notify_async(incident, transition, force=False, priority=None):
+# ── Alert types (3.4.3): per type "Push + dashboard" / "Dashboard only" /
+# "Off" (alert_types.py). The registry (core + device monitoring + the types
+# of every plugin that may run) is rebuilt at most every ALERT_REGISTRY_TTL.
+ALERT_REGISTRY_TTL = 60
+_ALERT_REGISTRY = {"at": 0.0, "reg": None, "index": None}
+_ALERT_REGISTRY_LOCK = threading.Lock()
+
+
+def _alert_registry_plugins():
+    """Plugins whose alert types are listed: installed, enabled and not
+    blocked (the ones the incident monitor runs)."""
+    out = []
+    for pid in _plugin_ids():
+        try:
+            if _plugin_pin_status(pid).get("state") != "ok":
+                continue
+            manifest = _plugin_load_manifest(pid)
+            if not _plugin_load_config(pid, manifest).get("enabled", True):
+                continue
+        except Exception:
+            continue
+        out.append({"id": pid, "name": str(manifest.get("name") or pid)[:80], "types": []})
+    return out
+
+
+def _alert_registry(fresh=False):
+    """-> (registry, index), or (None, None) without alert_types.py."""
+    if _at is None:
+        return None, None
+    now = time.time()
+    with _ALERT_REGISTRY_LOCK:
+        if not fresh and _ALERT_REGISTRY["reg"] is not None and now - _ALERT_REGISTRY["at"] < ALERT_REGISTRY_TTL:
+            return _ALERT_REGISTRY["reg"], _ALERT_REGISTRY["index"]
+    try:
+        units = _cs.incident_units() if _cs is not None else None
+    except Exception:
+        units = None
+    reg = _at.compose(_alert_registry_plugins(), units)
+    index = _at.Index(reg)
+    with _ALERT_REGISTRY_LOCK:
+        _ALERT_REGISTRY.update(at=now, reg=reg, index=index)
+    return reg, index
+
+
+def _alert_type_modes(raw=None):
+    if _at is None:
+        return {}
+    raw = _incident_read_json(ALERT_CONFIG_FILE, {}) if raw is None else raw
+    return _at.clean_modes(raw.get("types") if isinstance(raw, dict) else None)
+
+
+def _alert_mode_fn(cfg=None):
+    """key -> mode with one registry/config read (the incident check)."""
+    if _at is None:
+        return lambda key: "push"
+    try:
+        _reg, index = _alert_registry()
+        raw = _incident_read_json(ALERT_CONFIG_FILE, {})
+        modes = _alert_type_modes(raw)
+        cfg = cfg or _load_alert_config()
+    except Exception as exc:
+        print("[incidents] alert types: %r" % (exc,), flush=True)
+        return lambda key: "push"
+    return lambda key: _at.mode_for_key(index, key, modes, cfg)
+
+
+def _alert_gate(incident, transition, mode=None):
+    """Why a transition is not pushed, or None (push as before):
+    "dashboard_only", "type_off" (an Off type: resolved silently, device
+    alerts dropped -> "drop")."""
+    try:
+        if mode is None:
+            mode = _alert_mode_fn()((incident or {}).get("key"))
+    except Exception:
+        mode = "push"
+    if mode == "off":
+        return "drop" if transition == "device" else "type_off"
+    if mode == "dashboard":
+        return "dashboard_only"
+    return None
+
+
+def _notify_async(incident, transition, force=False, priority=None, gate=None):
+    """Push one transition. gate: the caller's _alert_gate result ("" =
+    checked, push); None = look it up here."""
+    if gate is None:
+        gate = _alert_gate(incident, transition)
+    if gate == "drop":
+        return
+    if gate:
+        _alert_log_push(incident, transition, gate)
+        return
     cfg = _load_alert_config()
     def run():
         errors = None
@@ -24157,6 +24276,51 @@ def build_alert_history(query, identity):
         log = _ah.load_log()
     out = _ah.build(items, log, query, admin=_is_admin(identity), now=time.time())
     out["retention"] = {"incidents": INCIDENT_MAX, "pushes": _ah.LOG_MAX}
+    if _at is not None:
+        try:
+            _reg, index = _alert_registry()
+            modes, cfg = _alert_type_modes(), _load_alert_config()
+            for r in out["items"]:
+                t = index.get(r["key"])
+                r["alert_type"] = {"id": t["id"], "title": t["title"],
+                                   "mode": _at.mode_of(t, modes, cfg)} if t else None
+        except Exception as exc:
+            print("[incidents] alert types: %r" % (exc,), flush=True)
+    return 200, out
+
+
+def build_alert_types(identity):
+    """GET /api/incidents/types (System > Alerts > Alert types; viewers read)."""
+    if _at is None:
+        return 503, {"ok": False, "error": "alert_types module unavailable"}
+    reg, _index = _alert_registry()
+    out = _at.view(reg, _alert_type_modes(), _load_alert_config())
+    out.update(ok=True, admin=_is_admin(identity))
+    return 200, out
+
+
+def save_alert_types(body, identity):
+    """POST /api/alerts/types {"modes": {type id: mode}} (admin)."""
+    if _at is None:
+        return 503, {"ok": False, "error": "alert_types module unavailable"}
+    reg, _index = _alert_registry(fresh=True)
+    with _INCIDENT_LOCK:
+        raw = _incident_read_json(ALERT_CONFIG_FILE, {})
+        raw = dict(raw) if isinstance(raw, dict) else {}
+        new, done = _at.apply_changes(raw.get("types"), (body or {}).get("modes"), reg)
+        if done or _at.clean_modes(raw.get("types")) != new:
+            if not raw:
+                raw = _load_alert_config()
+            if new:
+                raw["types"] = new
+            else:
+                raw.pop("types", None)
+            _incident_write_json(ALERT_CONFIG_FILE, raw)
+    user = (identity or {}).get("username") or "?"
+    for tid, old, mode in done:
+        print("[alerts] audit: %s set alert type %s: %s -> %s" % (user, tid, old, mode), flush=True)
+    out = _at.view(reg, new, _load_alert_config())
+    out.update(ok=True, admin=True, changed=[{"id": t, "from": o, "to": m} for t, o, m in done])
     return 200, out
 
 
@@ -25038,6 +25202,12 @@ def _svc_health_problems():
 def _reconcile_incidents(desired):
     now = time.time()
     opened, resolved = [], []
+    mode_of = _alert_mode_fn()
+    modes = {}
+    for key in list(desired):
+        modes[key] = mode_of(key)
+        if modes[key] == "off":           # alert type switched off: never opened
+            desired.pop(key)
     with _INCIDENT_LOCK:
         items = _load_incidents()
         active = {i.get("key"): i for i in items if i.get("status") == "active"}
@@ -25092,9 +25262,9 @@ def _reconcile_incidents(desired):
         if changed:
             _incident_write_json(INCIDENTS_FILE, {"items": _trim_incidents(items)})
     for inc in opened:
-        _notify_async(inc, "opened")
+        _notify_async(inc, "opened", gate=_alert_gate(inc, "opened", modes.get(inc["key"], "push")) or "")
     for inc in resolved:
-        _notify_async(inc, "resolved")
+        _notify_async(inc, "resolved", gate=_alert_gate(inc, "resolved", mode_of(inc.get("key"))) or "")
     return opened, resolved
 
 

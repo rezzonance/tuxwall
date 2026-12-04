@@ -351,7 +351,7 @@ def t_api():
         A._QUAR["env"] = env
         A._detect_wan_iface = lambda: "wan0"
         sent = []
-        A._notify_async = lambda inc, tr, force=False, priority=None: sent.append((inc, tr, force, priority))
+        A._notify_async = lambda inc, tr, force=False, priority=None, gate=None: sent.append((inc, tr, force, priority))
         now = time.time()
         base = {"kind": "mac", "name_source": "kea", "vendor": "", "type": "laptop", "iface": "lan0", "zone": "lan",
                 "zone_name": "LAN", "vlan": None, "first_seen": int(now - 86400 * 9), "last_seen": int(now),

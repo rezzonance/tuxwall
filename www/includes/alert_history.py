@@ -17,7 +17,9 @@ history. This module turns it into the page's rows:
               notifications off), below_threshold (under the minimum
               severity), resolved_off ("notify when resolved" off),
               no_channel (no ntfy/webhook URL), rate_limited (device alerts
-              over the hourly cap). Recorded in a bounded push log
+              over the hourly cap); 3.4.3: dashboard_only (its alert type is
+              "Dashboard only"), type_off (resolved because its type was
+              switched off), silenced (the alert was silenced). Recorded in a bounded push log
               (LOG_MAX entries, /var/lib/tuxwall/alert-log.json) by the
               notify path; incidents older than the log show no push state.
 
@@ -68,6 +70,9 @@ PUSH_LABELS = {
     "resolved_off": "Resolved pushes off",
     "no_channel": "No channel set up",
     "rate_limited": "Held back (rate limit)",
+    "dashboard_only": "Dashboard only",       # 3.4.3 alert type modes / silence
+    "type_off": "Alert type off",
+    "silenced": "Silenced",
 }
 
 

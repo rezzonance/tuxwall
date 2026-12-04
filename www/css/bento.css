@@ -3175,18 +3175,6 @@ body.light-theme .card-topglow::before { opacity: .26; }
 .alerts-check input { accent-color: var(--accent); margin: 0; }
 .alerts-actions { padding: 14px 16px 8px; }
 .alerts-note { margin: 0 16px 16px; font-size: 11.5px; line-height: 1.55; }
-.alerts-checks {
-  display: flex; flex-wrap: wrap; gap: 7px;
-  padding: 14px 16px 16px;
-}
-.alerts-checks span {
-  padding: 5px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-elev);
-  color: var(--muted);
-  font-size: 10.5px;
-}
 
 @media (max-width: 700px) {
   .incident-panel {
@@ -4210,6 +4198,49 @@ body.light-theme .is-allowed .fw-legend-pct { color: #18762b; }
 #view-system .sys-alerts-card { scroll-margin-top: 84px; }
 #view-system .sys-alerts-cfg:hover { transform: none; }
 #view-system .sys-alerts-cfg > .card-head > .muted { margin-left: auto; font-size: 12px; }
+/* Alert types (3.4.3): the history table look, one row per type, grouped by source */
+#view-system .sys-atypes-card { --sys-accent: var(--accent); }
+.sys-atypes-card .trip-hist-filters .fw-field input[type="search"] { width: 100%; min-width: 0; }
+.sys-atypes-card .sys-atypes-msg { font-size: 12px; align-self: center; }
+#sys-atypes td { vertical-align: top; }
+#sys-atypes th:nth-child(2), #sys-atypes td:nth-child(2) { width: 170px; }
+#sys-atypes th:nth-child(3), #sys-atypes td:nth-child(3) { width: 230px; }
+#sys-atypes td.sys-alert-title { white-space: normal; min-width: 240px; }
+#sys-atypes .incident-item { padding: 0; border: 0; }
+#sys-atypes .incident-item:hover { background: none; }
+#sys-atypes .incident-item-meta { white-space: normal; }
+#sys-atypes td.sys-atype-sev { white-space: normal; }
+#sys-atypes td.sys-atype-sev .trip-tag { margin: 0 4px 3px 0; }
+#sys-atypes tr.sys-atypes-group > th {
+  padding: 12px 14px 6px; text-align: left; font-size: 10.5px; font-weight: 700; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--text); background: var(--bg-elev);
+}
+#sys-atypes tr.sys-atypes-group > th .muted { margin-left: 8px; font-weight: 600; }
+#sys-atypes select.sys-atype-sel {
+  width: 100%; min-width: 0; min-height: 32px; padding: 5px 9px; border-radius: 8px;
+  background: var(--bg-elev); color: var(--text); border: 1px solid var(--border); font: inherit; font-size: 12.5px;
+  color-scheme: inherit;
+}
+#sys-atypes select.sys-atype-sel:disabled { opacity: .75; cursor: default; }
+#sys-atypes .sys-atype-note { display: block; margin-top: 4px; font-size: 11px; line-height: 1.4; }
+#sys-atypes tr.sys-atype-row.is-off .incident-item-title { color: var(--muted); }
+#sys-atypes td.trip-hist-empty { text-align: center; padding: 32px 14px; }
+#sys-atypes td.trip-hist-empty strong { display: block; font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
+#sys-atypes td.trip-hist-empty .muted { font-size: 12.5px; }
+@media (max-width: 900px) {
+  .sys-atypes-card .trip-hist-filters .fw-field,
+  .sys-atypes-card .trip-hist-filters .fw-field:first-child { flex: 1 1 100%; }
+  #view-system .sys-atypes-card > .table-wrap { margin: 0 10px 10px; overflow: visible; }
+  #sys-atypes, #sys-atypes tbody { display: block; width: 100%; min-width: 0; }
+  #sys-atypes thead { display: none; }
+  #sys-atypes tr.sys-atypes-group { display: block; }
+  #sys-atypes tr.sys-atypes-group > th { display: block; }
+  #sys-atypes tr.sys-atype-row {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px;
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+  }
+  #sys-atypes tr.sys-atype-row > td { display: block; padding: 0; border: 0; width: auto !important; min-width: 0 !important; }
+}
 /* ≤900px: rows become cards (the tripwire history pattern) */
 @media (max-width: 900px) {
   .sys-alerts-card .trip-hist-filters .fw-field,

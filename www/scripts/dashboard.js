@@ -7855,6 +7855,7 @@
     if (pane === "alerts") {
       refreshAlertsPage();
       showAlertSettings();
+      refreshAlertTypes();
     }
   }
   document.querySelectorAll("#sys-subtabs .fw-subtab").forEach((btn) => {
@@ -16567,11 +16568,12 @@
       });
     }
     bindAlertsPage();
+    bindAlertTypes();
   }
 
   // ---- System > Alerts: the incident history with filters (3.4.2) -------------
   const alertsPage = { offset: 0, limit: 50, total: 0, items: [], open: new Set(), busy: false, timer: 0 };
-  const ALERT_PUSH_CLASS = { sent: "absorb", partial: "counted", failed: "block", rate_limited: "counted" };
+  const ALERT_PUSH_CLASS = { sent: "absorb", partial: "counted", failed: "block", rate_limited: "counted", dashboard_only: "log" };
   const ALERT_STATUS_LABEL = { open: "Open", resolved: "Resolved", notice: "Push only" };
 
   function alertsEl(id) { return document.getElementById(id); }
@@ -16643,6 +16645,7 @@
     if (p.opened) add(r.kind === "notification" ? "Push" : "Push when opened", (p.opened.label || p.opened.result) + (p.opened.failed && p.opened.failed.length ? " (failed: " + p.opened.failed.join(", ") + ")" : p.opened.channels && p.opened.channels.length ? " (" + p.opened.channels.join(", ") + ")" : ""));
     if (p.resolved) add("Push when resolved", (p.resolved.label || p.resolved.result) + (p.resolved.failed && p.resolved.failed.length ? " (failed: " + p.resolved.failed.join(", ") + ")" : ""));
     if (r.push_only && r.kind !== "notification") add("Shown in the bell", "no - sent as a push only (the dashboard is unreachable while it lasts)");
+    if (r.alert_type) add("Alert type", r.alert_type.title + " · " + (ATYPE_MODE_LABEL[r.alert_type.mode] || r.alert_type.mode));
     add("Check", r.key);
     const steps = (r.steps || []).length
       ? `<div class="dev-guide incident-item-guide"><p class="dev-guide-h"><b>What to do</b></p><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>`
@@ -16740,7 +16743,7 @@
     const ackAll = alertsEl("sys-alerts-ack-all");
     if (ackAll) ackAll.hidden = !isAdminUser() || !c.unacknowledged;
     const settings = alertsEl("sys-alerts-settings");
-    if (settings) settings.hidden = !isAdminUser();
+    if (settings) settings.hidden = false;
     const st = alertsEl("sys-alerts-status");
     const notice = st && st.querySelector('option[value="notice"]');
     if (notice) notice.hidden = !isAdminUser();
@@ -16799,6 +16802,118 @@
       renderAlertsRows();
       const row = Array.from(body.querySelectorAll("tr.sys-alert-row")).find((x) => x.dataset.id === id);
       if (row && ev.target.closest(".trip-more-btn")) row.querySelector(".trip-more-btn").focus();
+    });
+  }
+
+  // ---- System > Alerts > Alert types (3.4.3): one row per kind of alert, its mode ----
+  const alertTypes = { data: null, busy: false, timer: 0 };
+  const ATYPE_MODE_LABEL = { push: "Push + dashboard", dashboard: "Dashboard only", off: "Off" };
+
+  async function refreshAlertTypes() {
+    const body = alertsEl("sys-atypes-body");
+    if (!body || alertTypes.busy || !state.authed) return;
+    alertTypes.busy = true;
+    let d = null;
+    try { d = await fetchJSON("/api/incidents/types"); } catch (_) { d = null; }
+    alertTypes.busy = false;
+    if (!d || !d.ok) {
+      if (!alertTypes.data) body.innerHTML = `<tr><td colspan="3" class="empty">The alert types could not be read.</td></tr>`;
+      return;
+    }
+    alertTypes.data = d;
+    renderAlertTypes();
+  }
+
+  function atypeRow(t, admin) {
+    const sevs = t.severities || [];
+    const top = sevs[sevs.length - 1] || "warning";
+    const tags = sevs.map((x) => `<span class="trip-tag trip-tag-quiet">${esc(INCIDENT_SEV_LABEL[x] || x)}</span>`).join("");
+    const opts = ["push", "dashboard", "off"].filter((m) => m !== "off" || t.can_off || t.mode === "off")
+      .map((m) => `<option value="${m}"${m === t.mode ? " selected" : ""}>${esc(ATYPE_MODE_LABEL[m])}</option>`).join("");
+    const notes = [];
+    if (t.fixed) notes.push("Set with “Push when the web server (nginx) is down” above");
+    else if (!t.can_off) notes.push("Safety alert: can be kept off the phone, not switched off");
+    if (t.below_min) notes.push("Under the minimum severity: not pushed");
+    if (t.customised) notes.push("Default: " + (ATYPE_MODE_LABEL[t.default] || t.default));
+    const dis = !admin || t.fixed ? " disabled" : "";
+    return `<tr class="sys-atype-row${t.mode === "off" ? " is-off" : ""}" data-id="${esc(t.id)}" data-mode="${esc(t.mode)}">
+        <td class="sys-alert-title"><div class="incident-item" data-sev="${esc(top)}"><span class="incident-dot" aria-hidden="true"></span><div class="incident-item-copy"><div class="incident-item-title">${esc(t.title)}</div><div class="incident-item-meta">${esc(t.description)}</div></div></div></td>
+        <td class="sys-atype-sev">${tags}</td>
+        <td class="sys-atype-mode"><select class="sys-atype-sel" data-atype="${esc(t.id)}" aria-label="${esc("Mode: " + t.title)}"${dis}>${opts}</select>${notes.length ? `<span class="sys-atype-note muted">${esc(notes.join(" · "))}</span>` : ""}</td>
+      </tr>`;
+  }
+
+  function renderAlertTypes() {
+    const d = alertTypes.data;
+    const body = alertsEl("sys-atypes-body");
+    if (!d || !body) return;
+    const v = (id) => (alertsEl(id) || {}).value || "";
+    const srcSel = alertsEl("sys-atypes-src");
+    if (srcSel) {
+      const cur = srcSel.value;
+      srcSel.innerHTML = `<option value="">All sources</option>` +
+        (d.groups || []).map((g) => `<option value="${esc(g.id)}">${esc(g.label)}</option>`).join("");
+      srcSel.value = (d.groups || []).some((g) => g.id === cur) ? cur : "";
+    }
+    const q = v("sys-atypes-q").trim().toLowerCase(), src = v("sys-atypes-src"), mf = v("sys-atypes-mode");
+    const admin = !!d.admin && isAdminUser();
+    const keep = (t) => (!src || t.source === src) &&
+      (!mf || (mf === "custom" ? t.customised : t.mode === mf)) &&
+      (!q || [t.title, t.description, t.source_label, t.id].join(" ").toLowerCase().includes(q));
+    let html = "";
+    (d.groups || []).forEach((g) => {
+      const rows = (d.types || []).filter((t) => t.source === g.id && keep(t));
+      if (!rows.length) return;
+      html += `<tr class="sys-atypes-group"><th colspan="3">${esc(g.label)}<span class="muted">${rows.length}</span></th></tr>` +
+        rows.map((t) => atypeRow(t, admin)).join("");
+    });
+    body.innerHTML = html ||
+      `<tr><td colspan="3" class="empty trip-hist-empty"><strong>No alert types match</strong><span class="muted">Clear the search or widen the source / mode filter.</span></td></tr>`;
+    const all = d.types || [];
+    const changed = all.filter((t) => t.customised).length;
+    const chip = alertsEl("sys-atypes-chip");
+    if (chip) chip.textContent = `${all.length} types` + (changed ? ` · ${changed} changed` : "");
+    const msg = alertsEl("sys-atypes-msg");
+    if (msg && !admin && !msg.textContent) msg.textContent = "Read-only: an admin can change the modes";
+  }
+
+  async function saveAlertType(sel) {
+    const d = alertTypes.data;
+    const t = d && (d.types || []).find((x) => x.id === sel.dataset.atype);
+    if (!t) return;
+    const mode = sel.value;
+    const msg = alertsEl("sys-atypes-msg");
+    if (mode === "off" && !(await (window.twConfirm || window.confirm)(`Switch off "${t.title}"? The router stops raising it; an open one closes without a push.`))) {
+      sel.value = t.mode;
+      return;
+    }
+    sel.disabled = true;
+    if (msg) msg.textContent = "Saving…";
+    try {
+      const r = await postJSON("/api/alerts/types", { modes: { [t.id]: mode } });
+      if (!r.ok) throw new Error(r.error || "Not saved");
+      alertTypes.data = Object.assign({}, r, { admin: true });
+      renderAlertTypes();
+      if (msg) msg.textContent = `Saved: ${t.title} → ${ATYPE_MODE_LABEL[mode] || mode}`;
+    } catch (err) {
+      sel.value = t.mode;
+      sel.disabled = false;
+      if (msg) msg.textContent = err.message;
+    }
+  }
+
+  function bindAlertTypes() {
+    const body = alertsEl("sys-atypes-body");
+    if (!body) return;
+    ["sys-atypes-src", "sys-atypes-mode"].forEach((id) => {
+      const el = alertsEl(id);
+      if (el) el.addEventListener("change", renderAlertTypes);
+    });
+    const q = alertsEl("sys-atypes-q");
+    if (q) q.addEventListener("input", () => { clearTimeout(alertTypes.timer); alertTypes.timer = setTimeout(renderAlertTypes, 200); });
+    body.addEventListener("change", (ev) => {
+      const sel = ev.target.closest("select.sys-atype-sel");
+      if (sel) saveAlertType(sel);
     });
   }
 

@@ -479,6 +479,27 @@ def main():
           and "tw:alerts-pane" in m.group(1), "alert settings: admin-only card, loaded when the pane shows")
     check('"tw:alerts-pane"' in read(DEVJS) and '#settings-subtabs [data-settings-pane]")' not in read(DEVJS),
           "devices.js loads the device alert settings with System > Alerts")
+
+    # 3.4.3 Alert types: the registry-driven table replaces the static "Monitored checks" list
+    check("Monitored checks" not in html and "alerts-checks" not in html
+          and not any(".alerts-checks" in read(os.path.join(CSS_DIR, n)) for n in os.listdir(CSS_DIR) if n.endswith(".css")),
+          "no static Monitored checks list (HTML/CSS)")
+    for i in ("sys-atypes-card", "sys-atypes-chip", "sys-atypes-q", "sys-atypes-src", "sys-atypes-mode",
+              "sys-atypes", "sys-atypes-body", "sys-atypes-msg"):
+        check(i in ids and sec is not None and sec in ids[i].ancestors(), "#%s in the System > Alerts settings" % i)
+    check({"card", "svc-card", "trip-hist-card"} <= set((ids.get("sys-atypes-card") or Node("x", {}, None, 0)).cls()),
+          "Alert types card reuses the System card + history table components")
+    check(not (ids.get("sys-atypes-card") and "hidden" in ids["sys-atypes-card"].attrs),
+          "Alert types card is shown to viewers too (read-only)")
+    m = re.search(r"function setSysTab\(pane\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and "refreshAlertTypes();" in m.group(1), "setSysTab loads the alert types")
+    check('fetchJSON("/api/incidents/types")' in dash and '"/api/incidents/types"' in api,
+          "Alert types read GET /api/incidents/types (routed)")
+    check('postJSON("/api/alerts/types"' in dash and '"/api/alerts/types"' in api,
+          "mode changes POST /api/alerts/types (routed)")
+    m = re.search(r"function atypeRow\(t, admin\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and '!admin || t.fixed ? " disabled" : ""' in m.group(1), "mode select disabled for viewers")
+    check("settings.hidden = false;" in dash, "the Alert settings button is shown to viewers too")
     check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
           "Alerts page reads GET /api/incidents/history (routed)")
     check("els.incidentSettings.hidden" not in dash, "the bell's All alerts button is shown to viewers too")

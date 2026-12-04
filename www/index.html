@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=202612040129">
   <link rel="stylesheet" href="/css/polish.css?v=202612040123">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202612041800">
+  <link rel="stylesheet" href="/css/bento.css?v=202612041806">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
@@ -3247,24 +3247,32 @@
         <p class="muted alerts-note">Device alerts use the notification channels above (they need "Send external notifications") but not its minimum severity. At most 10 detection alerts per hour; the same finding is announced once a day unless it gets worse. "Mark as expected" on a finding stops its alerts.</p>
       </div>
 
-      <div class="card card-wide svc-card sys-alerts-cfg" data-state="idle">
-        <div class="card-head"><span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg></span><h2>Monitored checks</h2><span class="muted">Every 30 seconds</span></div>
-        <div class="alerts-checks">
-          <span>WAN default route / link</span>
-          <span>LAN link</span>
-          <span>Configured VLAN links</span>
-          <span>Unbound DNS service</span>
-          <span>Kea DHCP service</span>
-          <span>CrowdSec + firewall bouncer</span>
-          <span>Root filesystem usage</span>
-          <span>Memory usage</span>
-          <span>CPU temperature</span>
-          <span>Port ownership conflicts (any process on a Tuxwall port)</span>
-          <span>Unexpected WAN-reachable services</span>
-          <span>AIDE integrity freshness</span>
-          <span>System backup freshness</span>
-          <span>NAT masquerade health</span>
+      <div class="card card-wide svc-card trip-hist-card sys-alerts-cfg sys-atypes-card" id="sys-atypes-card" data-state="idle">
+        <div class="card-head">
+          <span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/></svg></span>
+          <h2>Alert types</h2>
+          <span class="sys-card-chip" id="sys-atypes-chip" role="status" aria-live="polite">—</span>
         </div>
+        <div class="card-toolbar trip-hist-filters sys-atypes-filters">
+          <label class="fw-field"><span>Search</span><input type="search" id="sys-atypes-q" placeholder="Alert or description" autocomplete="off" spellcheck="false"></label>
+          <label class="fw-field"><span>Source</span><select id="sys-atypes-src"><option value="">All sources</option></select></label>
+          <label class="fw-field"><span>Mode</span><select id="sys-atypes-mode">
+            <option value="">All modes</option>
+            <option value="push">Push + dashboard</option>
+            <option value="dashboard">Dashboard only</option>
+            <option value="off">Off</option>
+            <option value="custom">Changed from the default</option>
+          </select></label>
+          <span class="toolbar-spacer"></span>
+          <span class="muted sys-atypes-msg" id="sys-atypes-msg" role="status" aria-live="polite"></span>
+        </div>
+        <div class="table-wrap">
+          <table id="sys-atypes" class="trip-hist">
+            <thead><tr><th>Alert</th><th>Severity</th><th>Mode</th></tr></thead>
+            <tbody id="sys-atypes-body"><tr><td colspan="3" class="empty">Loading &hellip;</td></tr></tbody>
+          </table>
+        </div>
+        <p class="muted alerts-note"><b>Push + dashboard</b>: the alert opens in the bell and here and is pushed through the channels above (alerts under the minimum severity are not pushed). <b>Dashboard only</b>: it opens in the bell and here, without a push. <b>Off</b>: the router does not raise it at all; an open one closes without a push. Some safety alerts can be kept off the phone but not switched off. Installed plugins add their own alerts; a plugin's alerts are listed while it is installed and enabled. The checks run every 30 seconds.</p>
       </div>
       </div>
       </div>
@@ -4268,7 +4276,7 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202612041800"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202612041800"></script>
+<script src="/scripts/dashboard.js?v=202612041806"></script>
 <script src="/scripts/enhance.js?v=202612041800"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>

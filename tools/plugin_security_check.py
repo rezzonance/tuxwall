@@ -412,7 +412,7 @@ def t_plugin_incidents():
     pushes = []
     try:
         mod.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
-        mod._notify_async = lambda inc, event: pushes.append((event, inc["key"]))
+        mod._notify_async = lambda inc, event, **kw: pushes.append((event, inc["key"]))
         mod.PLUGIN_INCIDENT_TIMEOUT = 2
         os.makedirs(mod.PLUGINS_DIR)
         ma, mb = os.path.join(tmp, "alpha.runs"), os.path.join(tmp, "beta.runs")
