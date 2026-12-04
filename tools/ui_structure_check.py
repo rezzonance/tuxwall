@@ -392,6 +392,31 @@ def main():
           "fetchJSON: server error text for 4xx (not 401/404), status kept on the Error")
     check('err.message.includes("HTTP 404")' in dash, "the RPZ 404 probe still sees \"HTTP 404\"")
 
+    # 3.4.1 Traffic Shaping: a fourth Bandwidth sub-tab (after Clients), gone from System; old links redirect
+    bw_tabs = [n.attrs.get("data-bw-pane") for n in (ids["bw-subtabs"].children if "bw-subtabs" in ids else [])
+               if "fw-subtab" in n.cls()]
+    check(bw_tabs == ["interfaces", "top", "clients", "shaping"], "Bandwidth sub-tabs in order: %r" % bw_tabs)
+    check(re.search(r'data-bw-pane="shaping">Traffic Shaping</button>', html), "Bandwidth tab label \"Traffic Shaping\"")
+    spane = [n for n in t.root.walk() if n.attrs.get("data-bw-pane") == "shaping" and "fw-pane" in n.cls()]
+    check(len(spane) == 1 and "view-bandwidth" in ids and ids["view-bandwidth"] in spane[0].ancestors(),
+          "one Traffic Shaping pane inside Bandwidth")
+    for i in ("sqm-card", "sqm-status", "sqm-status-note", "sqm-wan", "sqm-down", "sqm-up", "sqm-drops", "sqm-down-in",
+              "sqm-up-in", "sqm-apply", "sqm-test", "sqm-hint", "sqm-test-box", "sqm-test-stage", "sqm-test-result"):
+        check(i in ids and spane and spane[0] in ids[i].ancestors(), "#%s lives in Bandwidth > Traffic Shaping" % i)
+    check(not [n for n in t.root.walk() if n.attrs.get("data-sys-pane") == "shaping"],
+          "System: the Traffic Shaping sub-tab and pane are gone")
+    check("#view-system .sqm-note" not in html and "#view-bandwidth .sqm-note" in html,
+          "SQM note styling scoped to Bandwidth")
+    m = re.search(r"function setBwTab\(pane\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and 'if (pane === "shaping") refreshSqm();' in m.group(1), "setBwTab refreshes SQM when opened")
+    m = re.search(r"async function refreshSystem\(\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and "refreshSqm" not in m.group(1) and "if (sqmVisible()) refreshSqm();" in dash,
+          "SQM is polled only while its Bandwidth sub-tab is open")
+    check('"system/shaping": "bandwidth/shaping"' in enh and 'if (initial === "system/shaping") initial = "bandwidth";' in dash,
+          "old #system/shaping links land on Bandwidth > Traffic Shaping")
+    check("System > Traffic Shaping" not in api and "System → Traffic Shaping" not in read(os.path.join(ROOT, "README.md")),
+          "no \"System > Traffic Shaping\" pointer left (API sqm.conf header, README)")
+
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):

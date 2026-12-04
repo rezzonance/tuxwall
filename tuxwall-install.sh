@@ -1591,9 +1591,9 @@ step_post() {
 
     local sqm_wan="${WAN:-$DEF_IF}"
     if [[ ! -f /etc/tuxwall/sqm.conf && -n $sqm_wan ]]; then
-        printf '%s\n' '# TuxWall SQM rates (Mbit). Managed by System > Traffic Shaping.' \
+        printf '%s\n' '# TuxWall SQM rates (Mbit). Managed by Bandwidth > Traffic Shaping.' \
             "WAN=$sqm_wan" 'UP_RATE=95mbit' 'DOWN_RATE=920mbit' >/etc/tuxwall/sqm.conf
-        info "Traffic shaping seeded for $sqm_wan (off until enabled in System → Traffic Shaping)"
+        info "Traffic shaping seeded for $sqm_wan (off until enabled in Bandwidth → Traffic Shaping)"
     fi
 
     # nginx: the packaged vhost is host neutral since 3.3.3 (its LAN/VPN

@@ -2680,6 +2680,7 @@
         <button class="fw-subtab active" type="button" data-bw-pane="interfaces">Interfaces</button>
         <button class="fw-subtab" type="button" data-bw-pane="top">Top Downloaders</button>
         <button class="fw-subtab" type="button" data-bw-pane="clients">Clients</button>
+        <button class="fw-subtab" type="button" data-bw-pane="shaping">Traffic Shaping</button>
         <span class="fw-subtabs-fill"></span>
       </div>
 
@@ -2943,34 +2944,18 @@
       </div>
       </div>
 
-      <p class="muted bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>
-    </section>
-    <section id="view-system" class="view" hidden>
-
-      <div class="page-hero" data-hero="system">
-        <div class="page-hero-copy">
-          <span class="page-hero-kicker">System</span>
-          <h2 class="page-hero-title">The machine underneath</h2>
-          <p class="page-hero-sub">Services, resources and uptime for the router.</p>
-        </div>
-        <img class="page-hero-art" src="/css/heroes/system.webp" alt="" loading="lazy" decoding="async">
-      </div>
+      <!-- ── Pane: Traffic Shaping (moved from System in 3.4.1) ──────────── -->
+      <div class="fw-pane" data-bw-pane="shaping" hidden>
       <style>
-        /* Fix margins for system page cards */
-        #view-system .card-wide {
+        #view-bandwidth .sys-sqm-card {
+          position: relative;
           margin-bottom: 18px;
         }
-        #view-system .bl-note,
-        #view-system .sqm-note {
+        #view-bandwidth .sqm-note {
           padding: 12px 16px;
           margin: 0;
         }
-        
-        /* Traffic Shaping Card */
-        .sys-sqm-card {
-          position: relative;
-        }
-        
+
         /* Traffic Shaping Status Indicators */
         .sqm-status-dot {
           display: inline-block;
@@ -3008,12 +2993,7 @@
           0%, 100% { opacity: 1; transform: scale(1); }
           50% { opacity: 0.5; transform: scale(1.15); }
         }
-        
-        /* DHCP Pools Card */
-        .sys-dhcp-card {
-          position: relative;
-        }
-        
+
         /* Cache items enhancement */
         .sys-cache-item {
           transition: transform 0.2s ease, background 0.2s ease;
@@ -3024,9 +3004,7 @@
           transform: translateY(-2px);
           background: rgba(79, 140, 255, 0.05);
         }
-        
 
-        
         /* Arrows for traffic indicators */
         .sys-arrow {
           display: inline-block;
@@ -3043,11 +3021,89 @@
           color: #3fb950;
           text-shadow: 0 0 8px rgba(63, 185, 80, 0.6);
         }
-        
-
         @keyframes sys-arrow-pulse {
           0%, 100% { transform: translateY(0); opacity: 1; }
           50% { transform: translateY(-3px); opacity: 0.7; }
+        }
+      </style>
+      <div class="card-grid">
+        <div class="card card-wide sys-sqm-card" id="sqm-card">
+          <div class="card-head sqm-head">
+            <span class="sqm-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 13 4.2-4.2"/><circle cx="12" cy="13" r="1"/><path d="M4 20h16"/></svg></span>
+            <div class="sqm-head-copy">
+              <h2>Traffic Shaping <span class="muted">CAKE SQM</span></h2>
+              <span class="muted" id="sqm-status-note">Loading…</span>
+            </div>
+            <span class="sqm-state"><span id="sqm-status">—</span></span>
+          </div>
+          <div class="sqm-stats cache-grid">
+            <div class="cache-item sys-cache-item">
+              <span>WAN</span>
+              <b id="sqm-wan">—</b>
+            </div>
+            <div class="cache-item sys-cache-item">
+              <span>
+                <span class="sys-arrow sys-arrow-down">↓</span>
+                Download cap
+              </span>
+              <b id="sqm-down">—</b>
+            </div>
+            <div class="cache-item sys-cache-item">
+              <span>
+                <span class="sys-arrow sys-arrow-up">↑</span>
+                Upload cap
+              </span>
+              <b id="sqm-up">—</b>
+            </div>
+            <div class="cache-item sys-cache-item">
+              <span>Ingress drops</span>
+              <b id="sqm-drops">—</b>
+            </div>
+          </div>
+          <div class="card-toolbar bl-toolbar sqm-form">
+            <label class="muted" for="sqm-down-in">Down (Mbps)</label>
+            <input type="number" id="sqm-down-in" min="1" max="10000" autocomplete="off">
+            <label class="muted" for="sqm-up-in">Up (Mbps)</label>
+            <input type="number" id="sqm-up-in" min="1" max="10000" autocomplete="off">
+            <button id="sqm-apply" class="btn btn-primary" type="button">Apply</button>
+            <span class="toolbar-spacer"></span>
+            <button id="sqm-test" class="btn" type="button" title="Briefly removes shaping, runs Ookla speedtest, then restores shaping">Run speedtest</button>
+            <span class="muted" id="sqm-hint"></span>
+          </div>
+          <div id="sqm-test-box" hidden>
+            <p class="muted" id="sqm-test-stage"></p>
+            <div id="sqm-test-result"></div>
+          </div>
+          <p class="muted bl-note sqm-note">Shape to ~93% of measured line speed so CAKE engages before ISP buffers do. If measured speed is far below your plan (e.g. ~960 Mbps on a 2 Gbps plan), the ISP may have provisioned the wrong tier — fix that before raising caps.</p>
+        </div>
+      </div>
+      </div>
+
+      <p class="muted bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>
+    </section>
+    <section id="view-system" class="view" hidden>
+
+      <div class="page-hero" data-hero="system">
+        <div class="page-hero-copy">
+          <span class="page-hero-kicker">System</span>
+          <h2 class="page-hero-title">The machine underneath</h2>
+          <p class="page-hero-sub">Services, resources and uptime for the router.</p>
+        </div>
+        <img class="page-hero-art" src="/css/heroes/system.webp" alt="" loading="lazy" decoding="async">
+      </div>
+      <style>
+        /* Fix margins for system page cards */
+        #view-system .card-wide {
+          margin-bottom: 18px;
+        }
+        #view-system .bl-note {
+          padding: 12px 16px;
+          margin: 0;
+        }
+        
+        /* DHCP Pools Card */
+        .sys-dhcp-card {
+          position: relative;
         }
         
         /* Table enhancement for DHCP pools */
@@ -3142,7 +3198,6 @@
       <!-- OPNsense-style sub-tabs -->
       <div class="fw-subtabs" id="sys-subtabs">
         <button class="fw-subtab active" type="button" data-sys-pane="status">Status</button>
-        <button class="fw-subtab" type="button" data-sys-pane="shaping">Traffic Shaping</button>
         <button class="fw-subtab" type="button" data-sys-pane="maintenance">Maintenance</button>
         <button class="fw-subtab" type="button" data-sys-pane="plugins">Plugins</button>
         <span class="fw-subtabs-fill"></span>
@@ -3204,61 +3259,6 @@
               <tbody></tbody>
             </table>
           </div>
-        </div>
-      </div>
-      </div>
-
-      <!-- ── Pane: Traffic Shaping ─────────────────────────────────────── -->
-      <div class="fw-pane" data-sys-pane="shaping" hidden>
-      <div class="card-grid">
-        <div class="card card-wide sys-sqm-card" id="sqm-card">
-          <div class="card-head sqm-head">
-            <span class="sqm-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 13 4.2-4.2"/><circle cx="12" cy="13" r="1"/><path d="M4 20h16"/></svg></span>
-            <div class="sqm-head-copy">
-              <h2>Traffic Shaping <span class="muted">CAKE SQM</span></h2>
-              <span class="muted" id="sqm-status-note">Loading…</span>
-            </div>
-            <span class="sqm-state"><span id="sqm-status">—</span></span>
-          </div>
-          <div class="sqm-stats cache-grid">
-            <div class="cache-item sys-cache-item">
-              <span>WAN</span>
-              <b id="sqm-wan">—</b>
-            </div>
-            <div class="cache-item sys-cache-item">
-              <span>
-                <span class="sys-arrow sys-arrow-down">↓</span>
-                Download cap
-              </span>
-              <b id="sqm-down">—</b>
-            </div>
-            <div class="cache-item sys-cache-item">
-              <span>
-                <span class="sys-arrow sys-arrow-up">↑</span>
-                Upload cap
-              </span>
-              <b id="sqm-up">—</b>
-            </div>
-            <div class="cache-item sys-cache-item">
-              <span>Ingress drops</span>
-              <b id="sqm-drops">—</b>
-            </div>
-          </div>
-          <div class="card-toolbar bl-toolbar sqm-form">
-            <label class="muted" for="sqm-down-in">Down (Mbps)</label>
-            <input type="number" id="sqm-down-in" min="1" max="10000" autocomplete="off">
-            <label class="muted" for="sqm-up-in">Up (Mbps)</label>
-            <input type="number" id="sqm-up-in" min="1" max="10000" autocomplete="off">
-            <button id="sqm-apply" class="btn btn-primary" type="button">Apply</button>
-            <span class="toolbar-spacer"></span>
-            <button id="sqm-test" class="btn" type="button" title="Briefly removes shaping, runs Ookla speedtest, then restores shaping">Run speedtest</button>
-            <span class="muted" id="sqm-hint"></span>
-          </div>
-          <div id="sqm-test-box" hidden>
-            <p class="muted" id="sqm-test-stage"></p>
-            <div id="sqm-test-result"></div>
-          </div>
-          <p class="muted bl-note sqm-note">Shape to ~93% of measured line speed so CAKE engages before ISP buffers do. If measured speed is far below your plan (e.g. ~960 Mbps on a 2 Gbps plan), the ISP may have provisioned the wrong tier — fix that before raising caps.</p>
         </div>
       </div>
       </div>
@@ -4358,8 +4358,8 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202611282230"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202612032317"></script>
-<script src="/scripts/enhance.js?v=202611280850"></script>
+<script src="/scripts/dashboard.js?v=202612032319"></script>
+<script src="/scripts/enhance.js?v=202612032319"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
 <script src="/scripts/interfaces.js?v=202611280850"></script>

@@ -8028,7 +8028,13 @@
     } catch (err) {
       showBanner(true, "System info error: " + err.message);
     }
-    refreshSqm();
+  }
+
+  // Traffic Shaping lives on Bandwidth (moved from System in 3.4.1): its
+  // status is read while that sub-tab is open
+  function sqmVisible() {
+    const pane = document.querySelector('#view-bandwidth .fw-pane[data-bw-pane="shaping"]');
+    return state.activeView === "bandwidth" && !!pane && !pane.hidden;
   }
 
   async function refreshSqm() {
@@ -10804,6 +10810,7 @@
       p.hidden = p.dataset.bwPane !== pane;
     });
     if (pane === "interfaces" && state.bwData) renderBandwidth(state.bwData);
+    if (pane === "shaping") refreshSqm();
   }
   document.querySelectorAll("#bw-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setBwTab(btn.dataset.bwPane));
@@ -12810,6 +12817,7 @@
         refreshBlocklists();
         refreshSystem();
         refreshServices();
+        if (sqmVisible()) refreshSqm();
       }
     }, REFRESH_MS);
     if (state.bwTimer) clearInterval(state.bwTimer);
@@ -14278,7 +14286,10 @@
         refreshCrowdsec();
         refreshCustomBlocklist();
       }
-      if (view === "bandwidth") refreshBandwidth();
+      if (view === "bandwidth") {
+        refreshBandwidth();
+        if (sqmVisible()) refreshSqm();
+      }
       if (view === "blocklists") refreshBlocklists();
       if (view === "system") {
         refreshSystem();
@@ -16186,6 +16197,8 @@
     });
 
     let initial = (location.hash || "").replace("#", "");
+    // System > Traffic Shaping moved to Bandwidth (3.4.1); enhance.js opens the sub-tab
+    if (initial === "system/shaping") initial = "bandwidth";
     let storedView = "";
     try { storedView = localStorage.getItem("tuxwall.view") || ""; } catch (_) { }
     if (!initial) initial = storedView || "overview";

@@ -14876,7 +14876,7 @@ def save_sqm_conf(conf):
     os.makedirs(os.path.dirname(SQM_CONF), exist_ok=True)
     tmp = SQM_CONF + ".tmp"
     with open(tmp, "w") as f:
-        f.write("# TuxWall SQM rates (Mbit). Managed by dashboard System > Traffic Shaping.\n")
+        f.write("# TuxWall SQM rates (Mbit). Managed by dashboard Bandwidth > Traffic Shaping.\n")
         f.write("WAN=%s\n" % conf.get("wan", SQM_DEFAULTS["wan"]))
         f.write("UP_RATE=%dmbit\n" % int(conf["up_mbit"]))
         f.write("DOWN_RATE=%dmbit\n" % int(conf["down_mbit"]))

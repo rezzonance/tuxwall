@@ -6,7 +6,7 @@
 # Shipped in the package since 3.3.5 (before: tuxwall-install.sh only, so
 # apt installs had no script and the dashboard said "SQM script missing").
 # Every per-box value comes from config, never from this file:
-#   /etc/tuxwall/sqm.conf        WAN=, UP_RATE=, DOWN_RATE= (System > Traffic Shaping)
+#   /etc/tuxwall/sqm.conf        WAN=, UP_RATE=, DOWN_RATE= (Bandwidth > Traffic Shaping)
 #   /etc/tuxwall/interfaces.json the WAN role, when sqm.conf names no WAN
 #
 # Usage: tuxwall-sqm.sh [--dry-run]
@@ -43,7 +43,7 @@ if [ -r /etc/tuxwall/interfaces.json ]; then
     [ -n "$_w" ] && WAN="$_w"
 fi
 
-# Dashboard-managed override: System > Traffic Shaping writes /etc/tuxwall/sqm.conf
+# Dashboard-managed override: Bandwidth > Traffic Shaping writes /etc/tuxwall/sqm.conf
 # (WAN=, UP_RATE=, DOWN_RATE=). Values there win over the defaults above.
 SQM_CONF="/etc/tuxwall/sqm.conf"
 if [ -r "$SQM_CONF" ]; then
