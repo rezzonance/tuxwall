@@ -460,17 +460,32 @@ def _write_reload_kea(data):
         raise KeaConfigRejected("%s - previous config restored, nothing changed" % exc)
 
 
+RESERVATION_MAC_ERROR = ("Invalid MAC address — expected format aa:bb:cc:dd:ee:ff "
+                         "(AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff and aabbccddeeff are accepted too)")
+_MAC_FORMS = (re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$"), re.compile(r"^[0-9a-f]{2}(-[0-9a-f]{2}){5}$"),
+              re.compile(r"^[0-9a-f]{4}(\.[0-9a-f]{4}){2}$"), re.compile(r"^[0-9a-f]{12}$"))
+
+
+def _normalize_mac(raw):
+    """aa:bb:cc:dd:ee:ff from the usual spellings (colons, dashes, Cisco
+    dots, bare hex; any case; surrounding spaces, quotes or backticks as
+    pasted from chats/docs), else None."""
+    s = str(raw or "").strip().strip("`'\"\u2018\u2019\u201c\u201d").strip().lower()
+    if not any(f.match(s) for f in _MAC_FORMS):
+        return None
+    h = re.sub(r"[^0-9a-f]", "", s)
+    return ":".join(h[i:i + 2] for i in range(0, 12, 2))
+
+
 def _validate_reservation(ip, mac, hostname, existing_id=None):
-    """Return error string or None."""
+    """Return error string or None (mac: already normalised)."""
     try:
         ipaddress.IPv4Address(ip)
     except ValueError:
         return f"Invalid IP address: {ip}"
 
-    # Normalise MAC
-    mac_norm = mac.lower().strip()
-    if not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac_norm):
-        return "Invalid MAC address — expected format aa:bb:cc:dd:ee:ff"
+    if not mac or not re.match(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac):
+        return RESERVATION_MAC_ERROR
 
     if hostname and not re.match(r"^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?$", hostname):
         return "Invalid hostname — letters, numbers and hyphens only"
@@ -508,7 +523,7 @@ def build_reservations():
 
 def add_reservation(body):
     ip       = (body.get("ip") or "").strip()
-    mac      = (body.get("mac") or "").strip().lower()
+    mac      = _normalize_mac(body.get("mac")) or ""
     hostname = (body.get("hostname") or "").strip()
 
     err = _validate_reservation(ip, mac, hostname)
@@ -548,12 +563,12 @@ def add_reservation(body):
         target.setdefault("reservations", []).append(entry)
         _write_reload_kea(kea)
 
-    return build_reservations()
+    return dict(build_reservations(), mac=mac)
 
 
 def edit_reservation(body):
     res_id   = (body.get("id") or "").strip()
-    mac      = (body.get("mac") or "").strip().lower()
+    mac      = _normalize_mac(body.get("mac")) or ""
     hostname = (body.get("hostname") or "").strip()
 
     if not res_id:
@@ -594,7 +609,7 @@ def edit_reservation(body):
 
         _write_reload_kea(kea)
 
-    return build_reservations()
+    return dict(build_reservations(), mac=mac)
 
 
 def delete_reservation(body):

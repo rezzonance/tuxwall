@@ -328,11 +328,30 @@ try:
     o = {x["name"]: x["data"] for x in K.read(path)["Dhcp4"]["option-data"]}
     check(o == opts, "strings with // and # survive the rewrite")
     rid = [x["id"] for x in r["reservations"] if x["ip"] == "192.168.100.51"][0]
+    check(r.get("mac") == "aa:bb:cc:dd:ee:02" and
+          [x["mac"] for x in r["reservations"] if x["ip"] == "192.168.100.51"] == ["aa:bb:cc:dd:ee:02"],
+          "add_reservation stores and returns the normalised MAC")
     r = A.edit_reservation({"id": rid, "mac": "aa:bb:cc:dd:ee:03", "hostname": "renamed"})
     check([x["hostname"] for x in r["reservations"] if x["ip"] == "192.168.100.51"] == ["renamed"], "edit_reservation")
+    # 3.4.1: MAC spellings people paste are normalised; anything else -> the clear message, file unchanged
+    for raw in ("AA-BB-CC-DD-EE-04", "aabb.ccdd.ee04", "AABBCCDDEE04", "  `aa:bb:cc:dd:ee:04`  ", '"AA:BB:CC:DD:EE:04"',
+                "\u201caa-bb-cc-dd-ee-04\u201d"):
+        r = A.edit_reservation({"id": rid, "mac": raw, "hostname": "renamed"})
+        check(r.get("mac") == "aa:bb:cc:dd:ee:04" and
+              [x["mac"] for x in r["reservations"] if x["ip"] == "192.168.100.51"] == ["aa:bb:cc:dd:ee:04"],
+              "edit_reservation normalises %r (%r)" % (raw, r.get("mac")))
+    n_reloads = len(reloads)
+    for raw in ("aa:bb:cc:dd:ee", "aa:bb-cc:dd:ee:ff", "zz:bb:cc:dd:ee:ff", "aa bb cc dd ee ff", "aabbccddeeff00", "",
+                "aa:bb:cc:dd:ee:ff; rm"):
+        err = raises(lambda: A.edit_reservation({"id": rid, "mac": raw}))
+        check(isinstance(err, ValueError) and str(err) == A.RESERVATION_MAC_ERROR, "edit refuses %r" % raw)
+        err = raises(lambda: A.add_reservation({"ip": "192.168.100.52", "mac": raw}))
+        check(isinstance(err, ValueError) and "expected format aa:bb:cc:dd:ee:ff" in str(err), "add refuses %r" % raw)
+    check(len(reloads) == n_reloads, "refused MACs never write or reload Kea")
     r = A.delete_reservation({"id": rid})
-    check([x["ip"] for x in r["reservations"]] == ["192.168.100.50"] and len(reloads) == 3, "delete_reservation")
-    check(open(path).read().count(K.EDIT_MARK) == 1, "edit mark once after 3 rewrites")
+    check([x["ip"] for x in r["reservations"]] == ["192.168.100.50"] and len(reloads) == n_reloads + 1,
+          "delete_reservation")
+    check(open(path).read().count(K.EDIT_MARK) == 1, "edit mark once after %d rewrites" % len(reloads))
     check(os.listdir(TMP) == ["kea-dhcp4.conf"], "api writes leave no temp file")
     # helpers that used to json.load the hard-coded path now go via _read_kea
     seen = []

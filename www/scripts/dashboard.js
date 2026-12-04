@@ -976,7 +976,21 @@
   async function fetchJSON(url, opts = {}) {
     const res = await fetch(url, { cache: "no-store", ...opts });
     if (res.status === 401) handleSessionExpired();
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      // A 4xx that carries the server's {"error": "..."} explains itself (the
+      // reservation dialogs used to show a bare "HTTP 400"). 401 and 404 keep
+      // the "HTTP <status>" text some callers test for.
+      let msg = `HTTP ${res.status}`;
+      if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 404) {
+        try {
+          const d = await res.json();
+          if (d && typeof d.error === "string" && d.error.trim()) msg = d.error.trim().slice(0, 500);
+        } catch (e) { /* not JSON: keep the status */ }
+      }
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
     state.lastOk = Date.now();
     return res.json();
   }
@@ -1225,7 +1239,7 @@
       document.getElementById("res-mac").value      = "";
       document.getElementById("res-ip").value       = "";
       document.getElementById("res-hostname").value = "";
-      hint.textContent = `✓ Reserved ${ip}`;
+      hint.textContent = `✓ Reserved ${ip}${r.mac ? ` for ${r.mac}` : ""}`;
       renderReservations(r.reservations || []);
       render(); // refresh leases table to reflect static badge
     } catch (err) {

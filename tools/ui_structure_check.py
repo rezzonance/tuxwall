@@ -384,6 +384,14 @@ def main():
           and re.search(r"twConfirm \|\| window\.confirm\)\(`Forget \$\{fb\.dataset\.name\}\?", dash)
           and "|forget)$" in api, "Forget asks for confirmation; POST /api/devices/<id>/forget is routed")
 
+    # 3.4.1 fetchJSON: a 4xx with {"error"} shows the server's text (reservation dialogs); 401/404 keep "HTTP <n>"
+    m = re.search(r"async function fetchJSON\(url, opts = \{\}\) \{(.*?)\n  \}", dash, re.S)
+    body = m.group(1) if m else ""
+    check("res.status !== 401 && res.status !== 404" in body and "typeof d.error === \"string\"" in body
+          and "err.status = res.status" in body and "let msg = `HTTP ${res.status}`" in body,
+          "fetchJSON: server error text for 4xx (not 401/404), status kept on the Error")
+    check('err.message.includes("HTTP 404")' in dash, "the RPZ 404 probe still sees \"HTTP 404\"")
+
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):
