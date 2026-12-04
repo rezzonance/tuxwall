@@ -1050,6 +1050,29 @@ https_announce() {          # https_announce PREV_VERSION WAS_SERVING(yes|no) [S
   return 0
 }
 
+# Web root top directory belongs to root (3.4.2): with --agent-edit-webroot
+# setup-opencode-agent.sh gave tuxwall-agent /var/www/html itself. includes/
+# (api_server.py runs as root from it) stayed root's, but the owner of the
+# parent directory can rename includes/ away and put another one in its place
+# = root code on the next API restart. Only the top directory changes (root:root
+# 0755); the agent keeps css/, scripts/, images/, logs/. Symlink or missing ->
+# left alone. Never fails the postinst. tools/pkg_scripts_check.py runs it.
+WEBROOT_DIR=/var/www/html
+webroot_dir_perms() {       # webroot_dir_perms [DIR] [OWNER] -> one status line, never fails
+  local dir=${1:-$WEBROOT_DIR} owner=${2:-root:root} was
+  if [[ -L $dir ]]; then echo "web root: $dir is a symlink - left alone"; return 0; fi
+  [[ -d $dir ]] || { echo "web root: $dir does not exist, nothing to do"; return 0; }
+  was="$(stat -c '%U:%G %a' "$dir" 2>/dev/null || echo '?')"
+  if [[ $was == "${owner} 755" || "$(stat -c '%u:%g %a' "$dir" 2>/dev/null)" == "${owner} 755" ]]; then
+    echo "web root: $dir already $owner 0755"; return 0
+  fi
+  if ! chown "$owner" "$dir" 2>/dev/null || ! chmod 0755 "$dir" 2>/dev/null; then
+    echo "web root: could not set $dir to $owner 0755 (was $was)"; return 0
+  fi
+  echo "web root: $dir set to $owner 0755 (was $was) - the AI agent can no longer swap includes/"
+  return 0
+}
+
 # Plugin code belongs to root (3.3.3): /etc/tuxwall/plugins is set to
 # root:root 0755 - it used to be group-writable by tuxwall-agent, so the agent
 # could add, rename or swap plugin directories. Inside each plugin the API's
@@ -1827,6 +1850,7 @@ PY
     fi
     # plugin code root-only before the API (re)starts and verifies the pins
     echo "   $(plugins_dir_perms)"
+    echo "   $(webroot_dir_perms)"
     systemctl restart tuxwall.service || true
 
     # Tripwire engine. Fresh installs start with every check Off (no

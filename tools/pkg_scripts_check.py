@@ -29,6 +29,8 @@ a fake `systemctl` (first in PATH, records its calls) and a temp marker:
   LAN is known; upgrades and installer runs add nothing.
 - nginx_listen_render: listen include rendered before nginx -t / reload,
   never fails the postinst.
+- webroot_dir_perms (3.4.2): /var/www/html itself root:root 0755 (the agent
+  could rename includes/ away), subdirectories untouched.
 - plugins_dir_perms (3.3.3): /etc/tuxwall/plugins 0755 (no group write),
   plugin dirs 0755, files 0644, settings/pin/secret data 0600; hidden
   entries and symlinks untouched, a missing dir is not created.
@@ -909,6 +911,43 @@ def t_plugins_dir_perms():
         rc, calls, out, err = bash_run(d, fn + 'plugins_dir_perms "%s/plink" "%s"\n' % (d, me))
         check(rc == 0 and "symlink" in out, "symlinked dir -> left alone")
         rc, calls, out, err = bash_run(d, fn + 'plugins_dir_perms "%s" "nosuchuser:nosuchgroup"\n' % p)
+        check(rc == 0 and "could not set" in out, "chown failure -> message, no failure (%s)" % out.strip())
+    finally:
+        shutil.rmtree(d)
+
+
+def t_webroot_dir_perms():
+    fn = func("webroot_dir_perms")
+    check("webroot_dir_perms()" in fn and 'WEBROOT_DIR=/var/www/html' in SRC,
+          "postinst defines webroot_dir_perms for /var/www/html")
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    check("webroot_dir_perms" in body and body.index("webroot_dir_perms") < body.index("systemctl restart tuxwall.service"),
+          "configure fixes the web root before the API restarts")
+    setup = open(AGENT_SCRIPT, encoding="utf-8").read()
+    agent_block = setup.split("TUXWALL_AGENT_EDIT_WEBROOT:-0} == 1", 1)[1].split("\n    fi\n", 1)[0]
+    check("chown root:root /var/www/html\n" in agent_block and agent_block.rindex("chown root:root /var/www/html\n") > agent_block.index("chown -R"),
+          "setup-opencode-agent.sh --agent-edit-webroot leaves the top web root directory to root")
+    d = tempfile.mkdtemp(prefix="pkg-webroot-")
+    try:
+        me = "%d:%d" % (os.getuid(), os.getgid())
+        w = d + "/html"
+        os.makedirs(w + "/includes")
+        os.makedirs(w + "/scripts")
+        os.chmod(w, 0o775)
+        os.chmod(w + "/scripts", 0o775)
+        rc, calls, out, err = bash_run(d, fn + 'webroot_dir_perms "%s" "%s"\n' % (w, me))
+        mode = lambda rel: os.lstat(os.path.join(w, rel) if rel else w).st_mode & 0o7777
+        check(rc == 0 and "775" in out and mode("") == 0o755, "top dir 0755, previous state reported (%s)" % out.strip())
+        check(mode("scripts") == 0o775, "subdirectories untouched (the agent keeps its assets)")
+        rc, calls, out, err = bash_run(d, fn + 'webroot_dir_perms "%s" "%s"\n' % (w, me))
+        check(rc == 0 and "already" in out, "second run -> already correct (%s)" % out.strip())
+        rc, calls, out, err = bash_run(d, fn + 'webroot_dir_perms "%s/none" "%s"\n' % (d, me))
+        check(rc == 0 and "does not exist" in out and not os.path.exists(d + "/none"), "missing dir -> nothing created")
+        os.symlink(w, d + "/wlink")
+        rc, calls, out, err = bash_run(d, fn + 'webroot_dir_perms "%s/wlink" "%s"\n' % (d, me))
+        check(rc == 0 and "symlink" in out, "symlinked dir -> left alone")
+        os.chmod(w, 0o775)
+        rc, calls, out, err = bash_run(d, fn + 'webroot_dir_perms "%s" "nosuchuser:nosuchgroup"\n' % w)
         check(rc == 0 and "could not set" in out, "chown failure -> message, no failure (%s)" % out.strip())
     finally:
         shutil.rmtree(d)
@@ -1977,6 +2016,7 @@ def main():
     t_firewall_fresh()
     t_nginx_listen_render()
     t_plugins_dir_perms()
+    t_webroot_dir_perms()
     t_nat_ensure()
     t_agent_setup_step()
     t_agents_md_install()

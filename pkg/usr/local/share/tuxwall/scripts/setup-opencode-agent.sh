@@ -313,6 +313,10 @@ main() {
         find /var/www/html -type d -exec chmod 775 {} +
         find /var/www/html -type f -exec chmod 664 {} +
         chmod 755 /var/www/html/includes/api_server.py /var/www/html/scripts/*.sh 2>/dev/null || true
+        # 3.4.2: the top directory stays root's too - its owner could rename
+        # includes/ away and put another one in its place.
+        chown root:root /var/www/html
+        chmod 755 /var/www/html
     fi
 
     # ── 7. Restricted sudo: diagnostics + approved repairs ─────────────────
