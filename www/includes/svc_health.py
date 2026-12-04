@@ -28,6 +28,13 @@ themselves:
              on port 80 (push only: the bell is unreachable without nginx).
   restarts   NRestarts of each unit grew since the previous check (a
              restart loop that is "active" most of the time).
+  SSH        (3.4.1) sshd - or systemd's ssh.socket for it - listens on
+             the LAN IPv4 address (or on every address) on sshd's ports
+             (`ss -H -ltnp`, owner sshd/systemd; the canary's twistd on
+             the WAN address never counts). A missing listener is a
+             warning incident ("SSH is not reachable on the LAN"); the
+             LAN's IPv6 ULA is reported as info only. No connection is
+             made (a banner probe every minute would fill auth.log).
 
 Timing (Monitor): one run per CHECK_INTERVAL, problems found within
 GRACE_SECONDS of boot or of the unit's last start are ignored, a problem
@@ -56,6 +63,11 @@ HTTP_TIMEOUT = 3.0
 KEA_UNIT = "kea-dhcp4-server.service"
 UNBOUND_UNIT = "unbound.service"
 NGINX_UNIT = "nginx.service"
+SSH_SOCKET = "ssh.socket"
+SSH_UNIT = "ssh.service"
+SSHD_BIN = "/usr/sbin/sshd"
+SSH_COMMS = ("sshd", "systemd")
+SSHD_PORTS_TTL = 600
 KEA_COMM = "kea-dhcp4"
 UNBOUND_MAIN = "/etc/unbound/unbound.conf"
 KEA_CONF = "/etc/kea/kea-dhcp4.conf"
@@ -141,6 +153,29 @@ def addr_map(ip_json):
             if a.get("family") == "inet":
                 v4.setdefault(name, []).append(local)
     return {"v4": v4, "all": every}
+
+
+def parse_ss_listen(text):
+    """`ss -H -ltnp` -> [(addr, port, [(comm, pid)])]; addr without brackets,
+    "*" / "0.0.0.0" / "::" for every address, "%iface" dropped."""
+    out = []
+    for local, users in _ss_rows(text):
+        host, _, p = local.rpartition(":")
+        if not p.isdigit():
+            continue
+        host = host.strip("[]").split("%", 1)[0]
+        out.append((host, int(p), users))
+    return out
+
+
+def parse_sshd_ports(text):
+    ports = []
+    for line in (text or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].lower() == "port" and parts[1].isdigit():
+            if int(parts[1]) not in ports:
+                ports.append(int(parts[1]))
+    return ports
 
 
 def roles_from_interfaces_json(data):
@@ -371,6 +406,22 @@ class Env:
     def dns(self, addr, port):
         return dns_probe(addr, port)
 
+    def has_sshd(self):
+        return os.path.exists(SSHD_BIN)
+
+    def tcp_listeners(self):
+        return self.run(["ss", "-H", "-ltnp"])
+
+    _ports_cache = (0.0, None)
+
+    def sshd_ports(self):
+        """sshd's ports (`sshd -T`, cached 10 min); [22] when it cannot tell."""
+        at, ports = Env._ports_cache
+        if ports is None or time.monotonic() - at > SSHD_PORTS_TTL:
+            ports = parse_sshd_ports(self.run([SSHD_BIN, "-T"], timeout=10)) or [22]
+            Env._ports_cache = (time.monotonic(), ports)
+        return list(ports)
+
     def http(self, addr, port):
         return http_probe(addr, port)
 
@@ -491,6 +542,66 @@ def check_nginx(env, unit_state, report):
         push_only=True)]
 
 
+def check_ssh(env, report):
+    """sshd listening on the LAN IPv4 address (warning) + the LAN ULA (info)."""
+    if not env.has_sshd():
+        report.append(_row("ssh", "sshd", "skip", "no SSH server installed"))
+        return []
+    conf = env.interfaces_json()
+    lan = conf.get("lan") if isinstance(conf, dict) and isinstance(conf.get("lan"), dict) else {}
+    dev = str(lan.get("device") or "")
+    addr = str(lan.get("address") or "").split("/", 1)[0]
+    if not addr:
+        report.append(_row("ssh", "LAN", "skip", "no LAN address in interfaces.json"))
+        return []
+    amap = addr_map(env.ip_addr())
+    if addr not in amap["all"]:
+        report.append(_row("ssh", addr, "info", "the LAN address is not on this router right now "
+                           "(interface down?), not checked"))
+        return []
+    ports = env.sshd_ports()
+    rows = parse_ss_listen(env.tcp_listeners())
+    ours = [(h, p, users) for h, p, users in rows if p in ports and any(c in SSH_COMMS for c, _pid in users)]
+    every = ("*", "0.0.0.0", "::", "")
+
+    def covered(ip):
+        wild = {"*", ""} | ({"::"} if ":" in ip else {"0.0.0.0", "::"})
+        return [p for p in ports if any(pp == p and (h == ip or h in wild) for h, pp, _u in ours)]
+    ok_ports = covered(addr)
+    problems = []
+    if ok_ports:
+        report.append(_row("ssh", "%s:%s" % (addr, ",".join(map(str, ok_ports))), "ok", "sshd listens on the LAN"))
+    else:
+        strangers = sorted({c for h, p, users in rows if p in ports and (h == addr or h in every)
+                            for c, _pid in users if c not in SSH_COMMS})
+        why = " (port %s is held by %s)" % ("/".join(map(str, ports)), ", ".join(strangers)) if strangers else ""
+        report.append(_row("ssh", "%s:%s" % (addr, "/".join(map(str, ports))), "fail",
+                           "sshd is not listening on the LAN address%s" % why))
+        problems.append(Problem(
+            "health:ssh:lan", SSH_SOCKET, "warning",
+            "SSH is not reachable on the LAN",
+            "sshd is not listening on %s port %s%s - SSH logins from the LAN fail. The dashboard still "
+            "works; fix SSH from the router's console (screen and keyboard)." % (addr, "/".join(map(str, ports)), why),
+            ["Start SSH again: sudo systemctl restart ssh.socket (no socket activation: sudo systemctl restart ssh)",
+             "Check the configuration: sudo sshd -t",
+             "sshd must listen on %s: sudo sshd -T | grep -i listenaddress" % addr,
+             "Still failing: read the log with journalctl -u ssh.socket -u ssh -b"]))
+    ulas = []
+    for a, ifc in amap["all"].items():
+        try:
+            if ifc == dev and ipaddress.ip_address(a) in ipaddress.ip_network("fc00::/7"):
+                ulas.append(a)
+        except ValueError:
+            pass
+    for ula in sorted(ulas):
+        if covered(ula):
+            report.append(_row("ssh", "[%s]" % ula, "ok", "sshd listens on the LAN IPv6 ULA"))
+        else:
+            report.append(_row("ssh", "[%s]" % ula, "info", "sshd does not listen on the LAN IPv6 ULA (no SSH "
+                               "when DHCPv4 fails): sudo tuxwall-sshd-listen --init"))
+    return problems
+
+
 def restart_problems(units, previous, report):
     """Units whose NRestarts grew since the previous run (a restart loop)."""
     out = []
@@ -530,6 +641,14 @@ def collect(env, previous_restarts, web_push=True):
             report.append(_row("web", NGINX_UNIT, "error", repr(exc)[:160]))
     restarts_units = units if web_push else {u: s for u, s in units.items() if u != NGINX_UNIT}
     problems.extend(restart_problems(restarts_units, previous_restarts, report))
+    try:
+        ssh = check_ssh(env, report)
+        if ssh:
+            # the socket's (re)start time gives the usual grace; not in the restart-loop check
+            units = dict(units, **{SSH_SOCKET: env.unit(SSH_SOCKET)})
+        problems.extend(ssh)
+    except Exception as exc:
+        report.append(_row("ssh", "sshd", "error", repr(exc)[:160]))
     return problems, units, report
 
 

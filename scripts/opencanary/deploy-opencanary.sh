@@ -95,7 +95,9 @@ if [ -n "$CONFLICT" ]; then
     echo "ERROR: the canary cannot bind its decoy ports on $WANIP:$CONFLICT" >&2
     echo "       A fresh install's sshd listens on 0.0.0.0:22 (LAN-only through ufw). Bind it to" >&2
     echo "       the LAN address(es) instead (ListenAddress in /etc/ssh/sshd_config.d/, then" >&2
-    echo "       'systemctl restart ssh'), or set \"ssh.enabled\": false in" >&2
+    echo "       'systemctl daemon-reload; systemctl restart ssh.socket' - or 'systemctl restart ssh'" >&2
+    echo "       without socket activation; 'tuxwall-sshd-listen --init' then adds the LAN/VPN" >&2
+    echo "       IPv6 ULA), or set \"ssh.enabled\": false in" >&2
     echo "       $HERE/opencanary.conf.tmpl, then re-run. Nothing was started." >&2
     exit 1
 fi

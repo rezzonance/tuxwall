@@ -10,6 +10,8 @@ active), Unbound listen addresses from a config tree with include globs
 and DNS probes through stubs (answer / timeout / wrong id) plus one real
 loopback UDP responder, nginx states, the Monitor timing (boot and
 service-start grace, two strikes, resolve, interval, restart loops), and
+SSH on the LAN address (socket activation, wildcard, a stranger, the canary
+on the WAN address, sshd's own port, the ULA info row, Monitor timing),
 the incident path: steps + push-only through the reconciler (hidden from
 the bell, still pushed with [RESOLVED]), the "What to do" lines in the
 push text and the notify_web_down alert setting. Temp files only; no
@@ -93,6 +95,24 @@ UNBOUND_FILES = {
 }
 
 
+# socket-activated sshd on the LAN address + the VPN; the canary (twistd) on
+# the WAN address; something else on 2222
+WAN_IP = "198.51.100.77"
+SS_TCP_OK = """\
+LISTEN 0 4096 %s:22 0.0.0.0:* users:(("sshd",pid=810,fd=4),("systemd",pid=1,fd=309))
+LISTEN 0 4096 %s:22 0.0.0.0:* users:(("sshd",pid=810,fd=3),("systemd",pid=1,fd=308))
+LISTEN 0 50 %s:22 0.0.0.0:* users:(("twistd",pid=900,fd=10))
+LISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=950,fd=6))
+""" % (LAN_IP, VPN_IP, WAN_IP)
+SS_TCP_ULA = SS_TCP_OK + 'LISTEN 0 4096 [fd00:db8:1::1]:22 [::]:* users:(("systemd",pid=1,fd=310))\n'
+SS_TCP_NO_LAN = "\n".join(l for l in SS_TCP_OK.splitlines() if LAN_IP not in l) + "\n"
+SS_TCP_WILD = 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=811,fd=3))\n' \
+              'LISTEN 0 128 [::]:22 [::]:* users:(("sshd",pid=811,fd=4))\n'
+SS_TCP_STRANGER = SS_TCP_NO_LAN + 'LISTEN 0 50 %s:22 0.0.0.0:* users:(("twistd",pid=901,fd=11))\n' % LAN_IP
+IP_JSON_ULA = IP_JSON[:1] + [dict(IP_JSON[1], addr_info=IP_JSON[1]["addr_info"] + [
+    {"family": "inet6", "local": "fd00:db8:1::1"}])] + IP_JSON[2:]
+
+
 def unit(active="active", sub="running", restarts=0, enter=10.0):
     return {"active": active, "sub": sub, "restarts": restarts, "main_pid": 700, "active_enter": enter}
 
@@ -111,6 +131,9 @@ class FakeEnv(H.Env):
         self.files = dict(UNBOUND_FILES, **{H.UNBOUND_MAIN: UNBOUND_MAIN})
         self.files.update(kw.get("files", {}))
         self.ran, self.dns_calls, self.http_calls = [], [], []
+        self.sshd = kw.get("sshd", True)
+        self.tcp = kw.get("tcp", SS_TCP_OK)
+        self.ports = kw.get("ssh_ports", [22])
 
     def run(self, args, timeout=8):
         self.ran.append(args)
@@ -149,6 +172,15 @@ class FakeEnv(H.Env):
     def http(self, addr, port):
         self.http_calls.append((addr, port))
         return self.http_ok
+
+    def has_sshd(self):
+        return self.sshd
+
+    def tcp_listeners(self):
+        return self.tcp
+
+    def sshd_ports(self):
+        return list(self.ports)
 
 
 def t_parsers():
@@ -390,6 +422,72 @@ def t_monitor():
     check(sev == "critical" and extras == {"steps": p.steps, "push_only": False}, "Problem.incident() tuple")
 
 
+def t_ssh():
+    rep = []
+    check(H.check_ssh(FakeEnv(), rep) == [] and rep[-1]["status"] == "ok" and LAN_IP in rep[-1]["target"],
+          "ssh: socket-activated sshd on the LAN address -> ok (%r)" % rep[-1:])
+    rep = []
+    probs = H.check_ssh(FakeEnv(tcp=SS_TCP_NO_LAN), rep)
+    check([p.key for p in probs] == ["health:ssh:lan"] and probs[0].severity == "warning"
+          and probs[0].title == "SSH is not reachable on the LAN" and LAN_IP in probs[0].detail
+          and probs[0].unit == H.SSH_SOCKET and len(probs[0].steps) == 4 and not probs[0].push_only,
+          "ssh: nothing on the LAN address -> warning incident with steps")
+    check(any("restart ssh.socket" in st for st in probs[0].steps), "ssh: guidance names ssh.socket")
+    rep = []
+    probs = H.check_ssh(FakeEnv(tcp=SS_TCP_STRANGER), rep)
+    check(probs and "twistd" in probs[0].detail, "ssh: a stranger on the LAN address :22 never counts, named")
+    rep = []
+    probs = H.check_ssh(FakeEnv(tcp=SS_TCP_NO_LAN.replace(WAN_IP, "0.0.0.0").replace("twistd", "sshd")), rep)
+    check(probs == [], "ssh: sshd on every address (fresh install) counts")
+    check(H.check_ssh(FakeEnv(tcp=SS_TCP_WILD), []) == [], "ssh: classic sshd 0.0.0.0 + [::] -> ok")
+    rep = []
+    probs = H.check_ssh(FakeEnv(tcp=SS_TCP_NO_LAN, sshd=False), rep)
+    check(probs == [] and rep[-1]["status"] == "skip", "ssh: no SSH server installed -> skipped")
+    rep = []
+    probs = H.check_ssh(FakeEnv(tcp=SS_TCP_OK, ssh_ports=[2222]), rep)
+    check([p.key for p in probs] == ["health:ssh:lan"] and "2222" in probs[0].detail,
+          "ssh: sshd's own port (sshd -T) is the one checked")
+    noaddr = [dict(IP_JSON[1], addr_info=[])] + IP_JSON[2:]
+    rep = []
+    check(H.check_ssh(FakeEnv(tcp="", ip_json=noaddr), rep) == [] and rep[-1]["status"] == "info",
+          "ssh: LAN address not on the box -> info, not checked")
+    # canary only on the WAN address -> still failing (WAN :22 ignored)
+    rep = []
+    probs = H.check_ssh(FakeEnv(tcp='LISTEN 0 50 %s:22 0.0.0.0:* users:(("twistd",pid=900,fd=10))\n' % WAN_IP), rep)
+    check([p.key for p in probs] == ["health:ssh:lan"] and "twistd" not in probs[0].detail,
+          "ssh: the canary's WAN :22 listener is ignored")
+    # IPv6 ULA: info only
+    rep = []
+    check(H.check_ssh(FakeEnv(ip_json=IP_JSON_ULA), rep) == []
+          and any(r["status"] == "info" and "fd00:db8:1::1" in r["target"] and "tuxwall-sshd-listen" in r["note"]
+                  for r in rep), "ssh: ULA without a listener -> info row only (%r)" % rep)
+    rep = []
+    H.check_ssh(FakeEnv(ip_json=IP_JSON_ULA, tcp=SS_TCP_ULA), rep)
+    check(any(r["status"] == "ok" and "fd00:db8:1::1" in r["target"] for r in rep), "ssh: ULA listener -> ok row")
+    check(H.parse_sshd_ports("port 22\nport 2222\naddressfamily any\nport 22\n") == [22, 2222], "sshd -T ports")
+    rows = H.parse_ss_listen(SS_TCP_ULA)
+    check(("fd00:db8:1::1", 22, [("systemd", 1)]) in rows and (WAN_IP, 22, [("twistd", 900)]) in rows,
+          "ss -ltnp parser (v4/v6, users)")
+    # through the Monitor: grace after the socket's (re)start, 2 strikes, resolve
+    stopped = {H.SSH_SOCKET: unit("inactive", "dead", enter=500.0)}
+    m = H.Monitor()
+    a1 = m.step(FakeEnv(tcp=SS_TCP_NO_LAN, units=stopped), now=1000.0)
+    a2 = m.step(FakeEnv(tcp=SS_TCP_NO_LAN, units=stopped), now=1060.0)
+    check(a1 == {} and list(a2) == ["health:ssh:lan"], "ssh: incident after two failed runs (%r, %r)" % (a1, a2))
+    check(H.SSH_SOCKET not in [k.split(":", 2)[-1] for k in m.strikes if k.startswith("health:restarts")],
+          "ssh: not part of the restart-loop check")
+    a3 = m.step(FakeEnv(units={H.SSH_SOCKET: unit(enter=1100.0)}), now=1120.0)
+    check(a3 == {}, "ssh: listener back -> resolved")
+    m = H.Monitor()
+    m.step(FakeEnv(tcp=SS_TCP_NO_LAN, units={H.SSH_SOCKET: unit(enter=990.0)}), now=1000.0)
+    check(m.strikes == {}, "ssh: within 120 s of the socket's start -> grace")
+    probs, units, _r = H.collect(FakeEnv(tcp=SS_TCP_NO_LAN, units=stopped), {}, web_push=True)
+    check(any(p.key == "health:ssh:lan" for p in probs) and H.SSH_SOCKET in units, "ssh: collect() carries it")
+    probs, units, _r = H.collect(FakeEnv(), {}, web_push=True)
+    check(not any(p.key.startswith("health:ssh") for p in probs) and H.SSH_SOCKET not in units,
+          "ssh: healthy -> no problem, ssh.socket not queried")
+
+
 def t_api_glue():
     tmp = tempfile.mkdtemp(prefix="svc-health-")
     spec = importlib.util.spec_from_file_location("api_server_svc_health", os.path.join(INC_DIR, "api_server.py"))
@@ -477,7 +575,7 @@ def t_api_glue():
     check("/api/health" not in src, "no new API route for the health checks")
 
 
-for t in (t_parsers, t_kea, t_unbound, t_dns_probe, t_nginx, t_monitor, t_api_glue):
+for t in (t_parsers, t_kea, t_unbound, t_dns_probe, t_nginx, t_monitor, t_ssh, t_api_glue):
     try:
         t()
     except Exception as exc:

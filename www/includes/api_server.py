@@ -89,6 +89,11 @@ except Exception as _exc:  # only the systemd service checks raise incidents wit
     print("tuxwall: svc_health module unavailable: %r" % _exc, flush=True)
     _svch = None
 try:
+    import wan_watch as _ww
+except Exception as _exc:  # WAN incidents open on the first failed check without it
+    print("tuxwall: wan_watch module unavailable: %r" % _exc, flush=True)
+    _ww = None
+try:
     import quarantine as _qm
 except Exception as _exc:  # quarantine routes answer 503 without it
     print("tuxwall: quarantine module unavailable: %r" % _exc, flush=True)
@@ -24633,6 +24638,20 @@ def _port_owner_incidents(listeners, claimed, expected_pids, expected_comms, wan
     return out
 
 
+_WAN_WATCH = None            # wan_watch.WanWatch, created on the first check
+
+
+def _wan_watch_conditions(now, route_dev):
+    """wan:route / wan:link (debounced) and wan:unstable (carrier drops)."""
+    global _WAN_WATCH
+    if _WAN_WATCH is None:
+        _WAN_WATCH = _ww.WanWatch()
+    wan = _topo("wan_device") or route_dev or ""
+    return _WAN_WATCH.step(now, wan, bool(route_dev),
+                           _iface_operstate(route_dev) if route_dev else None,
+                           _ww.read_carrier_down(wan) if wan else None, _ww.read_boot_id())
+
+
 def _incident_conditions():
     now = time.time()
     desired = {}
@@ -24641,7 +24660,14 @@ def _incident_conditions():
         desired[key] = (severity, title, detail)
 
     wan = _default_route_iface()
-    if not wan:
+    if _ww is not None:
+        # 3.4.1: two failed checks (~30-60 s) before wan:route / wan:link
+        # open, plus wan:unstable from the WAN's carrier drops per hour
+        try:
+            desired.update(_wan_watch_conditions(now, wan))
+        except Exception as exc:
+            print("[incidents] wan watch: %r" % (exc,), flush=True)
+    elif not wan:
         add("wan:route", "critical", "WAN has no default route",
             "The router has no default route; all internet access is down.")
     elif _iface_operstate(wan) != "up":
