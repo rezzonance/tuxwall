@@ -181,6 +181,9 @@ READ_ONLY = {
     "/usr/bin:/bin", "/usr/bin:/bin:/usr/local/bin", "/usr/sbin:/usr/bin:/sbin:/bin",
     "/usr/lib/systemd/system/tuxwall-agent.service.d/20-local-config.conf",
     "/usr/local/share/tuxwall/scripts/zeek-site-setup.sh",  # executed by the Zeek checksum switch
+    # executed by Update honeypot libraries (3.4.1) via systemd-run, outside the
+    # sandbox: it writes /opt/opencanary and restarts opencanary (t_canary_libs)
+    "/usr/local/share/tuxwall/scripts/canary-libs-update.py",
     # Zeek checksum switch (3.3.8): the API only reads these site dirs; the
     # script that edits them (and zeekctl deploy, spool, logs) runs as a
     # transient unit via systemd-run, outside the sandbox (t_zeek_switch)
@@ -423,6 +426,19 @@ def t_zeek_switch():
         check(d not in KNOWN_GAPS, "Zeek switch: %s is no longer a known gap" % d)
 
 
+def t_canary_libs():
+    """Update honeypot libraries runs canary-libs-update.py through
+    systemd-run (a transient unit outside the sandbox) - never in-process."""
+    src = open(os.path.join(INC, "api_server.py")).read()
+    tree = ast.parse(src)
+    fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_canary_libs_cmd"), None)
+    body = ast.get_source_segment(src, fn) if fn else ""
+    api = api_constants()
+    check(api.get("CANARY_LIBS_SYSTEMD_RUN") == "/usr/bin/systemd-run" and "CANARY_LIBS_SYSTEMD_RUN" in body
+          and '"--wait"' in body and '"--pipe"' in body and "--unit=" in body and "CANARY_LIBS_HELPER" in body,
+          "canary libs: canary-libs-update.py runs via systemd-run --wait --pipe (outside the sandbox)")
+
+
 def t_restore_refusal():
     import backups as B
     real = B._atomic_write_at
@@ -638,6 +654,7 @@ def t_sandbox(scratch):
 def main():
     t_static()
     t_zeek_switch()
+    t_canary_libs()
     t_restore_refusal()
     if "--sandbox" in sys.argv:
         if os.geteuid() != 0 or not shutil.which("systemd-run"):

@@ -69,6 +69,9 @@ REQUIRED = {
     "./usr/lib/systemd/system/tuxwall-blocklist-update.service.d/10-tuxwall-boot.conf": "-rw-r--r--",
     "./usr/local/sbin/tuxwall-wait-lan": "-rwxr-xr-x",
     "./usr/share/tuxwall/unbound/tuxwall-freebind.conf": "-rw-r--r--",
+    # honeypot library check + update (3.4.1): package files, not conffiles
+    "./usr/local/share/tuxwall/scripts/canary-libs-update.py": "-rwxr-xr-x",
+    "./var/www/html/includes/canary_libs.py": None,
 }
 ABSENT = (
     "./etc/rsyslog.d/45-tuxwall-unbound.conf",   # postinst-owned since 3.3.5

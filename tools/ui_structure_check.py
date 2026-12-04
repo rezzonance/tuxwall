@@ -356,6 +356,24 @@ def main():
     check(re.search(r"els\.bkSysMulti\.addEventListener\(\"click\", previewBkMulti\)", dash)
           and 'data-bk-act="applymany"' in dash, "Restore selected still previews first, applies on confirm")
 
+    # 3.4.1 honeypot libraries: block inside the canary card, admin buttons, POST routes
+    libs = ids.get("sec-canary-libs")
+    check(libs is not None and "dec-canary-card" in ids and ids["dec-canary-card"] in libs.ancestors(),
+          "Honeypot libraries block inside the Canary emulators card")
+    for bid, label in (("sec-canary-libs-check", "Check now"), ("sec-canary-libs-update", "Update honeypot libraries")):
+        check(bid in ids and libs in ids[bid].ancestors() and ids[bid].tag == "button"
+              and re.search(r'id="%s"[^>]*>%s</button>' % (bid, re.escape(label)), html),
+              "#%s: %r button in the block" % (bid, label))
+    check("sec-canary-libs-table" in ids and ids["sec-canary-libs-table"].attrs.get("data-tw-cap"),
+          "libraries table capped like the other deception tables")
+    for url in ("/api/security/canary/libs/check", "/api/security/canary/libs/update"):
+        check('postJSON("%s"' % url in dash and '"%s"' % url in api, "dashboard.js POST %s is routed" % url)
+    m = re.search(r"function renderCanaryLibs\(l\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and 'state.role === "admin"' in m.group(1) and "chk.hidden = !isAdmin" in m.group(1)
+          and "upd.hidden = !isAdmin" in m.group(1), "library buttons are admin-only")
+    check(re.search(r"twConfirm \|\| window\.confirm\)\(`Update the honeypot libraries\?", dash)
+          and "{ confirm: true }" in dash, "update asks for confirmation and sends confirm: true")
+
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):

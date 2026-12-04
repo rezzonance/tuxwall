@@ -4503,7 +4503,58 @@
       return `<tr><td class="muted">${formatTime(e.ts)}</td><td class="mono">${esc(e.src)}</td><td>${esc(e.service)}</td><td class="mono">${esc(e.dst_port)}</td><td class="mono${cred}">${esc(e.detail)}</td></tr>`;
     }).join("")
       || `<tr><td colspan="5" class="empty">No canary events yet.</td></tr>`;
+    renderCanaryLibs(c.libs);
     renderDecStats();
+  }
+
+  // Honeypot libraries (3.4.1): weekly OSV check of the OpenCanary venv and
+  // the admin update (backup, test copy, apply, verify, automatic rollback).
+  let canaryLibsTimer = null;
+  function renderCanaryLibs(l) {
+    const box = document.getElementById("sec-canary-libs");
+    if (!box) return;
+    if (!l || !l.installed) { box.hidden = true; return; }
+    box.hidden = false;
+    const isAdmin = state.role === "admin";
+    const job = l.job || {};
+    const vul = l.vulnerable || [];
+    const sevCls = (s) => ({ CRITICAL: "sev-HIGH", HIGH: "sev-HIGH", MODERATE: "sev-MEDIUM", MEDIUM: "sev-MEDIUM", LOW: "sev-LOW" }[s] || "badge-static");
+    const nAdv = vul.reduce((n, p) => n + (p.advisories || []).length, 0);
+    let status;
+    if (job.running) status = [job.kind === "update" ? "Updating" : "Checking", "…"];
+    else if (!l.checked_at) status = ["Not checked yet", l.last_error ? "check failed" : "…", l.last_error ? "bad" : ""];
+    else if (!vul.length) status = ["No known vulnerabilities", `${formatNumber(l.packages || 0)} libraries`];
+    else status = [`${nAdv} advisor${nAdv === 1 ? "y" : "ies"} in ${vul.length} librar${vul.length === 1 ? "y" : "ies"}`, `max ${((vul[0].advisories || [])[0] || {}).severity || "UNKNOWN"}`, "bad"];
+    const items = [["Honeypot libraries", status[0] + (status[1] ? ` · ${status[1]}` : ""), status[2]]];
+    if (l.checked_at) items.push(["Checked", formatTime(l.checked_at)]);
+    if (l.last_error) items.push(["Last check failed", l.last_error.error || "error", "bad"]);
+    const up = l.update;
+    if (job.running && job.kind === "update") items.push(["Update", "testing a copy, then applying — takes a minute or two"]);
+    else if (job.finished && job.ok === false && job.message) items.push([job.kind === "update" ? "Update" : "Check", job.message, "bad"]);
+    else if (up && up.at) items.push(["Last update", `${formatTime(up.at)} · ${up.message || (up.ok ? "done" : "failed")}`, up.ok ? "" : "bad"]);
+    document.getElementById("sec-canary-libs-meta").innerHTML = decMetaHtml(items);
+    const wrap = document.getElementById("sec-canary-libs-wrap");
+    wrap.hidden = !vul.length;
+    document.getElementById("sec-canary-libs-body").innerHTML = vul.map((p) => {
+      const adv = p.advisories || [];
+      const top = adv.length ? adv[0].severity : "UNKNOWN";
+      const used = [...new Set(adv.filter((a) => a.relevance === "enabled").flatMap((a) => a.touches || []))];
+      const unused = adv.length && adv.every((a) => a.relevance === "unused");
+      const affects = used.length ? used.join(", ") : unused ? "not used by the enabled emulators" : "not determinable";
+      const upd = p.status === "update" ? `<b>${esc(p.target)}</b>` : `<span class="muted">${esc(p.status)}${p.note ? ` — ${esc(p.note)}` : ""}</span>`;
+      const ids = adv.map((a) => `<span class="badge ${sevCls(a.severity)}" title="${esc(a.summary || "")}${a.fixed ? ` (fixed in ${esc(a.fixed)})` : ""}">${esc(a.id)}</span>`).join(" ");
+      return `<tr><td><b>${esc(p.name)}</b></td><td class="mono">${esc(p.version)}</td><td class="mono">${upd}</td>` +
+        `<td><span class="badge ${sevCls(top)}">${esc(top)}</span> ${ids}</td><td class="muted">${esc(affects)}</td></tr>`;
+    }).join("");
+    const chk = document.getElementById("sec-canary-libs-check");
+    const upd = document.getElementById("sec-canary-libs-update");
+    chk.hidden = !isAdmin;
+    chk.disabled = !!job.running;
+    upd.hidden = !isAdmin || !(l.updatable || []).length;
+    upd.disabled = !!job.running;
+    upd.dataset.specs = (l.updatable || []).join(" ");
+    if (canaryLibsTimer) { clearTimeout(canaryLibsTimer); canaryLibsTimer = null; }
+    if (job.running) canaryLibsTimer = setTimeout(refreshCanary, 4000);
   }
 
   async function refreshHoneypot() {
@@ -5923,6 +5974,31 @@
   });
 
   function bindCanaryActions() {
+    const libsCheck = document.getElementById("sec-canary-libs-check");
+    const libsUpdate = document.getElementById("sec-canary-libs-update");
+    if (libsCheck) libsCheck.addEventListener("click", async () => {
+      libsCheck.disabled = true;
+      try {
+        await postJSON("/api/security/canary/libs/check", {});
+        decSay("Checking the honeypot libraries…");
+      } catch (err) {
+        showBanner(true, "Honeypot libraries: " + err.message);
+      }
+      await refreshCanary();
+    });
+    if (libsUpdate) libsUpdate.addEventListener("click", async () => {
+      const specs = (libsUpdate.dataset.specs || "").split(" ").filter(Boolean);
+      if (!specs.length) return;
+      if (!(await (window.twConfirm || window.confirm)(`Update the honeypot libraries?\n\n${specs.join("\n")}\n\nA backup is taken and the new versions are tested on a copy first (127.0.0.1, test SSH login and Redis command). Then the canary restarts with them (a few seconds without emulators) and is checked on the WAN; on any failure the backup is restored automatically.`))) return;
+      libsUpdate.disabled = true;
+      try {
+        await postJSON("/api/security/canary/libs/update", { confirm: true });
+        decSay("Updating the honeypot libraries…");
+      } catch (err) {
+        showBanner(true, "Honeypot libraries: " + err.message);
+      }
+      await refreshCanary();
+    });
     els.secCanaryToggle.addEventListener("click", async () => {
       const enabling = els.secCanaryToggle.dataset.on !== "1";
       if (enabling && !(await (window.twConfirm || window.confirm)("Enable the deception canary? Starts the emulators (SSH 22, VNC 5900, MSSQL 1433, Redis 6379) on the WAN IPv4 address and opens IPv4 WAN rules only for the ports they bind."))) return;

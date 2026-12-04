@@ -2254,6 +2254,20 @@
           </table>
         </div>
         <p class="dec-hint">The SSH canary records the usernames and passwords scanners spray (Detail column) &mdash; attacker guesses, not your credentials. Full record: <code>/var/log/opencanary/opencanary.log</code>.</p>
+        <div id="sec-canary-libs" hidden>
+          <div class="card-toolbar dec-form">
+            <div class="dec-meta" id="sec-canary-libs-meta"></div>
+            <button id="sec-canary-libs-check" class="btn btn-sm" type="button" hidden>Check now</button>
+            <button id="sec-canary-libs-update" class="btn btn-sm btn-primary" type="button" hidden>Update honeypot libraries</button>
+          </div>
+          <div class="table-wrap" id="sec-canary-libs-wrap" hidden>
+            <table id="sec-canary-libs-table" data-tw-cap="10">
+              <thead><tr><th>Library</th><th>Installed</th><th>Update</th><th>Advisories</th><th>Affects</th></tr></thead>
+              <tbody id="sec-canary-libs-body"></tbody>
+            </table>
+          </div>
+          <p class="dec-hint" id="sec-canary-libs-hint">Honeypot libraries (the OpenCanary Python environment) are checked weekly against the OSV advisory database. <b>Update honeypot libraries</b> backs them up, tests the new versions on a copy first, restarts the canary and rolls back automatically if it does not come back. Releases younger than 14 days are held back.</p>
+        </div>
       </div>
 
       <div class="card dec-card dec-activity" id="dec-activity-card">
@@ -4344,7 +4358,7 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202611282230"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202611281710"></script>
+<script src="/scripts/dashboard.js?v=202612032312"></script>
 <script src="/scripts/enhance.js?v=202611280850"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>

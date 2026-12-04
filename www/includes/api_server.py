@@ -92,6 +92,11 @@ try:
 except Exception as _exc:  # quarantine routes answer 503 without it
     print("tuxwall: quarantine module unavailable: %r" % _exc, flush=True)
     _qm = None
+try:
+    import canary_libs as _clibs
+except Exception as _exc:  # no honeypot library check without it
+    print("tuxwall: canary_libs module unavailable: %r" % _exc, flush=True)
+    _clibs = None
 
 
 def _topo(fn, default=""):
@@ -6983,6 +6988,7 @@ def _build_canary():
         "bans_active": ban_count,
         "last_ban_ip": last_ban_ip,
         "events": events,
+        "libs": canary_libs_status(),
         "hint": None if active else
                 "opencanary.service is not active - no emulators are listening",
     }
@@ -7026,6 +7032,231 @@ def set_canary_enabled(enabled):
     closed = sorted({r[1] for r in res.get("removed") or []})
     _honey_log("canary disabled (ports closed: {})".format(closed))
     return {"ok": True, "enabled": False, "ports": closed}
+
+
+# --- Honeypot (OpenCanary venv) library check + update (3.4.1) ---------------
+# Weekly from the incident monitor (canary_libs.py: installed versions ->
+# OSV advisories -> PyPI update plan, outbound only), cached in
+# CANARY_LIBS_FILE; incident canary:libs while the canary runs with
+# vulnerable libraries. The admin update runs canary-libs-update.py as a
+# transient unit outside the sandbox (/opt is written, opencanary restarts):
+# backup, test copy on loopback, apply, verify, automatic rollback.
+CANARY_LIBS_FILE = "/var/lib/tuxwall/canary-libs.json"
+CANARY_LIBS_HELPER = "/usr/local/share/tuxwall/scripts/canary-libs-update.py"
+CANARY_LIBS_UNIT = "tuxwall-canary-libs"
+CANARY_LIBS_SYSTEMD_RUN = "/usr/bin/systemd-run"
+CANARY_LIBS_TIMEOUT = 1200
+CANARY_LIBS_PLAN_MAX_AGE = 86400
+_CANARY_LIBS_LOCK = threading.Lock()
+_CANARY_LIBS_JOB = {"running": False}
+_CANARY_LIBS_STATE = {"data": None}
+
+
+def _canary_libs_load():
+    with _CANARY_LIBS_LOCK:
+        if _CANARY_LIBS_STATE["data"] is None:
+            try:
+                with open(CANARY_LIBS_FILE) as f:
+                    data = json.load(f)
+                _CANARY_LIBS_STATE["data"] = data if isinstance(data, dict) else {}
+            except (OSError, ValueError):
+                _CANARY_LIBS_STATE["data"] = {}
+        return dict(_CANARY_LIBS_STATE["data"])
+
+
+def _canary_libs_save(**changes):
+    with _CANARY_LIBS_LOCK:
+        data = dict(_CANARY_LIBS_STATE["data"] or {})
+        data.update(changes)
+        _CANARY_LIBS_STATE["data"] = data
+        try:
+            os.makedirs(os.path.dirname(CANARY_LIBS_FILE), exist_ok=True)
+            tmp = CANARY_LIBS_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, CANARY_LIBS_FILE)
+        except OSError as exc:
+            print("[canary-libs] cannot save %s: %s" % (CANARY_LIBS_FILE, exc), flush=True)
+
+
+def _canary_libs_installed():
+    return _clibs is not None and os.path.isfile(os.path.join(_clibs.VENV, "bin", "python"))
+
+
+def _canary_libs_check_run(who):
+    now = time.time()
+    _canary_libs_save(attempted_at=int(now))
+    try:
+        conf = _canary_conf_data()
+    except Exception:
+        conf = {}
+    state = _canary_libs_load()
+    cache = state.get("advisory_cache") if isinstance(state.get("advisory_cache"), dict) else {}
+    try:
+        res = _clibs.check(conf=conf, cache=cache)
+    except Exception as exc:
+        res = {"ok": False, "checked_at": int(now), "error": "check failed: %s" % exc}
+    keep = {}
+    for p in res.get("vulnerable") or []:
+        for a in p.get("advisories") or []:
+            for k, v in cache.items():
+                if k.split("@", 1)[0] in [a.get("id")] + list(a.get("aliases") or []):
+                    keep[k] = v
+    if res.get("ok"):
+        _canary_libs_save(result=res, advisory_cache=keep)
+    else:
+        _canary_libs_save(last_error={"at": int(now), "error": res.get("error") or "check failed"})
+    print("[canary-libs] check (%s): %s" % (who, "%d vulnerable of %d packages" % (
+        len(res.get("vulnerable") or []), res.get("packages") or 0) if res.get("ok") else res.get("error")),
+        flush=True)
+    with _CANARY_LIBS_LOCK:
+        _CANARY_LIBS_JOB.update(running=False, finished=int(time.time()), ok=bool(res.get("ok")),
+                                message="" if res.get("ok") else str(res.get("error") or "")[:300])
+
+
+def _canary_libs_start(kind, target, args=(), extra=None):
+    with _CANARY_LIBS_LOCK:
+        if _CANARY_LIBS_JOB.get("running"):
+            return False
+        _CANARY_LIBS_JOB.clear()
+        _CANARY_LIBS_JOB.update(running=True, kind=kind, started=int(time.time()), finished=None,
+                                ok=None, message="", **(extra or {}))
+    threading.Thread(target=target, args=args, name="canary-libs-" + kind, daemon=True).start()
+    return True
+
+
+def canary_libs_check_post(who):
+    if not _canary_libs_installed():
+        return 409, {"ok": False, "error": "OpenCanary is not installed on this router"}
+    if not _canary_libs_start("check", _canary_libs_check_run, (who,)):
+        return 409, {"ok": False, "error": "A library check or update is already running"}
+    return 202, {"ok": True, "started": "check"}
+
+
+def _canary_libs_cmd(specs):
+    cmd = [sys.executable, CANARY_LIBS_HELPER] + list(specs)
+    if os.path.exists(CANARY_LIBS_SYSTEMD_RUN) and os.path.isdir("/run/systemd/system"):
+        return [CANARY_LIBS_SYSTEMD_RUN, "--wait", "--pipe", "--collect", "--quiet",
+                "--unit=" + CANARY_LIBS_UNIT, "--description=TuxWall: OpenCanary library update",
+                "-p", "RuntimeMaxSec=%d" % CANARY_LIBS_TIMEOUT] + cmd
+    return cmd
+
+
+def _canary_libs_parse(rc, output):
+    """(ok, message, result) of a helper run; message is one plain line."""
+    result = {}
+    for line in str(output or "").splitlines():
+        if line.startswith("RESULT "):
+            try:
+                result = json.loads(line[7:])
+            except ValueError:
+                result = {}
+    if rc == 0 and result.get("ok"):
+        return True, "Updated: %s" % ", ".join(result.get("specs") or []), result
+    if rc is None:
+        return False, "The update did not finish in time - check `systemctl status opencanary`", result
+    err = str(result.get("error") or "").strip() or "the update helper failed (exit %s)" % rc
+    if rc == 1:
+        return False, "Not updated (nothing changed): %s" % err, result
+    if rc == 2:
+        return False, "Update failed and was rolled back - the previous libraries run again: %s" % err, result
+    if rc == 3:
+        return False, ("Update failed and the ROLLBACK FAILED - the canary needs attention (backup %s): %s"
+                       % (result.get("backup") or "?", err)), result
+    return False, err, result
+
+
+def _canary_libs_update_run(specs, who):
+    rc, out = None, ""
+    try:
+        p = subprocess.run(_canary_libs_cmd(specs), capture_output=True, text=True,
+                           timeout=CANARY_LIBS_TIMEOUT + 60, check=False)
+        rc, out = p.returncode, (p.stdout or "") + (p.stderr or "")
+    except subprocess.TimeoutExpired:
+        rc = None
+    except Exception as exc:
+        rc, out = 4, "RESULT " + json.dumps({"ok": False, "error": "could not run the helper (%s)"
+                                             % exc.__class__.__name__})
+    ok, msg, result = _canary_libs_parse(rc, out)
+    print("[canary-libs] update by %s: %s" % (who, msg), flush=True)
+    _honey_log("canary libraries %s by %s" % ("updated (%s)" % ", ".join(specs) if ok else "not updated", who))
+    steps = [ln[len("canary-libs: "):][:200] for ln in out.splitlines() if ln.startswith("canary-libs: ")][-12:]
+    _canary_libs_save(update={"at": int(time.time()), "by": who, "ok": ok, "message": msg[:500],
+                              "specs": list(specs), "steps": steps,
+                              "rolled_back": bool(result.get("rolled_back"))})
+    with _CANARY_LIBS_LOCK:
+        _CANARY_LIBS_JOB.update(running=False, finished=int(time.time()), ok=ok, message=msg[:500])
+    with _CANARY_VIEW_LOCK:
+        _CANARY_VIEW.update(ts=0.0, data=None)
+    # fresh advisories for the new versions (also after a rollback)
+    _canary_libs_start("check", _canary_libs_check_run, ("after update",))
+
+
+def canary_libs_update_post(body, who):
+    if not _canary_libs_installed():
+        return 409, {"ok": False, "error": "OpenCanary is not installed on this router"}
+    if body.get("confirm") is not True:
+        return 400, {"ok": False, "error": "confirm must be true"}
+    if not os.path.isfile(CANARY_LIBS_HELPER):
+        return 409, {"ok": False, "error": "canary-libs-update.py is missing - update TuxWall"}
+    res = (_canary_libs_load().get("result") or {})
+    if not res.get("ok") or time.time() - float(res.get("checked_at") or 0) > CANARY_LIBS_PLAN_MAX_AGE:
+        return 409, {"ok": False, "error": "The last library check is older than a day - run Check now first"}
+    specs = [s for s in (res.get("updatable") or []) if isinstance(s, str)]
+    if not specs:
+        return 409, {"ok": False, "error": "No library update can be applied right now"}
+    if not _canary_libs_start("update", _canary_libs_update_run, (specs, who), {"specs": specs}):
+        return 409, {"ok": False, "error": "A library check or update is already running"}
+    print("[canary-libs] update started by %s: %s" % (who, " ".join(specs)), flush=True)
+    return 202, {"ok": True, "started": "update", "specs": specs}
+
+
+def canary_libs_status():
+    """The OpenCanary card's library block (viewer-safe: versions and
+    advisory ids only, no paths)."""
+    if not _canary_libs_installed():
+        return {"installed": False}
+    st = _canary_libs_load()
+    res = st.get("result") or {}
+    with _CANARY_LIBS_LOCK:
+        job = {k: _CANARY_LIBS_JOB.get(k) for k in ("running", "kind", "started", "finished", "ok",
+                                                    "message", "specs")}
+    return {
+        "installed": True,
+        "checked_at": res.get("checked_at") if res.get("ok") else None,
+        "packages": res.get("packages") or 0,
+        "vulnerable": res.get("vulnerable") or [],
+        "updatable": res.get("updatable") or [],
+        "severity": res.get("severity"),
+        "last_error": st.get("last_error") if (st.get("last_error") or {}).get("at", 0) >
+        (res.get("checked_at") or 0) else None,
+        "update": st.get("update"),
+        "job": job,
+        "min_release_age_days": _clibs.MIN_RELEASE_AGE_DAYS,
+    }
+
+
+def _canary_libs_conditions():
+    """Schedules the weekly check; canary:libs while the canary runs with
+    libraries that have advisories."""
+    if not _canary_libs_installed():
+        return {}
+    st = _canary_libs_load()
+    if _clibs.due(st):
+        _canary_libs_start("check", _canary_libs_check_run, ("weekly",))
+    inc = _clibs.incident(st.get("result"))
+    if not inc:
+        return {}
+    return {"canary:libs": inc} if _canary_service_active() else {}
+
+
+def _canary_service_active():
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", CANARY_SERVICE],
+                              capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return True
 
 
 # --- Canary firewall watchdog ------------------------------------------------
@@ -18810,6 +19041,17 @@ class Handler(BaseHTTPRequestHandler):
             result = set_canary_enabled(bool(body.get("enabled")))
             self._send(200 if result.get("ok") else 400, result)
 
+        elif path in ("/api/security/canary/libs/check", "/api/security/canary/libs/update"):
+            who = (identity or {}).get("username") or "?"
+            try:
+                if path.endswith("/check"):
+                    code, result = canary_libs_check_post(who)
+                else:
+                    code, result = canary_libs_update_post(body, who)
+            except Exception as exc:
+                code, result = 500, {"ok": False, "error": str(exc)}
+            self._send(code, result)
+
         elif path in ("/api/security/tripwire/config", "/api/security/tripwire/resolve",
                       "/api/security/tripwire/checks", "/api/security/tripwire/test",
                       "/api/security/tripwire/recovery/start",
@@ -24744,6 +24986,12 @@ def _incident_conditions():
                     "tuxwall-nat service owns NAT)." % n)
     except Exception:
         pass
+
+    # --- Honeypot libraries with known vulnerabilities (weekly OSV check) ----
+    try:
+        desired.update(_canary_libs_conditions())
+    except Exception as exc:
+        print("[incidents] canary libraries: %r" % (exc,), flush=True)
 
     # --- Plugin incidents (WiFi APs, certificates, ...; "plugin blocked") ----
     # Restored in 3.4.1 (dropped in 3.2.7): the checks run in the background,
