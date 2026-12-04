@@ -75,9 +75,14 @@ aggregate "TuxWall core services healthy" with a `down_services` attribute
 its own list of essential services (the Overview Services card: network,
 security and TuxWall services, scheduled jobs) and the integration follows
 it - one sensor per service the router lists as in use (a `status`
-attribute: running / degraded / stopped / failed), and the aggregate is off
-while any listed item needs attention (stopped, failed, degraded, or a
-scheduled job whose last run failed). Older routers: Unbound, Kea, radvd,
+attribute: running / degraded / stopped / failed). Only the sensors of the
+original core services (the "older routers" list below) are enabled by default; the others (Zeek, SSH,
+chrony, the honeypot, ...) are created disabled - enable the ones you want
+under *Settings → Entities*. The aggregate always covers the router's whole
+list: it is off while any listed item needs attention (stopped, failed,
+degraded, or a scheduled job whose last run failed); `down_services` names
+them and `services_checked` says how many it watches. Older routers (and
+the sensors enabled by default): Unbound, Kea, radvd,
 nginx, Suricata, CrowdSec + bouncer, WireGuard, tuxwall, tuxwall-agent,
 tuxwall-nat, tuxwall-sqm (the units present).
 
@@ -151,7 +156,10 @@ Home Assistant start only records them, so a restart never replays old ones):
   sensors and *TuxWall core services healthy* use the list the router's
   Overview shows (more services, e.g. Zeek with a real process check, SSH,
   chrony, the honeypot, scheduled jobs; units that are off on purpose are
-  skipped); older routers keep the built-in list. `service_down` /
+  skipped); older routers keep the built-in list. Sensors beyond the
+  original core set are created disabled (enable them under *Settings →
+  Entities*); the aggregate covers the whole list either way (new
+  attribute `services_checked`). `service_down` /
   `service_up` fire for stopped or failed services only (functional problems
   keep their `service_unhealthy` events). tuxwall-collector is no longer
   listed: it is not a gateway service (it runs only on the tuxwall.org hub)

@@ -295,6 +295,23 @@ def core_units(data: Any, fallback: list[str]) -> list[dict]:
     return [by[u] for u in fallback if u in by]
 
 
+def default_enabled(unit: str, core: list[str]) -> bool:
+    """1.4.0: a sensor for every service the router lists, but only the
+    original core set (``core``) is enabled by default - the others are
+    created disabled (Settings -> Entities enables them)."""
+    return unit in core
+
+
+def checked_units(data: Any, fallback: list[str]) -> list[str]:
+    """Every unit *core services healthy* covers: the router's counted list,
+    or the fallback units that are present."""
+    rows = [s for s in _d(data).get("services") or [] if isinstance(s, dict) and s.get("unit")]
+    if router_listed(data):
+        return [s["unit"] for s in rows if s.get("counted", True)]
+    present = {s["unit"] for s in rows}
+    return [u for u in fallback if u in present]
+
+
 def unit_running(row: dict | None) -> bool:
     if not row:
         return False

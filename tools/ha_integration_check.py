@@ -308,6 +308,21 @@ def t_core_list():
           and "summary_data.unit_running(" in bsrc, "binary_sensor uses the shared helpers")
     coord = open(os.path.join(HA_DIR, "coordinator.py")).read()
     check("stopped_units(data, CORE_SERVICES)" in coord, "coordinator: service_down/up from stopped_units")
+    # 1.4.0 (owner, Dec 4): every listed service gets a sensor, only the
+    # original core set is enabled by default; the aggregate covers all
+    check(sd.default_enabled("unbound.service", const.CORE_SERVICES)
+          and sd.default_enabled("tuxwall-sqm.service", const.CORE_SERVICES)
+          and not sd.default_enabled("zeek.service", const.CORE_SERVICES)
+          and not sd.default_enabled("ssh.socket", const.CORE_SERVICES),
+          "sensors beyond the original core set are disabled by default")
+    check("_attr_entity_registry_enabled_default = summary_data.default_enabled(unit, CORE_SERVICES)" in bsrc,
+          "ServiceBinarySensor sets entity_registry_enabled_default from the core set")
+    check(sd.checked_units(new, const.CORE_SERVICES) == [r["unit"] for r in new["services"] if r.get("counted", True)]
+          and len(sd.checked_units(new, const.CORE_SERVICES)) > len(cu),
+          "core services healthy covers the router's whole counted list (%r)" % sd.checked_units(new, const.CORE_SERVICES))
+    check(sd.checked_units(old, const.CORE_SERVICES) == ["unbound.service", "nginx.service"], "fallback: present core units")
+    check("ATTR_CHECKED_SERVICES" in bsrc and "services_checked" in open(os.path.join(HA_DIR, "const.py")).read(),
+          "aggregate attribute services_checked")
     readme = open(os.path.join(HA_DIR, "README.md")).read()
     check("1.4.0" in readme and "tuxwall-collector" not in readme.split("## Install")[0].replace(
         "tuxwall-collector is not", ""), "README: 1.4.0 note, collector not listed as a sensor")
