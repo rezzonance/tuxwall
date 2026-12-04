@@ -65,6 +65,8 @@ VIEWER_OK = {
     "GET /api/insights/history": "insights graph",
     "GET /api/baselines": "insights baselines",
     "GET /api/incidents": "incident list (acknowledging is admin)",
+    "GET /api/incidents/history": "System > Alerts: the same incidents with source/duration/push state; "
+                                  "device alert pushes (device names, findings) only for admins",
     "GET /api/themes": "theme list for the appearance menu",
     # network
     "GET /api/leases": "DHCP leases / device list",

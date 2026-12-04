@@ -94,6 +94,11 @@ except Exception as _exc:  # WAN incidents open on the first failed check withou
     print("tuxwall: wan_watch module unavailable: %r" % _exc, flush=True)
     _ww = None
 try:
+    import alert_history as _ah
+except Exception as _exc:  # System > Alerts answers 503 and pushes are not logged without it
+    print("tuxwall: alert_history module unavailable: %r" % _exc, flush=True)
+    _ah = None
+try:
     import quarantine as _qm
 except Exception as _exc:  # quarantine routes answer 503 without it
     print("tuxwall: quarantine module unavailable: %r" % _exc, flush=True)
@@ -18198,6 +18203,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/incidents":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._send(200, build_incidents((qs.get("limit") or ["120"])[0]))
+        elif path == "/api/incidents/history":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            try:
+                self._send(*build_alert_history({k: v[0] for k, v in qs.items() if v}, identity))
+            except Exception as exc:
+                self._send(500, {"ok": False, "error": str(exc)})
         elif path == "/api/alerts/config":
             self._send(200, {"ok": True, "config": _load_alert_config()})
         elif path == "/api/crowdsec/community-bans":
@@ -22234,6 +22245,8 @@ def devices_alert_pass():
             sent_keys[key] = now
             if len(window) >= DEVICE_ALERT_MAX_PER_HOUR:
                 held += 1
+                _alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
+                                 "title": msg[0], "detail": msg[1]}, "device", "rate_limited")
                 continue
             title, detail, sev = msg
             if held:
@@ -24285,16 +24298,48 @@ def _dispatch_alert(cfg, incident, transition, force=False, priority=None):
     return errors
 
 
+_ALERT_LOG_LOCK = threading.Lock()
+
+
+def _alert_log_push(incident, transition, result, channels=(), failed=()):
+    """One line in the bounded push log (System > Alerts); never raises."""
+    if _ah is None:
+        return
+    try:
+        with _ALERT_LOG_LOCK:
+            _ah.append_log(_ah.push_entry(incident, transition, result, channels, failed, time.time()))
+    except Exception as exc:
+        print("[incidents] push log: %r" % (exc,), flush=True)
+
+
 def _notify_async(incident, transition, force=False, priority=None):
     cfg = _load_alert_config()
     def run():
+        errors = None
         try:
             errors = _dispatch_alert(cfg, incident, transition, force=force, priority=priority)
             if errors:
                 print("[incidents] notify %s: %s" % (incident.get("id"), "; ".join(errors)), flush=True)
         except Exception as exc:
+            errors = ["ntfy: %s" % exc, "webhook: %s" % exc]
             print("[incidents] notify failed: %s" % exc, flush=True)
+        if _ah is not None:
+            result, channels, failed = _ah.push_outcome(cfg, incident, transition, errors, force=force)
+            _alert_log_push(incident, transition, result, channels, failed)
     threading.Thread(target=run, daemon=True).start()
+
+
+def build_alert_history(query, identity):
+    """GET /api/incidents/history (System > Alerts)."""
+    if _ah is None:
+        return 503, {"ok": False, "error": "alert_history module unavailable"}
+    with _INCIDENT_LOCK:
+        items = _load_incidents()
+    with _ALERT_LOG_LOCK:
+        log = _ah.load_log()
+    out = _ah.build(items, log, query, admin=_is_admin(identity), now=time.time())
+    out["retention"] = {"incidents": INCIDENT_MAX, "pushes": _ah.LOG_MAX}
+    return 200, out
 
 
 def test_alert_config():

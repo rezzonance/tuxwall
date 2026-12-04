@@ -4170,6 +4170,77 @@ body.light-theme .is-allowed .fw-legend-pct { color: #18762b; }
 #sec-trip-hist td.trip-hist-empty strong { display: block; font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
 #sec-trip-hist td.trip-hist-empty .muted { font-size: 12.5px; }
 
+/* System > Alerts (3.4.2): the tripwire history table pattern with the bell's incident rows */
+#view-system .sys-alerts-card { --sys-accent: var(--green); }
+#view-system .sys-alerts-card[data-state="bad"] { --sys-accent: var(--red); }
+#view-system .sys-alerts-card[data-state="idle"] { --sys-accent: var(--amber); }
+#view-system .sys-alerts-card:hover { transform: none; }
+#view-system .sys-alerts-card > .card-head #sys-alerts-settings { margin-left: 4px; }
+.sys-alerts-card .trip-hist-filters .fw-field input[type="search"] { width: 100%; min-width: 0; }
+#sys-alerts td { vertical-align: top; }
+#sys-alerts th:nth-child(2), #sys-alerts td:nth-child(2) { width: 150px; }
+#sys-alerts th:nth-child(3), #sys-alerts td:nth-child(3) { width: 170px; }
+#sys-alerts th:nth-child(4), #sys-alerts td:nth-child(4) { width: 110px; }
+#sys-alerts th:nth-child(6), #sys-alerts td:nth-child(6) { width: 1%; white-space: nowrap; }
+#sys-alerts td.trip-hist-time { white-space: nowrap; }
+#sys-alerts td.trip-hist-time .mono { display: block; font-size: 12px; }
+#sys-alerts .trip-age { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+#sys-alerts td.sys-alert-title { white-space: normal; min-width: 240px; }
+#sys-alerts td.sys-alert-src, #sys-alerts td.sys-alert-dur { white-space: normal; font-size: 12px; }
+#sys-alerts td.sys-alert-push { white-space: normal; }
+#sys-alerts td.sys-alert-push .trip-tag { margin-left: 0; }
+#sys-alerts .incident-item { padding: 0; border: 0; }
+#sys-alerts .incident-item:hover { background: none; }
+#sys-alerts tr.trip-hist-row { cursor: pointer; }
+#sys-alerts tr.trip-hist-row[data-status="open"][data-sev="critical"] td:first-child { box-shadow: inset 3px 0 0 var(--red); }
+#sys-alerts tr.trip-hist-row[data-status="open"][data-sev="warning"] td:first-child { box-shadow: inset 3px 0 0 var(--amber); }
+#sys-alerts tr.trip-hist-row.is-open td { background: color-mix(in srgb, var(--accent) 6%, transparent); border-bottom-color: transparent; }
+#sys-alerts .trip-more-btn { display: inline-flex; align-items: center; gap: 5px; }
+#sys-alerts .trip-more-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--transition); }
+#sys-alerts .trip-more-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+#sys-alerts tr.trip-hist-details > td { padding: 4px 14px 14px; background: color-mix(in srgb, var(--accent) 6%, transparent); white-space: normal; }
+#sys-alerts .sys-alert-detail > .incident-item-detail { margin: 0 0 10px; font-size: 12.5px; color: var(--text); white-space: pre-line; }
+#sys-alerts .sys-alert-detail > .dev-guide { margin: 0 0 10px; }
+#sys-alerts .sys-alert-acts { display: flex; gap: 8px; margin-top: 10px; }
+#sys-alerts td.trip-hist-empty { text-align: center; padding: 32px 14px; }
+#sys-alerts td.trip-hist-empty strong { display: block; font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
+#sys-alerts td.trip-hist-empty .muted { font-size: 12.5px; }
+#view-system .bl-note.sys-alerts-about { margin-top: 14px; }
+/* ≤900px: rows become cards (the tripwire history pattern) */
+@media (max-width: 900px) {
+  .sys-alerts-card .trip-hist-filters .fw-field,
+  .sys-alerts-card .trip-hist-filters .fw-field:first-child { flex: 1 1 100%; }
+  #view-system .sys-alerts-card > .table-wrap { margin: 0 10px 10px; overflow: visible; }
+  #sys-alerts, #sys-alerts tbody { display: block; width: 100%; min-width: 0; }
+  #sys-alerts thead { display: none; }
+  #sys-alerts tr.sys-alert-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px;
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+  }
+  #sys-alerts tr.sys-alert-row > td {
+    display: block; padding: 0; border: 0; width: auto !important; min-width: 0 !important; white-space: normal;
+  }
+  #sys-alerts tr.sys-alert-row td.sys-alert-title { grid-column: 1; grid-row: 1; }
+  #sys-alerts tr.sys-alert-row td.trip-hist-tog { grid-column: 2; grid-row: 1; justify-self: end; align-self: start; }
+  #sys-alerts tr.sys-alert-row td.sys-alert-src { grid-column: 1 / -1; grid-row: 2; color: var(--muted); }
+  #sys-alerts tr.sys-alert-row td.trip-hist-time { grid-column: 1; grid-row: 3; }
+  #sys-alerts tr.sys-alert-row td.trip-hist-time .mono { display: inline; }
+  #sys-alerts tr.sys-alert-row td.trip-hist-time .trip-age { display: inline; margin-left: 6px; }
+  #sys-alerts tr.sys-alert-row td.sys-alert-dur { grid-column: 2; grid-row: 3; justify-self: end; }
+  #sys-alerts tr.sys-alert-row td.sys-alert-push { grid-column: 1 / -1; grid-row: 4; }
+  #sys-alerts tr.sys-alert-row.is-open { border-bottom: 0; }
+  #sys-alerts tr.sys-alert-row.is-open,
+  #sys-alerts tr.trip-hist-details { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  #sys-alerts tr.sys-alert-row.is-open td { background: none; }
+  #sys-alerts tr.trip-hist-details { display: block; padding: 0 12px 12px; border-bottom: 1px solid var(--border); }
+  #sys-alerts tr.trip-hist-details > td { display: block; padding: 0; background: none; }
+  #sys-alerts tr.sys-alert-row[data-status="open"] td:first-child { box-shadow: none; }
+  #sys-alerts tr.sys-alert-row[data-status="open"][data-sev="critical"] { box-shadow: inset 3px 0 0 var(--red); }
+  #sys-alerts tr.sys-alert-row[data-status="open"][data-sev="warning"] { box-shadow: inset 3px 0 0 var(--amber); }
+  #sys-alerts td.trip-hist-empty { display: block; }
+}
+@media (prefers-reduced-motion: reduce) { #sys-alerts .trip-more-btn svg { transition: none; } }
+
 .trip-result {
   --tr-c: var(--muted);
   display: inline-block; padding: 2px 8px; border-radius: 999px; vertical-align: middle;

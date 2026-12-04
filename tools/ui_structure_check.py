@@ -39,6 +39,9 @@ Session 2 (A4/A5/A8/B):
   "Select all" (filter + service aware) next to "Select none", a visible
   Restore / Import text button per row, a hint line under the toolbar;
   restore still goes through the preview + confirm.
+3.4.2 System > Alerts: a sub-tab after Status (#system/alerts) with the
+  incident history card (filters, table, pager, Alert settings button); the
+  bell's "All alerts" button opens it.
 
     python3 tools/ui_structure_check.py
 """
@@ -420,6 +423,31 @@ def main():
     # 3.4.1 canary card: the ban count is counted in the background ("…" until it arrives)
     check('["Active canary bans", c.bans_active == null ? "…" : formatNumber(c.bans_active)]' in dash,
           "canary card shows \"…\" while the ban count is pending")
+
+    # 3.4.2 System > Alerts: a sub-tab after Status with the incident history; the bell's button opens it
+    sys_tabs = [n.attrs.get("data-sys-pane") for n in (ids["sys-subtabs"].children if "sys-subtabs" in ids else [])
+                if "fw-subtab" in n.cls()]
+    check(sys_tabs == ["status", "alerts", "maintenance", "plugins"], "System sub-tabs in order: %r" % sys_tabs)
+    apane = [n for n in t.root.walk() if n.attrs.get("data-sys-pane") == "alerts" and "fw-pane" in n.cls()]
+    check(len(apane) == 1 and "view-system" in ids and ids["view-system"] in apane[0].ancestors()
+          and "hidden" in apane[0].attrs, "one Alerts pane inside System, hidden by default")
+    for i in ("sys-alerts-card", "sys-alerts-chip", "sys-alerts-settings", "sys-alerts-q", "sys-alerts-status",
+              "sys-alerts-sev", "sys-alerts-src", "sys-alerts-ack-all", "sys-alerts", "sys-alerts-body",
+              "sys-alerts-range", "sys-alerts-prev", "sys-alerts-next"):
+        check(i in ids and apane and apane[0] in ids[i].ancestors(), "#%s lives in System > Alerts" % i)
+    check({"card", "svc-card", "trip-hist-card"} <= set((ids.get("sys-alerts-card") or Node("x", {}, None, 0)).cls()),
+          "Alerts card reuses the System card + history table components")
+    check(re.search(r'id="sys-alerts-settings"[^>]*>Alert settings</button>', html), "Alerts page: Alert settings button")
+    check(re.search(r'id="incident-settings"[^>]*>All alerts</button>', html), "bell panel: \"All alerts\" button")
+    m = re.search(r"function setSysTab\(pane\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and 'if (pane === "alerts") refreshAlertsPage();' in m.group(1), "setSysTab loads the alerts")
+    check('window.twGo("system", "alerts"' in dash and "openAlertsPage();" in dash,
+          "the bell's All alerts opens #system/alerts")
+    m = re.search(r"function bindAlertsPage\(\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and 'setSettingsTab("alerts")' in m.group(1), "Alerts page: Alert settings -> Settings > Alerts")
+    check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
+          "Alerts page reads GET /api/incidents/history (routed)")
+    check("els.incidentSettings.hidden" not in dash, "the bell's All alerts button is shown to viewers too")
 
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",

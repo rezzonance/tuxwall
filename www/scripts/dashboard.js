@@ -8082,6 +8082,7 @@
       loadPluginsView();
       loadAvailablePlugins();
     }
+    if (pane === "alerts") refreshAlertsPage();
   }
   document.querySelectorAll("#sys-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setSysTab(btn.dataset.sysPane));
@@ -16350,7 +16351,6 @@
       els.userMenuBtn.setAttribute("aria-label", "Account menu for " + (state.username || "user"));
     }
     startIncidentPolling();
-    if (els.incidentSettings) els.incidentSettings.hidden = !isAdmin;
     if (isAdmin) loadPluginHost(); else clearPluginHost();
     refreshAvatarUI();
     if (!isAdmin && (state.activeView === "settings" || state.activeView === "ai" || state.activeView === "logs" ||
@@ -16744,6 +16744,7 @@
     try {
       const d = await fetchJSON("/api/incidents?limit=120");
       renderIncidents(d);
+      if (alertsVisible()) refreshAlertsPage();
     } catch (err) {
       /* Keep the last timeline visible if the poll fails. */
     }
@@ -16807,13 +16808,222 @@
       });
     }
     if (els.incidentSettings) {
+      // the bell's "view all": System > Alerts (its own "Alert settings" button leads on)
       els.incidentSettings.addEventListener("click", () => {
         setIncidentPanel(false);
-        switchView("settings");
-        setSettingsTab("alerts");
-        loadAlertConfig();
+        openAlertsPage();
       });
     }
+    bindAlertsPage();
+  }
+
+  // ---- System > Alerts: the incident history with filters (3.4.2) -------------
+  const alertsPage = { offset: 0, limit: 50, total: 0, items: [], open: new Set(), busy: false, timer: 0 };
+  const ALERT_PUSH_CLASS = { sent: "absorb", partial: "counted", failed: "block", rate_limited: "counted" };
+  const ALERT_STATUS_LABEL = { open: "Open", resolved: "Resolved", notice: "Push only" };
+
+  function alertsEl(id) { return document.getElementById(id); }
+
+  function openAlertsPage() {
+    if (window.twGo) window.twGo("system", "alerts", { push: true });
+    else { switchView("system"); setSysTab("alerts"); }
+  }
+
+  function alertsQuery() {
+    const q = new URLSearchParams();
+    const v = (id) => (alertsEl(id) || {}).value || "";
+    if (v("sys-alerts-status") && v("sys-alerts-status") !== "all") q.set("status", v("sys-alerts-status"));
+    if (v("sys-alerts-sev")) q.set("severity", v("sys-alerts-sev"));
+    if (v("sys-alerts-src")) q.set("source", v("sys-alerts-src"));
+    if (v("sys-alerts-q").trim()) q.set("q", v("sys-alerts-q").trim());
+    return q;
+  }
+
+  function alertDuration(sec) {
+    if (sec === null || sec === undefined) return "—";
+    return sec < 60 ? "< 1m" : formatDuration(sec);
+  }
+
+  function alertPushCell(r) {
+    const one = (p, what) => p
+      ? `<span class="trip-result" data-action="${esc(ALERT_PUSH_CLASS[p.result] || "")}" title="${esc(what + ": " + (p.label || p.result) + (p.channels && p.channels.length ? " (" + p.channels.join(", ") + ")" : ""))}">${esc(p.label || p.result)}</span>`
+      : "";
+    const a = one((r.push || {}).opened, r.kind === "notification" ? "Push" : "When it opened");
+    const b = one((r.push || {}).resolved, "When it resolved");
+    if (!a && !b) return `<span class="muted" title="No push record (older than the push log, or not sent through it)">—</span>`;
+    return a + (b ? `<span class="trip-tag trip-tag-quiet" title="When it resolved">resolved: ${esc(r.push.resolved.label || r.push.resolved.result)}</span>` : "");
+  }
+
+  function alertDetails(r) {
+    const kv = [];
+    const add = (k, v) => { if (v !== undefined && v !== null && v !== "") kv.push(`<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`); };
+    add("Status", (ALERT_STATUS_LABEL[r.status] || r.status) + (r.acknowledged ? " · acknowledged" + (r.acknowledged_by ? " by " + r.acknowledged_by : "") : ""));
+    add("Severity", INCIDENT_SEV_LABEL[r.severity] || r.severity);
+    add("Source", r.source_label);
+    add(r.kind === "notification" ? "Sent" : "Opened", formatDateTime(r.opened_at));
+    if (r.resolved_at) add("Resolved", formatDateTime(r.resolved_at));
+    if (r.kind !== "notification") add("Duration", alertDuration(r.duration) + (r.status === "open" ? " (still open)" : ""));
+    if (r.occurrences > 1) add("Times in history", String(r.occurrences));
+    if (r.acknowledged_at) add("Acknowledged", formatDateTime(r.acknowledged_at));
+    const p = r.push || {};
+    if (p.opened) add(r.kind === "notification" ? "Push" : "Push when opened", (p.opened.label || p.opened.result) + (p.opened.failed && p.opened.failed.length ? " (failed: " + p.opened.failed.join(", ") + ")" : p.opened.channels && p.opened.channels.length ? " (" + p.opened.channels.join(", ") + ")" : ""));
+    if (p.resolved) add("Push when resolved", (p.resolved.label || p.resolved.result) + (p.resolved.failed && p.resolved.failed.length ? " (failed: " + p.resolved.failed.join(", ") + ")" : ""));
+    if (r.push_only && r.kind !== "notification") add("Shown in the bell", "no - sent as a push only (the dashboard is unreachable while it lasts)");
+    add("Check", r.key);
+    const steps = (r.steps || []).length
+      ? `<div class="dev-guide incident-item-guide"><p class="dev-guide-h"><b>What to do</b></p><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>`
+      : "";
+    let acts = "";
+    if (isAdminUser() && r.kind === "incident") {
+      if (r.status === "open" && !r.acknowledged) acts = `<button type="button" class="btn btn-sm" data-alert-ack="${esc(r.id)}">Acknowledge</button>`;
+      else if (r.status === "resolved") acts = `<button type="button" class="btn btn-sm btn-ghost" data-alert-dismiss="${esc(r.id)}">Remove from history</button>`;
+    }
+    return `<div class="sys-alert-detail"><p class="incident-item-detail">${esc(r.detail || "No further detail.")}</p>${steps}` +
+      `<dl class="trip-dl">${kv.join("")}</dl>${acts ? `<div class="sys-alert-acts">${acts}</div>` : ""}</div>`;
+  }
+
+  function renderAlertsRows() {
+    const body = alertsEl("sys-alerts-body");
+    if (!body) return;
+    const rows = alertsPage.items.map((r, i) => {
+      const open = alertsPage.open.has(r.id);
+      const did = "sys-alert-d-" + i;
+      const sevLabel = INCIDENT_SEV_LABEL[r.severity] || r.severity;
+      const st = r.status === "open"
+        ? (r.acknowledged ? "Open · acknowledged" : "Open")
+        : (ALERT_STATUS_LABEL[r.status] || r.status);
+      return `<tr class="trip-hist-row sys-alert-row${open ? " is-open" : ""}" data-id="${esc(r.id)}" data-sev="${esc(r.severity)}" data-status="${esc(r.status)}">
+        <td class="sys-alert-title"><div class="incident-item${r.status === "resolved" ? " is-resolved" : ""}" data-sev="${esc(r.severity)}"><span class="incident-dot" aria-hidden="true"></span><div class="incident-item-copy"><div class="incident-item-title">${esc(r.title)}</div><div class="incident-item-meta">${esc(sevLabel)} · ${esc(st)}${r.occurrences > 1 ? ` · ${r.occurrences}× in history` : ""}</div></div></div></td>
+        <td class="sys-alert-src">${esc(r.source_label)}</td>
+        <td class="trip-hist-time"><span class="mono">${esc(formatDateTime(r.opened_at))}</span><span class="trip-age">${esc(formatRelative(r.opened_at))}</span></td>
+        <td class="sys-alert-dur">${r.kind === "notification" ? '<span class="muted">—</span>' : esc(alertDuration(r.duration)) + (r.status === "open" ? ' <span class="muted">so far</span>' : "")}</td>
+        <td class="sys-alert-push">${alertPushCell(r)}</td>
+        <td class="td-right trip-hist-tog"><button type="button" class="btn btn-sm btn-ghost trip-more-btn" aria-expanded="${open ? "true" : "false"}" aria-controls="${did}">${TRIP_CHEV}<span>Details</span></button></td>
+      </tr>` + (open ? `<tr class="trip-hist-details" id="${did}"><td colspan="6">${alertDetails(r)}</td></tr>` : "");
+    });
+    const filtered = alertsQuery().toString() !== "";
+    body.innerHTML = rows.join("") ||
+      `<tr><td colspan="6" class="empty trip-hist-empty"><strong>${filtered ? "No alerts match these filters" : "No alerts recorded"}</strong><span class="muted">${filtered ? "Clear the search or widen the status / severity / source filter." : "The router has not raised an incident yet - when one opens it appears here and in the bell."}</span></td></tr>`;
+  }
+
+  function fillAlertSources(list) {
+    const sel = alertsEl("sys-alerts-src");
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">All sources</option>` +
+      (list || []).map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join("");
+    if (cur && !(list || []).some((x) => x.id === cur)) sel.insertAdjacentHTML("beforeend", `<option value="${esc(cur)}">${esc(cur)}</option>`);
+    sel.value = cur;
+  }
+
+  function alertsVisible() {
+    const pane = document.querySelector('#view-system .fw-pane[data-sys-pane="alerts"]');
+    return !!pane && !pane.hidden && state.activeView === "system";
+  }
+
+  async function refreshAlertsPage() {
+    const body = alertsEl("sys-alerts-body");
+    if (!body || alertsPage.busy || !state.authed) return;
+    alertsPage.busy = true;
+    const q = alertsQuery();
+    q.set("offset", alertsPage.offset);
+    q.set("limit", alertsPage.limit);
+    let d = null;
+    try { d = await fetchJSON("/api/incidents/history?" + q.toString()); } catch (_) { d = null; }
+    alertsPage.busy = false;
+    if (!d || !d.ok) {
+      if (!alertsPage.items.length) body.innerHTML = `<tr><td colspan="6" class="empty">The alert history could not be read.</td></tr>`;
+      return;
+    }
+    alertsPage.total = d.total || 0;
+    if (alertsPage.offset && alertsPage.offset >= alertsPage.total) {
+      alertsPage.offset = Math.max(0, Math.floor((alertsPage.total - 1) / alertsPage.limit) * alertsPage.limit);
+      refreshAlertsPage();
+      return;
+    }
+    alertsPage.items = d.items || [];
+    fillAlertSources(d.sources);
+    renderAlertsRows();
+    const c = d.counts || {};
+    const card = alertsEl("sys-alerts-card");
+    if (card) card.dataset.state = c.critical_open ? "bad" : c.open ? "idle" : "ok";
+    const chip = alertsEl("sys-alerts-chip");
+    if (chip) chip.textContent = c.open ? `${c.open} open${c.critical_open ? ` · ${c.critical_open} critical` : ""}` : "All clear";
+    const from = alertsPage.total ? alertsPage.offset + 1 : 0;
+    const to = Math.min(alertsPage.offset + alertsPage.limit, alertsPage.total);
+    const range = alertsEl("sys-alerts-range");
+    if (range) range.textContent = alertsPage.total
+      ? `${formatNumber(from)}–${formatNumber(to)} of ${formatNumber(alertsPage.total)} alerts`
+      : "0 alerts";
+    const prev = alertsEl("sys-alerts-prev"), next = alertsEl("sys-alerts-next");
+    if (prev) prev.disabled = alertsPage.offset <= 0;
+    if (next) next.disabled = to >= alertsPage.total;
+    const ackAll = alertsEl("sys-alerts-ack-all");
+    if (ackAll) ackAll.hidden = !isAdminUser() || !c.unacknowledged;
+    const settings = alertsEl("sys-alerts-settings");
+    if (settings) settings.hidden = !isAdminUser();
+    const st = alertsEl("sys-alerts-status");
+    const notice = st && st.querySelector('option[value="notice"]');
+    if (notice) notice.hidden = !isAdminUser();
+  }
+
+  function bindAlertsPage() {
+    const body = alertsEl("sys-alerts-body");
+    if (!body) return;
+    const again = () => { alertsPage.offset = 0; alertsPage.open.clear(); refreshAlertsPage(); };
+    ["sys-alerts-status", "sys-alerts-sev", "sys-alerts-src"].forEach((id) => {
+      const el = alertsEl(id);
+      if (el) el.addEventListener("change", again);
+    });
+    const search = alertsEl("sys-alerts-q");
+    if (search) search.addEventListener("input", () => { clearTimeout(alertsPage.timer); alertsPage.timer = setTimeout(again, 250); });
+    const prev = alertsEl("sys-alerts-prev"), next = alertsEl("sys-alerts-next");
+    if (prev) prev.addEventListener("click", () => { alertsPage.offset = Math.max(0, alertsPage.offset - alertsPage.limit); refreshAlertsPage(); });
+    if (next) next.addEventListener("click", () => {
+      if (alertsPage.offset + alertsPage.limit < alertsPage.total) { alertsPage.offset += alertsPage.limit; refreshAlertsPage(); }
+    });
+    const settings = alertsEl("sys-alerts-settings");
+    if (settings) settings.addEventListener("click", () => {
+      if (window.twGo) window.twGo("settings", "alerts", { push: true }).then(loadAlertConfig);
+      else { switchView("settings"); setSettingsTab("alerts"); loadAlertConfig(); }
+    });
+    const ackAll = alertsEl("sys-alerts-ack-all");
+    if (ackAll) ackAll.addEventListener("click", async () => {
+      ackAll.disabled = true;
+      try {
+        await postJSON("/api/incidents/ack-all", {});
+        await Promise.all([refreshIncidents(), refreshAlertsPage()]);
+      } catch (err) {
+        showBanner(true, "Acknowledge all: " + err.message);
+      } finally {
+        ackAll.disabled = false;
+      }
+    });
+    body.addEventListener("click", async (ev) => {
+      const act = ev.target.closest("[data-alert-ack], [data-alert-dismiss]");
+      if (act) {
+        const dismiss = act.hasAttribute("data-alert-dismiss");
+        const id = act.getAttribute(dismiss ? "data-alert-dismiss" : "data-alert-ack");
+        if (dismiss && !(await (window.twConfirm || window.confirm)("Remove this resolved alert from the history? It disappears from the bell too."))) return;
+        act.disabled = true;
+        try {
+          await postJSON(dismiss ? "/api/incidents/dismiss" : "/api/incidents/ack", { id });
+          await Promise.all([refreshIncidents(), refreshAlertsPage()]);
+        } catch (err) {
+          act.disabled = false;
+          showBanner(true, (dismiss ? "Remove alert: " : "Acknowledge: ") + err.message);
+        }
+        return;
+      }
+      const tr = ev.target.closest("tr.sys-alert-row");
+      if (!tr) return;
+      if (!ev.target.closest(".trip-more-btn") && (ev.target.closest("a, input, select, textarea, button") || String(window.getSelection() || ""))) return;
+      const id = tr.dataset.id;
+      if (alertsPage.open.has(id)) alertsPage.open.delete(id); else alertsPage.open.add(id);
+      renderAlertsRows();
+      const row = Array.from(body.querySelectorAll("tr.sys-alert-row")).find((x) => x.dataset.id === id);
+      if (row && ev.target.closest(".trip-more-btn")) row.querySelector(".trip-more-btn").focus();
+    });
   }
 
   async function loadAlertConfig() {

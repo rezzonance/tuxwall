@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=202611280850">
   <link rel="stylesheet" href="/css/polish.css?v=202611282230">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202611280850">
+  <link rel="stylesheet" href="/css/bento.css?v=202612040111">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
@@ -116,7 +116,7 @@
                 <b>Incidents</b>
                 <span class="muted" id="incident-summary">All clear</span>
               </div>
-              <button class="incident-settings-btn" id="incident-settings" type="button">Alert settings</button>
+              <button class="incident-settings-btn" id="incident-settings" type="button" title="System › Alerts: every alert with details, filters and the alert settings">All alerts</button>
             </div>
             <div class="incident-list" id="incident-list"></div>
             <div class="incident-panel-foot">
@@ -3198,6 +3198,7 @@
       <!-- OPNsense-style sub-tabs -->
       <div class="fw-subtabs" id="sys-subtabs">
         <button class="fw-subtab active" type="button" data-sys-pane="status">Status</button>
+        <button class="fw-subtab" type="button" data-sys-pane="alerts">Alerts</button>
         <button class="fw-subtab" type="button" data-sys-pane="maintenance">Maintenance</button>
         <button class="fw-subtab" type="button" data-sys-pane="plugins">Plugins</button>
         <span class="fw-subtabs-fill"></span>
@@ -3261,6 +3262,49 @@
           </div>
         </div>
       </div>
+      </div>
+
+      <!-- ── Pane: Alerts ───────────────────────────────────────────────── -->
+      <div class="fw-pane" data-sys-pane="alerts" hidden>
+      <div class="card card-wide svc-card trip-hist-card sys-alerts-card" id="sys-alerts-card" data-state="idle">
+        <div class="card-head">
+          <span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></span>
+          <h2>Alerts</h2>
+          <span class="sys-card-chip" id="sys-alerts-chip" role="status" aria-live="polite">—</span>
+          <button class="btn btn-sm" id="sys-alerts-settings" type="button" hidden>Alert settings</button>
+        </div>
+        <div class="card-toolbar trip-hist-filters sys-alerts-filters">
+          <label class="fw-field"><span>Search</span><input type="search" id="sys-alerts-q" placeholder="Title, detail or check" autocomplete="off" spellcheck="false"></label>
+          <label class="fw-field"><span>Status</span><select id="sys-alerts-status">
+            <option value="all">All</option>
+            <option value="open">Open</option>
+            <option value="resolved">Resolved</option>
+            <option value="notice">Device alerts (push only)</option>
+          </select></label>
+          <label class="fw-field"><span>Severity</span><select id="sys-alerts-sev">
+            <option value="">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="warning">Warning</option>
+            <option value="info">Info</option>
+          </select></label>
+          <label class="fw-field"><span>Source</span><select id="sys-alerts-src"><option value="">All sources</option></select></label>
+          <span class="toolbar-spacer"></span>
+          <button type="button" class="btn btn-sm" id="sys-alerts-ack-all" hidden>Acknowledge all</button>
+        </div>
+        <div class="table-wrap">
+          <table id="sys-alerts" class="trip-hist">
+            <thead><tr><th>Alert</th><th>Source</th><th>Opened</th><th>Duration</th><th>Push</th><th class="td-right"><span class="bk-sr">Details</span></th></tr></thead>
+            <tbody id="sys-alerts-body"><tr><td colspan="6" class="empty">Loading &hellip;</td></tr></tbody>
+          </table>
+        </div>
+        <div class="card-toolbar trip-hist-pager">
+          <span class="muted trip-hist-range" id="sys-alerts-range" aria-live="polite"></span>
+          <span class="toolbar-spacer"></span>
+          <button type="button" class="btn btn-sm" id="sys-alerts-prev">Newer</button>
+          <button type="button" class="btn btn-sm" id="sys-alerts-next">Older</button>
+        </div>
+      </div>
+      <p class="muted bl-note sys-alerts-about" id="sys-alerts-about">Every incident the router raised, open and resolved, from the same store as the bell. The newest resolved incidents are kept (up to 400 in total, open ones always); dismissing one in the bell removes it here too. <b>Push</b> shows what happened to the notification (ntfy / webhook) when the alert opened and resolved. Device alerts (new device, device flagged, quarantine) are push-only and listed for admins.</p>
       </div>
 
       <!-- ── Pane: Maintenance ──────────────────────────────────────────── -->
@@ -4358,7 +4402,7 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202611282230"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202612032325"></script>
+<script src="/scripts/dashboard.js?v=202612040111"></script>
 <script src="/scripts/enhance.js?v=202612032319"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>

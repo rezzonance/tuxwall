@@ -77,6 +77,8 @@ REQUIRED = {
     "./usr/local/sbin/tuxwall-wan-rs": "-rwxr-xr-x",
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs": "-rwxr-xr-x",
     "./var/www/html/includes/wan_watch.py": None,
+    # System > Alerts (3.4.2)
+    "./var/www/html/includes/alert_history.py": None,
 }
 ABSENT = (
     "./etc/rsyslog.d/45-tuxwall-unbound.conf",   # postinst-owned since 3.3.5
