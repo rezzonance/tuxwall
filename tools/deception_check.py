@@ -121,6 +121,9 @@ class FakeRun:
         self.active = "active"
         self.ip4 = "[]"            # `ip -j -4 addr show <wan>` answer
         self.allow = {}            # allowlist name -> [values] (cscli allowlists ...)
+        self.cscli_delay = 0.0     # seconds per `cscli decisions list -s <scenario>` (a slow, busy cscli)
+        self.canary_rows = {}      # scenario -> [(decision id, ip)]
+        self.canary_fail = set()   # scenarios whose query fails
 
     def __call__(self, cmd, *a, **kw):
         cmd = list(cmd)
@@ -136,6 +139,14 @@ class FakeRun:
             elif cmd[2] == "remove":
                 self.allow[cmd[3]] = [v for v in self.allow.get(cmd[3], []) if v != cmd[4]]
             return Proc(0, "", "")
+        if exe == "cscli" and cmd[1:3] == ["decisions", "list"] and "-s" in cmd:
+            scen = cmd[cmd.index("-s") + 1]
+            time.sleep(self.cscli_delay)
+            if scen in self.canary_fail:
+                return Proc(1, "", "level=fatal msg=\"boom\"")
+            rows = ["id,source,ip,reason,action,country,as,events_count,expiration,simulated,alert_id"]
+            rows += ["%d,crowdsec,Ip:%s,%s,ban,,,1,8759h,false,%d" % (i, ip, scen, i) for i, ip in self.canary_rows.get(scen, [])]
+            return Proc(0, "\n".join(rows) + "\n")
         if exe == "cscli":
             return Proc(self.cscli_rc, "" if not self.cscli_rc else "",
                         "" if not self.cscli_rc else "level=fatal msg=\"boom\"")
@@ -164,6 +175,7 @@ class FakeRun:
 
 RUN = FakeRun()
 A.subprocess.run = RUN
+A._canary_libs_installed = lambda: False      # never the host's /opt/opencanary (tools/canary_libs_check.py)
 # CrowdSec allowlists: none here (tools/allowlist_check.py covers them); a
 # never-stale empty cache keeps cscli out of the guard paths counted below.
 A._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), ok=True)
@@ -1144,16 +1156,77 @@ def t_canary_log():
           "tail: last complete lines only")
     small = A._canary_tail_lines(A.CANARY_LOG, 2000, 300)
     check(small and all(g in lines for g in small), "tail: partial first line dropped")
-    A._canary_ban_snapshot = lambda: (3, ATTACKER)
+    A._canary_ban_snapshot = lambda: (3, ATTACKER, time.time())
     A._CANARY_VIEW.update(ts=0.0, data=None)
     v1 = A.build_canary()
-    check(v1["ok"] and v1["events_24h"] == 300 and len(v1["events"]) == 25, "build_canary from the tail")
+    check(v1["ok"] and v1["events_24h"] == 300 and len(v1["events"]) == 25 and v1["bans_active"] == 3,
+          "build_canary from the tail")
+    base = A._CANARY_VIEW["data"]
     with open(A.CANARY_LOG, "a") as f:
         f.write(json.dumps(dict(json.loads(lines[0]), src_host="45.95.200.1")) + "\n")
-    check(A.build_canary() is v1, "cached within the TTL")
+    check(A.build_canary()["events"] == v1["events"] and A._CANARY_VIEW["data"] is base, "cached within the TTL")
     A._CANARY_VIEW["ts"] = 0.0
     v2 = A.build_canary()
-    check(v2 is not v1 and v2["sources_24h"] == 300, "refreshed after the TTL (tail of 300)")
+    check(A._CANARY_VIEW["data"] is not base and v2["sources_24h"] == 300, "refreshed after the TTL (tail of 300)")
+
+
+def t_canary_fast():
+    """3.4.1: the canary card never waits for cscli. The ban count (7
+    per-scenario queries, ~6 s sequential on a busy router) is refreshed in
+    the background - one refresh at a time, queries concurrent - and the
+    card shows the last value (pending until the first one)."""
+    import threading
+    scen = list(A.CANARY_BAN_SCENARIOS)
+    RUN.cscli_delay = 0.4
+    RUN.canary_rows = {scen[0]: [(101, "198.51.100.9"), (250, "198.51.100.10")], scen[-1]: [(180, "198.51.100.11")]}
+    A.CANARY_BAN_CACHE.update(ts=0.0, count=None, last_ip=None, running=False, failed_at=0.0)
+    A._CANARY_VIEW.update(ts=0.0, data=None)
+    with open(A.CANARY_CONF, "w") as f:
+        json.dump({"ssh.enabled": True, "ssh.port": 22}, f)
+    n0 = len([c for c in RUN.cscli() if "decisions" in c])
+    t0 = time.time()
+    v = A.build_canary()
+    dt = time.time() - t0
+    check(dt < 0.3 and v["active"] is True and v["bans_pending"] and v["bans_active"] is None,
+          "build_canary answers at once (%.3f s), active state from systemctl, count pending" % dt)
+    for _ in range(20):
+        A.build_canary()
+    refreshers = [t for t in threading.enumerate() if t.name == "canary-bans"]
+    check(len(refreshers) <= 1, "one background refresh at a time (%d)" % len(refreshers))
+    deadline = time.time() + 6
+    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+        time.sleep(0.02)
+    took = time.time() - t0
+    check(took < 7 * 0.4 * 0.75, "the %d queries run concurrently (%.2f s)" % (len(scen), took))
+    calls = len([c for c in RUN.cscli() if "decisions" in c]) - n0
+    check(calls == len(scen), "exactly one query per scenario despite 21 polls (%d)" % calls)
+    v = A.build_canary()
+    check(v["bans_active"] == 3 and v["last_ban_ip"] == "198.51.100.10" and not v["bans_pending"]
+          and v["bans_checked_at"], "the count arrives on the next poll (%r, %r)" % (v["bans_active"], v["last_ban_ip"]))
+    # stale: the old value is served at once, one refresh starts
+    A.CANARY_BAN_CACHE["ts"] = time.time() - 120
+    RUN.canary_rows[scen[1]] = [(300, "198.51.100.12")]
+    t0 = time.time()
+    v = A.build_canary()
+    check(time.time() - t0 < 0.3 and v["bans_active"] == 3, "stale count served without waiting")
+    deadline = time.time() + 6
+    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+        time.sleep(0.02)
+    check(A.build_canary()["bans_active"] == 4, "refreshed in the background")
+    # a failed query never lowers a good count; no retry storm
+    A.CANARY_BAN_CACHE["ts"] = time.time() - 120
+    RUN.canary_fail = {scen[0]}
+    A.build_canary()
+    deadline = time.time() + 6
+    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+        time.sleep(0.02)
+    check(A.build_canary()["bans_active"] == 4 and A.CANARY_BAN_CACHE["failed_at"],
+          "partial failure keeps the last good count")
+    check(A._canary_ban_kick() is False, "no immediate retry after a failure")
+    deadline = time.time() + 6
+    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+        time.sleep(0.02)
+    RUN.canary_fail, RUN.cscli_delay, RUN.canary_rows = set(), 0.0, {}
 
 
 def t_load():
@@ -1246,7 +1319,7 @@ def main():
     try:
         for t in (t_ttl_map, t_slots, t_threshold, t_listener, t_lan_guard, t_guard_paths,
                   t_guard_recheck, t_categories, t_reporting, t_community_settings, t_community_pages,
-                  t_canary_fw, t_canary_wan, t_canary_log, t_load):
+                  t_canary_fw, t_canary_wan, t_canary_fast, t_canary_log, t_load):
             t()
         bad = [c for c in RUN.calls if os.path.basename(c[0]) == "cscli"
                and any(x in c for x in ("192.168.1.50", WAN4, WAN6, CF, NTP))]

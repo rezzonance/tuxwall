@@ -4510,7 +4510,8 @@
         ["Events 24 h", formatNumber(c.events_24h || 0)],
         ["Sources 24 h", formatNumber(c.sources_24h || 0)],
         ["Credentials captured 24 h", formatNumber(c.creds_24h || 0)],
-        ["Active canary bans", formatNumber(c.bans_active || 0)],
+        // counted in the background (3.4.1): "…" until the first count arrives
+        ["Active canary bans", c.bans_active == null ? "…" : formatNumber(c.bans_active)],
         c.last_ban_ip ? ["Last banned", c.last_ban_ip] : null,
         ["Ban term", "1 year (TCP interactions)"],
       ]);

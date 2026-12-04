@@ -417,6 +417,10 @@ def main():
     check("System > Traffic Shaping" not in api and "System → Traffic Shaping" not in read(os.path.join(ROOT, "README.md")),
           "no \"System > Traffic Shaping\" pointer left (API sqm.conf header, README)")
 
+    # 3.4.1 canary card: the ban count is counted in the background ("…" until it arrives)
+    check('["Active canary bans", c.bans_active == null ? "…" : formatNumber(c.bans_active)]' in dash,
+          "canary card shows \"…\" while the ban count is pending")
+
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):

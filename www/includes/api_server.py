@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import base64
+import concurrent.futures
 import errno
 import gzip
 import hashlib
@@ -6266,33 +6267,46 @@ CANARY_BAN_SCENARIOS = tuple(sorted({
     for v in CANARY_LOGTYPES.values()
 }))
 CANARY_BAN_TTL = 60
-CANARY_BAN_CACHE = {"ts": 0.0, "count": 0, "last_ip": None}
+CANARY_BAN_WARM = 300         # the canary watchdog keeps the count at most this old
+CANARY_BAN_WORKERS = 4        # the per-scenario queries run concurrently
+# ts: last good snapshot (count None until the first one), running: one
+# refresh in flight at a time. Served stale-while-revalidate: the card never
+# waits for cscli (7 sequential queries took ~6 s on a busy router).
+CANARY_BAN_CACHE = {"ts": 0.0, "count": None, "last_ip": None, "running": False, "failed_at": 0.0}
 CANARY_BAN_LOCK = threading.Lock()
 
 
-def _canary_ban_snapshot():
-    """(active canary decisions, newest banned IP), cached for CANARY_BAN_TTL."""
-    now = time.time()
-    with CANARY_BAN_LOCK:
-        if now - CANARY_BAN_CACHE["ts"] < CANARY_BAN_TTL:
-            return CANARY_BAN_CACHE["count"], CANARY_BAN_CACHE["last_ip"]
+def _canary_ban_query(scenario):
+    """(decision lines for one canary scenario) or None on failure."""
+    try:
+        proc = subprocess.run(
+            [CROWDSEC_BIN, "decisions", "list", "-o", "raw",
+             "--limit", "0", "-s", scenario],
+            capture_output=True, text=True,
+            timeout=min(CROWDSEC_TIMEOUT, 5))
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return (proc.stdout or "").splitlines()[1:]
 
+
+def _canary_ban_refresh():
+    """One full snapshot (all canary scenarios, concurrently); a partial
+    failure never replaces a good count with a low one."""
     count, failed = 0, False
     newest, last_ip = -1, None
-    for scenario in CANARY_BAN_SCENARIOS:
-        try:
-            proc = subprocess.run(
-                [CROWDSEC_BIN, "decisions", "list", "-o", "raw",
-                 "--limit", "0", "-s", scenario],
-                capture_output=True, text=True,
-                timeout=min(CROWDSEC_TIMEOUT, 5))
-            if proc.returncode != 0:
-                failed = True
-                continue
-        except Exception:
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=CANARY_BAN_WORKERS,
+                                                   thread_name_prefix="canary-bans") as pool:
+            results = list(pool.map(_canary_ban_query, CANARY_BAN_SCENARIOS))
+    except Exception:
+        results = [None]
+    for scenario, lines in zip(CANARY_BAN_SCENARIOS, results):
+        if lines is None:
             failed = True
             continue
-        for line in (proc.stdout or "").splitlines()[1:]:
+        for line in lines:
             parts = line.strip().split(",")
             if len(parts) > 3 and parts[3] == scenario:
                 count += 1
@@ -6303,13 +6317,39 @@ def _canary_ban_snapshot():
                 if decision_id > newest:
                     newest = decision_id
                     last_ip = parts[2].replace("Ip:", "") or last_ip
-
     with CANARY_BAN_LOCK:
-        # A partial failure must not overwrite a good cached count with a low one.
-        if not failed:
-            CANARY_BAN_CACHE.update(ts=time.time(), count=count,
-                                    last_ip=last_ip)
-        return CANARY_BAN_CACHE["count"], CANARY_BAN_CACHE["last_ip"]
+        if not failed and len(results) == len(CANARY_BAN_SCENARIOS):
+            CANARY_BAN_CACHE.update(ts=time.time(), count=count, last_ip=last_ip)
+        else:
+            CANARY_BAN_CACHE["failed_at"] = time.time()
+        CANARY_BAN_CACHE["running"] = False
+
+
+def _canary_ban_kick(max_age=CANARY_BAN_TTL):
+    """Start a background refresh when the snapshot is older than max_age
+    (and the last failure is not brand new); never more than one."""
+    now = time.time()
+    with CANARY_BAN_LOCK:
+        if CANARY_BAN_CACHE["running"] or now - CANARY_BAN_CACHE["ts"] < max_age \
+                or now - CANARY_BAN_CACHE["failed_at"] < 15:
+            return False
+        CANARY_BAN_CACHE["running"] = True
+    try:
+        threading.Thread(target=_canary_ban_refresh, name="canary-bans", daemon=True).start()
+    except Exception:
+        with CANARY_BAN_LOCK:
+            CANARY_BAN_CACHE["running"] = False
+        return False
+    return True
+
+
+def _canary_ban_snapshot():
+    """(active canary decisions or None while the first count is pending,
+    newest banned IP, checked_at) - never waits: a stale value is returned
+    and a refresh starts in the background."""
+    _canary_ban_kick()
+    with CANARY_BAN_LOCK:
+        return CANARY_BAN_CACHE["count"], CANARY_BAN_CACHE["last_ip"], CANARY_BAN_CACHE["ts"] or None
 
 
 CANARY_RECENT_TTL = 3600
@@ -6906,12 +6946,18 @@ def build_canary():
     used to re-read the whole opencanary.log."""
     now = time.time()
     with _CANARY_VIEW_LOCK:
-        if _CANARY_VIEW["data"] is not None and now - _CANARY_VIEW["ts"] < CANARY_VIEW_TTL:
-            return _CANARY_VIEW["data"]
-    data = _build_canary()
-    with _CANARY_VIEW_LOCK:
-        _CANARY_VIEW.update(ts=time.time(), data=data)
-    return data
+        data = _CANARY_VIEW["data"]
+        if data is None or now - _CANARY_VIEW["ts"] >= CANARY_VIEW_TTL:
+            data = None
+    if data is None:
+        data = _build_canary()
+        with _CANARY_VIEW_LOCK:
+            _CANARY_VIEW.update(ts=time.time(), data=data)
+    # live parts on top of the cached view: the ban count arrives on the
+    # next poll after its background refresh, the library job as it runs
+    ban_count, last_ban_ip, bans_at = _canary_ban_snapshot()
+    return dict(data, bans_active=ban_count, last_ban_ip=last_ban_ip, bans_checked_at=bans_at,
+                bans_pending=ban_count is None, libs=canary_libs_status())
 
 
 def _build_canary():
@@ -6982,8 +7028,6 @@ def _build_canary():
     events.sort(key=lambda e: -e["ts"])
     events = events[:25]
 
-    ban_count, last_ban_ip = _canary_ban_snapshot()
-
     # WAN ports the watchdog last saw bound AND opened (every 60 s)
     with CANARY_FW_LOCK:
         fw_last = dict(CANARY_FW_STATE.get("last") or {})
@@ -7000,10 +7044,7 @@ def _build_canary():
         "events_24h": total_24h,
         "sources_24h": sources_24h,
         "creds_24h": creds_24h,
-        "bans_active": ban_count,
-        "last_ban_ip": last_ban_ip,
         "events": events,
-        "libs": canary_libs_status(),
         "hint": None if active else
                 "opencanary.service is not active - no emulators are listening",
     }
@@ -7480,6 +7521,8 @@ def _canary_fw_watchdog():
         r = _canary_fw_reconcile()
         if not r.get("ok"):
             print("[canary-fw] %s" % (r.get("error") or r.get("errors")), flush=True)
+        # keeps the card's ban count warm (background, at most one refresh)
+        _canary_ban_kick(CANARY_BAN_WARM)
 
 
 def start_canary_fw_watchdog():
