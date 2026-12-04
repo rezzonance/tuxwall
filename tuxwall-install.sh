@@ -1194,6 +1194,22 @@ write_netplan() {
     return 0
 }
 
+# WAN carrier blips (3.4.1, same file as pkg/DEBIAN/postinst wan_carrier_dropin):
+# a cable modem bouncing its port for a few seconds must not cost the DHCP
+# lease, the default route and every NAT connection. Only for the WAN stanza
+# TuxWall writes (DHCP mode); netplan names its file 10-netplan-<wan>.network.
+write_wan_carrier_dropin() {
+    [[ $WAN_MODE == dhcp && -n $WAN ]] || return 0
+    local d="/etc/systemd/network/10-netplan-$WAN.network.d"
+    [[ -e $d/50-tuxwall-carrier.conf ]] && return 0
+    mkdir -p "$d"
+    printf '%s\n' "# Written by TuxWall (package/installer): ride out short WAN carrier losses" \
+        "# (cable modem port bounces) instead of dropping the DHCP lease and route." \
+        "[Network]" "IgnoreCarrierLoss=10s" >"$d/50-tuxwall-carrier.conf"
+    chmod 644 "$d/50-tuxwall-carrier.conf"
+    ok "WAN $WAN rides out carrier losses up to 10 s (IgnoreCarrierLoss)"
+}
+
 kea_json() {   # kea_json socket-key
     # Socket retries (= pkg/DEBIAN/postinst KEA_SOCKET_RETRIES/_WAIT): Kea
     # opens its sockets once; when the LAN link is not running yet at boot
@@ -1447,6 +1463,7 @@ step_gateway_config() {
     ok "IPv4/IPv6 forwarding enabled"
 
     write_netplan
+    write_wan_carrier_dropin
     if [[ $KEA_ACTION == keep ]]; then info "Kea: keeping your existing config"; else write_kea; fi
     if [[ $RADVD_ACTION == keep ]]; then info "radvd: keeping your existing config"; else write_radvd; fi
     write_unbound
@@ -1591,9 +1608,9 @@ step_post() {
 
     local sqm_wan="${WAN:-$DEF_IF}"
     if [[ ! -f /etc/tuxwall/sqm.conf && -n $sqm_wan ]]; then
-        printf '%s\n' '# TuxWall SQM rates (Mbit). Managed by System > Traffic Shaping.' \
+        printf '%s\n' '# TuxWall SQM rates (Mbit). Managed by Bandwidth > Traffic Shaping.' \
             "WAN=$sqm_wan" 'UP_RATE=95mbit' 'DOWN_RATE=920mbit' >/etc/tuxwall/sqm.conf
-        info "Traffic shaping seeded for $sqm_wan (off until enabled in System → Traffic Shaping)"
+        info "Traffic shaping seeded for $sqm_wan (off until enabled in Bandwidth → Traffic Shaping)"
     fi
 
     # nginx: the packaged vhost is host neutral since 3.3.3 (its LAN/VPN
@@ -1777,6 +1794,12 @@ step_services() {
     # default_server listen include (nginx -t inside; old file kept on failure)
     if [[ -x /usr/local/sbin/tuxwall-nginx-listen ]]; then
         q /usr/local/sbin/tuxwall-nginx-listen || warn "nginx listen include not updated (sudo tuxwall-nginx-listen)"
+    fi
+    # SSH over IPv6 (3.4.1): when sshd is restricted to LAN/VPN addresses, it
+    # also gets their IPv6 ULA (own drop-in, sshd -t first). A default sshd
+    # listens everywhere (LAN-only through ufw) and needs nothing.
+    if [[ -x /usr/local/sbin/tuxwall-sshd-listen ]]; then
+        q /usr/local/sbin/tuxwall-sshd-listen --init || warn "SSH IPv6 listeners not updated (sudo tuxwall-sshd-listen --init)"
     fi
     # dashboard HTTPS: certificate SANs + 443 listeners for the addresses that
     # exist now (nginx -t inside, previous files kept on failure)
