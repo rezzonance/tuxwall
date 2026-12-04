@@ -1,9 +1,9 @@
 {
   "id": "openwrt",
   "name": "OpenWrt Access Points",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "api": 1,
-  "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights, roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
+  "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights with per-band failed-transmission limits (IoT-aware, per-device mute), roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
   "enabled": true,
   "alerts": true,
   "uses-leases": true,
@@ -22,6 +22,14 @@
     { "key": "connect_timeout", "label": "Connect timeout (seconds)", "type": "text", "default": "6" },
     { "key": "manage_enabled", "label": "Enable AP management (write access)", "type": "bool", "default": false },
     { "key": "host_keys", "label": "Pinned AP SSH host keys", "type": "text", "default": "", "placeholder": "learned automatically on first connect",
-      "help": "Filled in automatically on the first successful connection to each AP. A changed key is refused until it is re-trusted on the WiFi page. Format: host keytype base64; ..." }
+      "help": "Filled in automatically on the first successful connection to each AP. A changed key is refused until it is re-trusted on the WiFi page. Format: host keytype base64; ..." },
+    { "key": "tx_limit_2g", "label": "Failed-transmission limit, 2.4 GHz (%)", "type": "text", "default": "40", "placeholder": "40",
+      "help": "A client is reported when this share of its transmissions fails in 3 polls in a row (~15 min). 5–95. 2.4 GHz IoT devices (ESP32, Shelly) normally run 20–35 %." },
+    { "key": "tx_limit_5g", "label": "Failed-transmission limit, 5/6 GHz (%)", "type": "text", "default": "25", "placeholder": "25",
+      "help": "Same check for 5 and 6 GHz clients. 5–95." },
+    { "key": "tx_min_packets", "label": "Minimum packets per poll", "type": "text", "default": "500", "placeholder": "500",
+      "help": "Polls in which a client sent fewer packets are not judged. 100–100000." },
+    { "key": "tx_mute", "label": "Don't warn about these devices", "type": "text", "default": "", "placeholder": "MAC addresses, comma separated",
+      "help": "No failed-transmission alerts for these clients (their link quality is still shown). Also set from a client's details on the WiFi page." }
   ]
 }

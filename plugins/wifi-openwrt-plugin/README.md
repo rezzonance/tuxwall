@@ -5,6 +5,31 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.1
+
+- **Failed-transmission alerts that make sense for 2.4 GHz IoT.** mt76
+  counts every retried frame as *failed*, and ESP32 devices (Shelly,
+  ESPHome, many Tuya plugs) retry a lot when Bluetooth and Wi-Fi share the
+  radio or power saving is on — 20–35 % with a strong signal and no real
+  loss. Now:
+  - separate limits per band, in the plugin settings: **2.4 GHz 40 %**,
+    **5/6 GHz 25 %** (5–95), still judged only on ≥ 500 packets per poll;
+  - a client counts only when it is over its limit in **3 polls in a row**
+    (~15 minutes);
+  - sustained retries alone are an **info** alert: listed in System → Alerts
+    and the WiFi page, but below the default push threshold (*warning*), so
+    no notification. It becomes a **warning** (pushed) only when the same
+    client also drops its connection — flapping (≥ 6 disconnects in the log
+    window) or ≥ 3 disconnects in the last 30 minutes;
+  - **don't warn about this device** — per-client mute (*Don't warn about
+    these devices* setting, or the button in a client's details on the WiFi
+    page); muted clients still show their link quality;
+  - ESP32-looking clients (Espressif MAC prefix, ESPHome / Shelly mDNS
+    announcement, or names such as `shelly…`, `esphome…`, `lwip0`) get a
+    short fix hint in the alert (see *Troubleshooting*);
+  - the client quality grade uses the band limit too (poor at the limit,
+    fair from 40 % of it), so 2.4 GHz IoT devices are no longer all *poor*.
+
 ## What's new in 0.5.0
 
 - **AP health** on every AP card: CPU (busy % between polls, plus load average
@@ -25,8 +50,9 @@ both for mixed environments.
 - **Highlights** — conservative problem checks, raised as TuxWall incidents
   only when sustained: congested channels (busy ≥ 70 % averaged over the last
   three samples), your own APs on overlapping channels (computed from the real
-  centre frequency and width), clients with many failed transmissions (≥ 25 %
-  over ≥ 500 packets in one poll window) and *possibly sticky* clients (very
+  centre frequency and width), clients with many failed transmissions (over
+  the band limit — 0.5.1: 40 % on 2.4 GHz, 25 % on 5/6 GHz — over ≥ 500
+  packets in three polls in a row) and *possibly sticky* clients (very
   weak on their current AP while another of your APs had them ≥ 10 dB better
   within the last 30 minutes — OpenWrt cannot measure a client from an AP it is
   not associated with, so this is a hint, not a measurement).
@@ -68,7 +94,8 @@ both for mixed environments.
 - **Incidents** — unreachable APs, changed SSH host keys (critical), radios
   that are down, weak-signal clients (≤ -75 dBm), config drift between APs,
   flapping clients, congested channels, overlapping channels of your own APs,
-  clients with many failed transmissions and possibly sticky clients.
+  clients with many failed transmissions (*info*, not pushed; *warning* when
+  the client also drops its connection) and possibly sticky clients.
 - **Inventory** — hardware / firmware / target / kernel table across all APs,
   with the firmware update check.
 
@@ -124,8 +151,10 @@ plugin keeps its state in the TuxWall service's **private temporary area**:
 
 - `state.json` — 24-hour ring buffer (≤ 320 samples, one per ≥ 4 minutes,
   ≤ 16 APs / 48 radios per sample), last counters for the deltas, recent
-  per-client signal per AP (sticky hints, 30 minutes), the audit list (last
-  200 actions) and the firmware-check cache;
+  per-client signal per AP (sticky hints, 30 minutes), per-client runs of
+  polls over the failed-transmission limit (≤ 2000 clients, forgotten 30
+  minutes after a client leaves), the audit list (last 200 actions) and the
+  firmware-check cache;
 - `known_hosts` — host keys learned on first connect.
 
 Samples are taken whenever the plugin collects — mainly TuxWall's 5-minute
@@ -194,7 +223,9 @@ actions need the root user on the access point* — and **RF scans** (need
 `python3 plugins/wifi-openwrt-plugin/tests/test_openwrt.py` — stdlib-only
 unit tests for the parsers (iw dev / station dump / survey dump, ubus
 board / info, thermal, /proc/stat, LEDs), airtime and tx-failure deltas,
-quality grading, the history ring buffer bounds, problem rules, firmware
+quality grading (with per-band limits), failed-transmission streaks, alert
+severity / escalation / mute / ESP32 hint and settings validation, the
+history ring buffer bounds, problem rules, firmware
 version comparison, action script building (validation, shell syntax and a
 stub run proving no injection), host-key pinning (TOFU, strict checking,
 changed-key refusal, re-trust) and an end-to-end overview / incidents /
@@ -231,6 +262,36 @@ runs the per-AP actions listed above — nothing else.
 
 Password auth is supported if `sshpass` is installed on the firewall, but
 key auth is recommended.
+
+## Settings
+
+Besides the connection settings (access points, SSH user / port /
+authentication, connect timeout, AP management, pinned host keys):
+
+| Setting | Default | |
+|---|---|---|
+| Failed-transmission limit, 2.4 GHz (%) | `40` | 5–95 |
+| Failed-transmission limit, 5/6 GHz (%) | `25` | 5–95 |
+| Minimum packets per poll | `500` | 100–100000; quieter polls are not judged |
+| Don't warn about these devices | empty | MAC addresses, comma / space separated |
+
+Invalid values fall back to the default and are listed under *Highlights*
+on the WiFi page. A client is reported when it is over its band's limit in
+3 polls in a row (~15 minutes; dashboard refreshes in between do not count
+as extra polls).
+
+## Troubleshooting
+
+**Many failed transmissions on 2.4 GHz IoT devices.** With mt76 radios
+(e.g. MediaTek-based APs) *tx failed* is roughly *tx retries*: retried
+frames are counted as failed, so a high value does not mean lost data.
+ESP32 devices retry a lot when Bluetooth and Wi-Fi share the radio or power
+saving is on — turn off Bluetooth (Shelly: Settings → Bluetooth) or set
+ESPHome `power_save_mode: none` (`wifi:` section; together with Bluetooth
+this needs ESPHome 2025.8 or newer — older releases refuse it). ESPHome
+Bluetooth proxies need Bluetooth, so expect ~20–30 % there; raise the
+2.4 GHz limit or mute those devices. The alert is only pushed when such a client also
+keeps dropping its connection.
 
 ## Client hostnames
 

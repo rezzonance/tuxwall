@@ -349,7 +349,9 @@
     escEl("#wifi-net-add").addEventListener("click", () => showNetForm(null));
     state.el.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-act]");
-      if (btn && state.el.contains(btn)) { ev.preventDefault(); runAction(btn); }
+      if (btn && state.el.contains(btn)) { ev.preventDefault(); runAction(btn); return; }
+      const mute = ev.target.closest("[data-mute]");
+      if (mute && state.el.contains(mute)) { ev.preventDefault(); toggleMute(mute); }
     });
     state.el.addEventListener("keydown", (ev) => {
       const tr = ev.target.closest && ev.target.closest("tr[data-client-mac]");
@@ -970,6 +972,7 @@
         <td class="wifi-client-name">
           <b>${esc(c.hostname || c.name || "Unknown device")}</b>
           ${flapping ? '<span class="wifi-pill is-warn">flapping</span>' : ""}
+          ${c.tx_muted ? '<span class="wifi-pill" title="No failed-transmission alerts for this device">muted</span>' : ""}
           <small class="mono">${esc(c.mac || "")}</small>
         </td>
         <td class="mono">${esc(c.ip || "—")}</td>
@@ -1000,12 +1003,18 @@
       ["Tx PHY (AP → client)", phy(p)],
       ["Rx PHY (client → AP)", phy(r)],
       ["Tx retries", c.tx_retries != null ? `${c.tx_retries}%` : c.tx_packets === 0 ? "no transmissions since the last poll" : "—"],
-      ["Tx failed", c.tx_failed_pct != null ? `${c.tx_failed_pct}% of ${fmtNum(c.tx_packets)} packets${basis ? " " + basis : ""}` : c.tx_packets === 0 ? "no transmissions since the last poll" : "—"],
+      ["Tx failed", (c.tx_failed_pct != null ? `${c.tx_failed_pct}% of ${fmtNum(c.tx_packets)} packets${basis ? " " + basis : ""}` : c.tx_packets === 0 ? "no transmissions since the last poll" : "—")
+        + (c.tx_limit != null ? ` · alert limit ${c.tx_limit}%` : "") + (c.tx_sustained ? " · over it for 15+ min" : "")],
       ["Connected", fmtSecs(c.uptime_seconds)],
       ["Inactive", c.inactive_ms != null ? fmtSecs(c.inactive_ms / 1000) : "—"],
       ["Interface", [c.ifname, c.network].filter(Boolean).join(" · ") || "—"],
     ];
     const g = c.grade;
+    const mute = c.mac ? `
+      <div class="wifi-kick">
+        <span>${c.tx_muted ? "Failed-transmission alerts are off for this device." : "Retries are normal for some IoT devices."}</span>
+        <button class="btn btn-sm" type="button" data-mute="${esc(c.mac)}" data-muted="${c.tx_muted ? "1" : "0"}">${c.tx_muted ? "Warn about this device again" : "Don't warn about this device"}</button>
+      </div>` : "";
     const kick = manageOn() && c.ap_ip ? `
       <div class="wifi-kick">
         <label>Block for <select data-ban-for="${esc(c.mac)}">
@@ -1017,7 +1026,7 @@
       <div class="wifi-detail-grade">${g ? `<span class="wifi-grade is-${esc(g)}">${esc(GRADE_LABEL[g])}</span>` : ""}
         <span>${esc((c.grade_reasons || []).join(" · "))}</span></div>
       <dl class="wifi-detail-grid">${items.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
-      ${kick}
+      ${mute}${kick}
     </div>`;
   }
 
@@ -1046,7 +1055,7 @@
         <li class="wifi-problem" data-sev="${esc(p.severity)}">
           <span class="wifi-problem-ico">${svg(PROBLEM_ICON[p.kind] || (p.kind === "hostkey" ? "lock" : "alert"))}</span>
           <div><b>${esc(p.title)}</b><p>${esc(p.detail)}</p></div>
-          <span class="wifi-pill ${p.severity === "info" ? "is-up" : p.severity === "warning" ? "is-warn" : "is-bad"}">${esc(p.incident ? "incident" : p.severity === "critical" ? "action" : "hint")}</span>
+          <span class="wifi-pill ${p.severity === "info" ? "is-up" : p.severity === "warning" ? "is-warn" : "is-bad"}">${esc(p.incident ? (p.severity === "info" ? "alert, no push" : "incident") : p.severity === "critical" ? "action" : "hint")}</span>
         </li>`).join("")}</ul>
     </div>`;
   }
@@ -1246,6 +1255,27 @@
       refreshData();
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  async function toggleMute(btn) {
+    const mac = String(btn.dataset.mute || "").toUpperCase();
+    const unmute = btn.dataset.muted === "1";
+    const list = String((state.cfg && state.cfg.tx_mute) || "").split(/[,;\s]+/)
+      .map((m) => m.trim().toUpperCase().replace(/-/g, ":")).filter(Boolean);
+    const next = unmute ? list.filter((m) => m !== mac) : list.concat(list.includes(mac) ? [] : [mac]);
+    const value = next.join(", ");
+    btn.disabled = true;
+    try {
+      const r = await state.api.saveConfig({ tx_mute: value });
+      if (!r || !r.ok) throw new Error((r && r.error) || "Could not save the setting");
+      if (state.cfg) state.cfg.tx_mute = value;
+      showToast(unmute ? "Alerts for this device are on again." : "No failed-transmission alerts for this device.");
+      refreshData();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
     }
   }
 

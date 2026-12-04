@@ -9,6 +9,7 @@ SSIDs/hostnames/passphrases. Nothing here talks to a network.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -709,6 +710,264 @@ class EndToEndTests(StateDirMixin, unittest.TestCase):
         self.assertEqual(len(cfg["bad_hosts"]), 2)
         with self.assertRaises(RuntimeError):
             main._ssh_argv(dict(cfg, username="-oProxyCommand=x", mode="key", key="k"), "192.0.2.10", "/x", False)
+
+
+# ── failed transmissions: band limits, streaks, severity, mute, ESP hint ────
+
+def _txc(mac, pct, band="2g", packets=2000, basis="interval", name=None):
+    return {"mac": mac, "name": name or mac, "ap": "ap-one", "band": band,
+            "tx": {"basis": basis, "packets": packets, "failed_pct": pct}}
+
+
+class TxAlertTests(unittest.TestCase):
+    M1, M2 = "00:00:5E:00:53:31", "00:00:5E:00:53:32"
+
+    def polls(self, pcts, start=1_000_000, step=300, band="2g", streaks=None, **kw):
+        s = streaks or {}
+        for i, pct in enumerate(pcts):
+            s = st.update_streaks(s, [_txc(self.M1, pct, band, **kw)] if pct is not None else [],
+                                  start + i * step)
+        return s, start + (len(pcts) - 1) * step
+
+    def test_streak_two_polls_none_three_info(self):
+        s, now = self.polls([50, 50])
+        self.assertEqual(st.tx_alerts([_txc(self.M1, 50)], s, now), [])
+        s, now = self.polls([50, 50, 50])
+        out = st.tx_alerts([_txc(self.M1, 50)], s, now)
+        self.assertEqual([(p["key"], p["severity"], p["incident"]) for p in out],
+                         [("tx-failed-clients", "info", True)])
+        self.assertIn("50% on ap-one, 2.4 GHz", out[0]["detail"])
+
+    def test_streak_rules(self):
+        # dashboard refreshes inside one poll interval count once
+        s, now = self.polls([50] * 6, step=30)
+        self.assertEqual(s[self.M1]["n"], 1)
+        # a clean poll ends the run; too little traffic leaves it alone
+        s, now = self.polls([50, 50, 10, 50])
+        self.assertEqual(s[self.M1]["n"], 1)
+        s, now = self.polls([50, 50, 50], packets=100)
+        self.assertNotIn(self.M1, s)
+        s, _ = self.polls([50, 50])
+        s, now = self.polls([90], start=1_000_600, streaks=s, packets=100)    # neutral
+        s, now = self.polls([50], start=1_000_900, streaks=s)
+        self.assertTrue(st.sustained(s, self.M1, now))
+        # since-connect totals never count
+        s, _ = self.polls([90, 90, 90], basis="since-connect")
+        self.assertEqual(s, {})
+        # a long gap without a bad poll starts the run over
+        s, _ = self.polls([50, 50])
+        s, now = self.polls([50], start=1_000_300 + st.STREAK_HOLD_S + 60, streaks=s)
+        self.assertEqual(s[self.M1]["n"], 1)
+        # sustained clients stay flagged for a while, then expire
+        s, now = self.polls([50, 50, 50])
+        self.assertTrue(st.sustained(s, self.M1, now + 600))
+        self.assertFalse(st.sustained(s, self.M1, now + st.STREAK_HOLD_S + 1))
+
+    def test_band_limits(self):
+        lim = {"2g": 40, "5g": 25}
+        self.assertEqual(st.band_limit("2g", lim), 40)
+        self.assertEqual(st.band_limit("5g", lim), 25)
+        self.assertEqual(st.band_limit("6g", lim), 25)
+        self.assertEqual(st.band_limit("", None), 25)
+        s, now = self.polls([35, 35, 35], band="2g")          # typical ESP32 on 2.4 GHz: fine
+        self.assertEqual(s, {})
+        s, now = self.polls([35, 35, 35], band="5g")
+        self.assertTrue(st.sustained(s, self.M1, now))
+        s, now = self.polls([45, 45, 45], band="2g")
+        self.assertTrue(st.sustained(s, self.M1, now))
+        s2 = {}
+        for i in range(3):
+            s2 = st.update_streaks(s2, [_txc(self.M1, 45)], 1_000_000 + i * 300, {"2g": 50, "5g": 25})
+        self.assertEqual(s2, {})
+        bad = st.high_failed([_txc(self.M1, 35), _txc(self.M2, 35, "5g")], lim)
+        self.assertEqual([c["mac"] for c in bad], [self.M2])
+
+    def test_flapping_escalates_to_warning(self):
+        s, now = self.polls([50, 50, 50])
+        s[self.M2] = dict(s[self.M1])
+        clients = [_txc(self.M1, 50, name="plug"), _txc(self.M2, 50, name="sensor")]
+        out = st.tx_alerts(clients, s, now, unstable={self.M1: "flapping: 8 disconnects"})
+        by = {p["key"]: p for p in out}
+        self.assertEqual(by["tx-failed-unstable"]["severity"], "warning")
+        self.assertEqual(by["tx-failed-unstable"]["macs"], [self.M1])
+        self.assertIn("flapping: 8 disconnects", by["tx-failed-unstable"]["detail"])
+        self.assertEqual(by["tx-failed-clients"]["severity"], "info")
+        self.assertEqual(by["tx-failed-clients"]["macs"], [self.M2])
+
+    def test_unstable_sources(self):
+        flaps = [{"mac": self.M1, "ap": "ap-one", "connects": 7, "disconnects": 7}]
+        u = main._unstable(flaps, {self.M2: 3, "00:00:5E:00:53:33": 2})
+        self.assertEqual(set(u), {self.M1, self.M2})
+        self.assertIn("flapping", u[self.M1])
+        self.assertIn("dropped 3×", u[self.M2])
+        log = "\n".join("Wed Dec  2 %s 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED %s" % (t, m)
+                        for t, m in [("03:40:00", self.M2.lower()), ("03:50:00", self.M2.lower()),
+                                     ("03:59:00", self.M2.lower()), ("01:00:00", self.M2.lower()),
+                                     ("03:55:00", self.M1.lower())])
+        d = main._recent_drops({"ap-one": log}, {"ap-one": "2026-12-02 04:00:00"})
+        self.assertEqual(d, {self.M2: 3, self.M1: 1})
+        self.assertEqual(main._recent_drops({"ap-one": log}, {"ap-one": ""}), {})    # no AP clock: none
+
+    def test_mute(self):
+        s, now = self.polls([50, 50, 50])
+        self.assertEqual(st.tx_alerts([_txc(self.M1, 50)], s, now, mute={self.M1}), [])
+        self.assertEqual(st.tx_alerts([_txc(self.M1, 50)], s, now, mute={self.M1},
+                                      unstable={self.M1: "flapping"}), [])
+        macs, bad = st.parse_mute("00:00:5e:00:53:31, 00-00-5E-00-53-32;nonsense\n$(id)")
+        self.assertEqual(macs, {self.M1, self.M2})
+        self.assertEqual(bad, ["nonsense", "$(id)"])
+
+    def test_esp_hint(self):
+        self.assertTrue(st.looks_esp("shellyplus1-example"))
+        self.assertTrue(st.looks_esp("living-room-esphome"))
+        self.assertTrue(st.looks_esp("lwip0"))
+        self.assertTrue(st.looks_esp("espressif"))
+        self.assertTrue(st.looks_esp("ble-proxy", espressif_oui=True))
+        self.assertTrue(st.looks_esp("ble-proxy", esphome_mdns=True))
+        self.assertFalse(st.looks_esp("pixel-8"))
+        self.assertFalse(st.looks_esp(""))
+        s, now = self.polls([50, 50, 50])
+        out = st.tx_alerts([_txc(self.M1, 50)], s, now, esp={self.M1})
+        self.assertTrue(out[0]["detail"].endswith(st.ESP_HINT))
+        out = st.tx_alerts([_txc(self.M1, 50)], s, now)
+        self.assertNotIn("ESP32", out[0]["detail"])
+        # many clients: the list is shortened, the hint stays whole
+        many = [_txc("00:00:5E:00:53:%02X" % i, 50, name="shelly-device-with-a-long-name-%d" % i)
+                for i in range(40)]
+        s = {c["mac"]: {"n": 3, "inc": now, "over": now, "seen": now, "pct": 50} for c in many}
+        out = st.tx_alerts(many, s, now, esp={c["mac"] for c in many})
+        self.assertLessEqual(len(out[0]["detail"]), 600)
+        self.assertTrue(out[0]["detail"].endswith(st.ESP_HINT))
+        self.assertIn("…", out[0]["detail"])
+
+    def test_settings_validation(self):
+        a = st.alert_settings({})
+        self.assertEqual((a["limits"], a["min_packets"], a["mute"], a["warnings"]),
+                         ({"2g": 40, "5g": 25}, 500, set(), []))
+        a = st.alert_settings({"tx_limit_2g": "50%", "tx_limit_5g": " 30 ", "tx_min_packets": "1000",
+                               "tx_mute": "00:00:5e:00:53:31"})
+        self.assertEqual((a["limits"], a["min_packets"], a["mute"], a["warnings"]),
+                         ({"2g": 50, "5g": 30}, 1000, {self.M1}, []))
+        a = st.alert_settings({"tx_limit_2g": "99", "tx_limit_5g": "4", "tx_min_packets": "abc",
+                               "tx_mute": "bogus"})
+        self.assertEqual((a["limits"], a["min_packets"]), ({"2g": 40, "5g": 25}, 500))
+        self.assertEqual(len(a["warnings"]), 4)
+        self.assertIn("outside 5–95", a["warnings"][0])
+        self.assertEqual(main._cfg({"config": {"tx_limit_2g": "60"}})["tx_alerts"]["limits"]["2g"], 60)
+        with open(os.path.join(PLUGIN, "plugin.json")) as f:
+            fields = {x["key"]: x for x in json.load(f)["settings"]}
+        self.assertEqual((fields["tx_limit_2g"]["default"], fields["tx_limit_5g"]["default"],
+                          fields["tx_min_packets"]["default"], fields["tx_mute"]["default"]),
+                         ("40", "25", "500", ""))
+        self.assertEqual(st.alert_settings({k: f.get("default", "") for k, f in fields.items()})["warnings"], [])
+
+    def test_grade_band_limits(self):
+        tx = {"packets": 2000, "failed_pct": 30.0, "basis": "interval", "enough": True}
+        self.assertEqual(st.grade_client(-45, -92, tx)[0], "poor")              # default 25 %
+        self.assertEqual(st.grade_client(-45, -92, tx, 25)[0], "poor")
+        self.assertEqual(st.grade_client(-45, -92, tx, 40)[0], "fair")          # 2.4 GHz IoT
+        self.assertEqual(st.grade_client(-45, -92, dict(tx, failed_pct=15.0), 40)[0], "good")
+        self.assertEqual(st.grade_client(-45, -92, dict(tx, failed_pct=16.0), 40)[0], "fair")
+        self.assertEqual(st.grade_client(-45, -92, dict(tx, failed_pct=41.0), 40)[0], "poor")
+        self.assertEqual(st.grade_client(-45, -92, dict(tx, failed_pct=10.0), 25)[0], "fair")
+
+    def test_state_pruning(self):
+        s, now = self.polls([50, 50])
+        # the client left: kept for the TTL (it may come back), then dropped
+        s = st.update_streaks(s, [], now + 600)
+        self.assertIn(self.M1, s)
+        s = st.update_streaks(s, [], now + st.STREAK_TTL_S + 1)
+        self.assertEqual(s, {})
+        # junk in the state file is ignored; size is bounded
+        self.assertEqual(st.update_streaks({"x": "junk", "y": {"n": "3"}}, [], now), {})
+        self.assertEqual(st.update_streaks(None, [], now), {})
+        big = {"00:00:5E:%02X:%02X:%02X" % (i >> 16, (i >> 8) & 255, i & 255):
+               {"n": 1, "inc": now, "over": now, "seen": now - i % 100, "pct": 50}
+               for i in range(st.STREAK_MAX + 50)}
+        self.assertEqual(len(st.update_streaks(big, [], now)), st.STREAK_MAX)
+
+
+class TxAlertEndToEndTests(StateDirMixin, unittest.TestCase):
+    HOSTS = ["192.0.2.10", "192.0.2.11"]
+    IOT = "00:00:5e:00:53:22"          # 2.4 GHz client on ap-one
+    LAPTOP = "00:00:5e:00:53:2a"       # 5 GHz client on ap-one
+
+    def texts(self, step, fail, log=""):
+        """Fixture outputs with the clients' tx counters advanced `step`
+        polls of 2000 packets each, `fail[mac]` % of them failed."""
+        a1 = fixture("ap1_collect.txt")
+        for mac, pct in fail.items():
+            head = "Station %s (on" % mac
+            i = a1.index(head)
+            j = a1.index("\n\n", i)
+            block = a1[i:j]
+            new = block
+            for field, add in (("tx packets", 2000 * step), ("tx retries", int(20 * pct) * step),
+                               ("tx failed", int(20 * pct) * step)):
+                old = re.search(r"\t%s:\t(\d+)" % field, new)
+                new = new.replace(old.group(0), "\t%s:\t%d" % (field, int(old.group(1)) + add))
+            a1 = a1[:i] + new + a1[j:]
+        if log:
+            a1 = a1.replace("@@HOSTAPDLOG\n", "@@NOW\n2026-12-02 04:00:00\n@@HOSTAPDLOG\n" + log + "\n")
+        return {self.HOSTS[0]: a1, self.HOSTS[1]: fixture("ap2_collect.txt")}
+
+    def incidents(self, step, fail, conf=None, log="", esp=False):
+        with mock.patch.object(main, "_gather", return_value=self.texts(step, fail, log)), \
+                mock.patch.object(main, "_enriched_names", return_value={}), \
+                mock.patch.object(main, "_local_arp", return_value={}), \
+                mock.patch.object(main, "_espressif_ouis", return_value={"00005E"} if esp else set()), \
+                mock.patch.object(main.time, "time", return_value=2_000_000 + step * 300):
+            c = {"hosts": " ".join(self.HOSTS), "ssh_key": "k"}
+            c.update(conf or {})
+            inc = main.handle({"action": "incidents", "config": c})
+        self.assertTrue(inc["ok"], inc)
+        return {i["key"]: i for i in inc["incidents"] if i["key"].startswith("tx-failed")}
+
+    def test_three_polls_info_not_warning(self):
+        fail = {self.IOT: 30, self.LAPTOP: 30}         # 30 %: over 25 (5 GHz), under 40 (2.4 GHz)
+        for step in range(3):
+            self.assertEqual(self.incidents(step, fail), {})
+        got = self.incidents(3, fail)
+        self.assertEqual(list(got), ["tx-failed-clients"])
+        self.assertEqual(got["tx-failed-clients"]["severity"], "info")
+        self.assertIn("00:00:5E:00:53:2A", got["tx-failed-clients"]["detail"])
+        self.assertNotIn("00:00:5E:00:53:22", got["tx-failed-clients"]["detail"])
+        ov = ost.load_state()["txstreak"]
+        self.assertEqual(set(ov), {"00:00:5E:00:53:2A"})
+
+    def test_drops_escalate_and_mute(self):
+        fail = {self.IOT: 50}
+        log = "\n".join("Wed Dec  2 03:%02d:00 2026 daemon.notice hostapd: phy0-ap0: AP-STA-DISCONNECTED %s"
+                        % (m, self.IOT) for m in (40, 48, 55))
+        for step in range(3):
+            self.incidents(step, fail, log=log, esp=True)
+        got = self.incidents(3, fail, log=log, esp=True)
+        self.assertEqual(list(got), ["tx-failed-unstable"])
+        self.assertEqual(got["tx-failed-unstable"]["severity"], "warning")
+        self.assertIn("dropped 3×", got["tx-failed-unstable"]["detail"])
+        self.assertIn("power_save_mode: none", got["tx-failed-unstable"]["detail"])
+        got = self.incidents(4, fail, log=log, conf={"tx_mute": self.IOT})
+        self.assertEqual(got, {})
+
+    def test_overview_fields(self):
+        for step in range(4):
+            with mock.patch.object(main, "_gather", return_value=self.texts(step, {self.IOT: 50})), \
+                    mock.patch.object(main, "_enriched_names", return_value={}), \
+                    mock.patch.object(main, "_local_arp", return_value={}), \
+                    mock.patch.object(main.time, "time", return_value=2_000_000 + step * 300):
+                d = main.handle({"action": "overview", "config": {
+                    "hosts": " ".join(self.HOSTS), "ssh_key": "k", "tx_mute": self.IOT + ", junk",
+                    "tx_limit_5g": "200"}})
+        c = {x["mac"]: x for x in d["clients"]}
+        iot = c["00:00:5E:00:53:22"]
+        self.assertEqual((iot["tx_limit"], iot["tx_muted"], iot["tx_streak"], iot["tx_sustained"]), (40, True, 3, True))
+        self.assertEqual(iot["grade"], "poor")                 # muted clients still show their grade
+        self.assertEqual(c["00:00:5E:00:53:2A"]["tx_limit"], 25)
+        kinds = {p["kind"]: p for p in d["problems"]}
+        self.assertNotIn("tx-failed", kinds)
+        self.assertFalse(kinds["settings"]["incident"])
+        self.assertIn("outside 5–95", kinds["settings"]["detail"])
+        self.assertIn("junk", kinds["settings"]["detail"])
 
 
 if __name__ == "__main__":

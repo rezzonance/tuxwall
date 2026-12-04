@@ -502,8 +502,13 @@ def tx_stats(prev, cur, min_packets=300):
 GRADE_RANK = {"good": 0, "fair": 1, "poor": 2}
 
 
-def grade_client(signal, noise, tx):
-    """(grade, reasons) — worst of signal, SNR and failed transmissions."""
+def grade_client(signal, noise, tx, limit=None):
+    """(grade, reasons) — worst of signal, SNR and failed transmissions.
+
+    `limit` is the band's failed-% alert limit: poor at the limit, fair
+    from 40 % of it (25 % -> fair 10 %, poor 25 %)."""
+    poor = limit if isinstance(limit, (int, float)) and limit > 0 else FAILED_POOR_PCT
+    fair = round(poor * 0.4, 1)
     grade, reasons = "good", []
 
     def worse(g, why):
@@ -526,9 +531,9 @@ def grade_client(signal, noise, tx):
     # only a measured interval counts: totals since association mix in old
     # history, and some drivers (mt76) report retries as failures there
     if tx and tx.get("enough") and tx.get("basis") == "interval" and tx.get("failed_pct") is not None:
-        if tx["failed_pct"] >= 25:
+        if tx["failed_pct"] >= poor:
             worse("poor", "%.0f%% of transmissions failed" % tx["failed_pct"])
-        elif tx["failed_pct"] >= 10:
+        elif tx["failed_pct"] >= fair:
             worse("fair", "%.0f%% of transmissions failed" % tx["failed_pct"])
     if signal is None and not reasons:
         return None, ["no signal data"]
@@ -618,6 +623,13 @@ STICKY_BETTER_DB = 10
 STICKY_WINDOW_S = 30 * 60
 FAILED_POOR_PCT = 25
 FAILED_MIN_PACKETS = 500
+# per-band failed-% limits (plugin settings). 2.4 GHz is shared with
+# Bluetooth and crowded, and mt76 counts every retried frame as failed, so
+# IoT clients there run 20-35 % without losing anything.
+FAILED_LIMIT_DEFAULTS = {"2g": 40, "5g": 25}
+FAILED_LIMIT_RANGE = (5, 95)
+MIN_PACKETS_RANGE = (100, 100000)
+MUTE_MAX = 500
 
 
 def congested_radios(history, current, min_samples=2, window=3):
@@ -635,11 +647,201 @@ def congested_radios(history, current, min_samples=2, window=3):
     return out
 
 
-def high_failed(clients):
+def band_limit(band, limits=None):
+    """Failed-% limit for a client's band (5 GHz limit for 5/6 GHz and unknown)."""
+    limits = limits or FAILED_LIMIT_DEFAULTS
+    return limits.get("2g", FAILED_LIMIT_DEFAULTS["2g"]) if band == "2g" \
+        else limits.get("5g", FAILED_LIMIT_DEFAULTS["5g"])
+
+
+def high_failed(clients, limits=None, min_packets=FAILED_MIN_PACKETS):
+    """Clients over their band's limit in this poll's measured interval."""
     return [c for c in clients
             if (c.get("tx") or {}).get("basis") == "interval"
-            and (c["tx"].get("packets") or 0) >= FAILED_MIN_PACKETS
-            and (c["tx"].get("failed_pct") or 0) >= FAILED_POOR_PCT]
+            and (c["tx"].get("packets") or 0) >= min_packets
+            and c["tx"].get("failed_pct") is not None
+            and c["tx"]["failed_pct"] >= band_limit(c.get("band"), limits)]
+
+
+# ── Failed-transmission alert settings, streaks and alerts ──────────────────
+
+def _int_setting(value, default, lo, hi, label, warnings):
+    raw = str(value if value is not None else "").strip().rstrip("%").strip()
+    if not raw:
+        return default
+    try:
+        v = int(raw)
+    except ValueError:
+        warnings.append("%s: \"%s\" is not a whole number — using %d" % (label, raw[:20], default))
+        return default
+    if not lo <= v <= hi:
+        warnings.append("%s: %d is outside %d–%d — using %d" % (label, v, lo, hi, default))
+        return default
+    return v
+
+
+def parse_mute(value):
+    """Mute list text -> (set of upper-case MACs, [invalid entries])."""
+    macs, bad = set(), []
+    for part in re.split(r"[,;\s]+", str(value or "")):
+        part = part.strip()
+        if not part:
+            continue
+        cand = part.replace("-", ":")
+        if MAC_RE.match(cand) and len(macs) < MUTE_MAX:
+            macs.add(cand.upper())
+        elif not MAC_RE.match(cand):
+            bad.append(part[:40])
+    return macs, bad
+
+
+def alert_settings(cfg):
+    """Plugin config -> {limits, min_packets, mute, warnings}. Invalid
+    values fall back to the defaults and are reported in `warnings`."""
+    cfg = cfg or {}
+    warnings = []
+    lo, hi = FAILED_LIMIT_RANGE
+    limits = {
+        "2g": _int_setting(cfg.get("tx_limit_2g"), FAILED_LIMIT_DEFAULTS["2g"], lo, hi,
+                           "Failed-transmission limit 2.4 GHz", warnings),
+        "5g": _int_setting(cfg.get("tx_limit_5g"), FAILED_LIMIT_DEFAULTS["5g"], lo, hi,
+                           "Failed-transmission limit 5/6 GHz", warnings),
+    }
+    min_packets = _int_setting(cfg.get("tx_min_packets"), FAILED_MIN_PACKETS,
+                               MIN_PACKETS_RANGE[0], MIN_PACKETS_RANGE[1],
+                               "Minimum packets", warnings)
+    mute, bad = parse_mute(cfg.get("tx_mute"))
+    if bad:
+        warnings.append("Muted devices: ignored %d invalid entr%s (%s) — use MAC addresses like "
+                        "00:11:22:33:44:55" % (len(bad), "y" if len(bad) == 1 else "ies", ", ".join(bad[:3])))
+    return {"limits": limits, "min_packets": min_packets, "mute": mute, "warnings": warnings}
+
+
+STREAK_POLLS = 3            # over the limit in this many polls in a row ...
+STREAK_GAP_S = 240          # ... counted at most once per ~5-min poll
+STREAK_HOLD_S = 15 * 60     # a sustained client stays flagged until a clean poll or this long without one
+STREAK_TTL_S = 30 * 60      # forget clients not seen for this long
+STREAK_MAX = 2000
+
+
+def update_streaks(streaks, clients, now, limits=None, min_packets=FAILED_MIN_PACKETS):
+    """Per-client run of consecutive polls over the band limit.
+
+    Only polls with a measured interval of >= min_packets count: over the
+    limit extends the run (once per STREAK_GAP_S, so dashboard refreshes do
+    not count as extra polls), under the limit ends it, too little traffic
+    leaves it alone. {MAC: {n, inc, over, seen, pct}}; pruned and bounded."""
+    streaks = streaks if isinstance(streaks, dict) else {}
+    out, present = {}, set()
+    for c in clients:
+        mac = c.get("mac")
+        if not mac:
+            continue
+        present.add(mac)
+        e = streaks.get(mac)
+        e = dict(e) if isinstance(e, dict) and isinstance(e.get("n"), int) else {}
+        tx = c.get("tx") or {}
+        if tx.get("basis") == "interval" and (tx.get("packets") or 0) >= min_packets \
+                and tx.get("failed_pct") is not None:
+            if tx["failed_pct"] >= band_limit(c.get("band"), limits):
+                if e and now - e.get("over", 0) > STREAK_HOLD_S:
+                    e = {}                                  # too long since the last bad poll: start over
+                if not e or now - e.get("inc", 0) >= STREAK_GAP_S:
+                    e["n"] = int(e.get("n") or 0) + 1
+                    e["inc"] = now
+                e["over"] = now
+                e["pct"] = tx["failed_pct"]
+            else:
+                e = {}
+        if e:
+            e["seen"] = now
+            out[mac] = e
+    for mac, e in streaks.items():
+        if mac not in present and isinstance(e, dict) and isinstance(e.get("n"), int) \
+                and isinstance(e.get("seen"), (int, float)) and now - e["seen"] <= STREAK_TTL_S:
+            out[mac] = e
+    if len(out) > STREAK_MAX:
+        out = dict(sorted(out.items(), key=lambda kv: -kv[1].get("seen", 0))[:STREAK_MAX])
+    return out
+
+
+def sustained(streaks, mac, now):
+    e = (streaks or {}).get(mac)
+    return isinstance(e, dict) and (e.get("n") or 0) >= STREAK_POLLS \
+        and now - (e.get("over") or 0) <= STREAK_HOLD_S
+
+
+ESP_HINT = ("ESP32 devices retry a lot when Bluetooth and Wi-Fi share the radio or power saving "
+            "is on — turn off Bluetooth (Shelly: Settings → Bluetooth) or set ESPHome "
+            "power_save_mode: none.")
+ESP_NAME_RE = re.compile(r"^(shelly|esphome|espressif|esp32|esp[-_]|lwip\d)|esphome", re.I)
+
+
+def looks_esp(name, espressif_oui=False, esphome_mdns=False):
+    """ESP32/ESP8266-based client: Espressif OUI, an ESPHome/Shelly mDNS
+    announcement, or a typical default hostname."""
+    return bool(espressif_oui or esphome_mdns or ESP_NAME_RE.search(str(name or "")))
+
+
+BAND_LABEL = {"2g": "2.4 GHz", "5g": "5 GHz", "6g": "6 GHz"}
+
+
+def tx_alerts(clients, streaks, now, limits=None, mute=None, unstable=None, esp=None):
+    """Problems for clients over their band limit for STREAK_POLLS polls.
+
+    Sustained retries alone -> severity "info" (shown in Alerts, below the
+    default push threshold); the same client also flapping / dropping its
+    connection (`unstable`: {MAC: reason}) -> "warning". Muted MACs are
+    skipped. `esp`: MACs that look like ESP32 devices (adds the hint)."""
+    mute, unstable, esp = mute or set(), unstable or {}, esp or set()
+    info, warn = [], []
+    for c in clients:
+        mac = c.get("mac")
+        if not mac or mac in mute or not sustained(streaks, mac, now):
+            continue
+        (warn if mac in unstable else info).append(c)
+
+    def item(c, extra=""):
+        pct = (streaks.get(c["mac"]) or {}).get("pct")
+        return "%s (%s%% on %s, %s%s)" % (c.get("name") or c["mac"], "%.0f" % pct if pct is not None else "?",
+                                          c.get("ap") or "?", BAND_LABEL.get(c.get("band"), c.get("band") or "?"),
+                                          extra)
+
+    def hint(group):
+        return (" " + ESP_HINT) if any(c["mac"] in esp for c in group) else ""
+
+    def plural(n):
+        return "" if n == 1 else "s"
+
+    def detail(prefix, parts, sep, tail):
+        # incident details are cut at 600 characters: keep the hint whole
+        budget = DETAIL_MAX - len(prefix) - len(tail) - 2
+        text = ""
+        for p in parts:
+            add = (sep if text else "") + p
+            if len(text) + len(add) > budget:
+                text += "…" if text else p[:budget] + "…"
+                break
+            text += add
+        return prefix + text + "." + tail
+
+    out = []
+    if warn:
+        out.append({"kind": "tx-failed", "severity": "warning", "incident": True, "key": "tx-failed-unstable",
+                    "title": "%d client%s with failed transmissions and dropped connections"
+                             % (len(warn), plural(len(warn))),
+                    "detail": detail("", [item(c, "; " + unstable[c["mac"]]) for c in warn], ", ", hint(warn)),
+                    "macs": [c["mac"] for c in warn]})
+    if info:
+        out.append({"kind": "tx-failed", "severity": "info", "incident": True, "key": "tx-failed-clients",
+                    "title": "%d client%s retrying many transmissions" % (len(info), plural(len(info))),
+                    "detail": detail("Over the limit for 15+ min, connection stable: ",
+                                     [item(c) for c in info], ", ", hint(info)),
+                    "macs": [c["mac"] for c in info]})
+    return out
+
+
+DETAIL_MAX = 600
 
 
 def update_sightings(sightings, clients, now):

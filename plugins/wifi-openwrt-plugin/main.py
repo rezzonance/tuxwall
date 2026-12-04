@@ -74,6 +74,7 @@ def _cfg(req):
         "password": str(cfg.get("password") or ""),
         "timeout": timeout,
         "manage_enabled": bool(cfg.get("manage_enabled")),
+        "tx_alerts": st.alert_settings(cfg),
     }
 
 
@@ -131,6 +132,8 @@ for d in /sys/class/net/*; do
        iw dev "$n" survey dump 2>/dev/null | awk '/^Survey data from/{h=$0; p=0; next} /\[in use\]/{print h; p=1} p' ;;
   esac
 done
+echo "@@NOW"
+date '+%Y-%m-%d %H:%M:%S' 2>/dev/null
 echo "@@HOSTAPDLOG"
 logread 2>/dev/null | grep -E 'AP-STA-(CONNECTED|DISCONNECTED)' | tail -n 500 || true
 echo "@@DONE"
@@ -994,6 +997,7 @@ def _build_ap(host, text):
     ap["_clients_raw"] = clients
     ap["_neigh"] = neigh
     ap["_log"] = sec.get("@@HOSTAPDLOG", "")
+    ap["_now"] = (sec.get("@@NOW") or "").strip()
     ap["_uci_wireless"] = sec.get("@@UCIWIRELESS", "")
     return ap
 
@@ -1115,6 +1119,48 @@ def _flaps(log_by_ap):
     return out
 
 
+DROP_WINDOW_S = 30 * 60
+DROP_MIN = 3
+
+
+def _recent_drops(log_by_ap, now_by_ap, window=DROP_WINDOW_S):
+    """MAC -> disconnects in the last `window` seconds, across all APs.
+
+    Log lines carry the AP's local time without a zone, so they are
+    compared with the AP's own clock (`date` in the collect script), never
+    with ours."""
+    out = {}
+    for ap, log in log_by_ap.items():
+        try:
+            ap_now = time.mktime(time.strptime(now_by_ap.get(ap) or "", "%Y-%m-%d %H:%M:%S"))
+        except (ValueError, OverflowError):
+            continue
+        for line in (log or "").splitlines():
+            m = LOG_LINE.match(line.strip())
+            if not m or m.group(3) != "AP-STA-DISCONNECTED":
+                continue
+            try:
+                ts = time.mktime(time.strptime(m.group(1), "%a %b %d %H:%M:%S %Y"))
+            except (ValueError, OverflowError):
+                continue
+            if 0 <= ap_now - ts <= window:
+                mac = m.group(4).upper()
+                out[mac] = out.get(mac, 0) + 1
+    return out
+
+
+def _unstable(flaps, drops):
+    """MAC -> short reason, for clients flapping (FLAP_DISCONNECTS in the
+    log window) or dropped DROP_MIN+ times in the last DROP_WINDOW_S."""
+    out = {}
+    for f in flaps or []:
+        out.setdefault(f["mac"], "flapping: %d disconnects" % f["disconnects"])
+    for mac, n in (drops or {}).items():
+        if n >= DROP_MIN and mac not in out:
+            out[mac] = "dropped %d× in %d min" % (n, DROP_WINDOW_S // 60)
+    return out
+
+
 # ── Client name enrichment ──────────────────────────────────────────────────
 #
 # Hostnames come from three sources, best-first:
@@ -1210,12 +1256,18 @@ def _unescape_avahi(text):
                 .replace("\\.", "."))
 
 
+ESP_MDNS_SERVICES = ("_esphomelib._tcp", "_shelly._tcp")
+_MDNS_ESP_IPS = set()
+
+
 def _mdns_names():
-    """IP -> hostname from local mDNS announcements, with a small cache."""
+    """IP -> hostname from local mDNS announcements, with a small cache.
+    Also remembers which IPs announce ESPHome / Shelly (_MDNS_ESP_IPS)."""
     try:
         with open(MDNS_CACHE) as f:
             cached = json.load(f)
         if time.time() - cached.get("ts", 0) < MDNS_TTL:
+            _MDNS_ESP_IPS.update(str(x) for x in cached.get("esp") or [])
             return cached.get("names") or {}
     except Exception:
         pass
@@ -1237,13 +1289,47 @@ def _mdns_names():
         addr = parts[7]
         if name and addr and "." in addr:
             names.setdefault(addr, name)
+            if parts[4] in ESP_MDNS_SERVICES:
+                _MDNS_ESP_IPS.add(addr)
     try:
         with open(MDNS_CACHE + ".tmp", "w") as f:
-            json.dump({"ts": time.time(), "names": names}, f)
+            json.dump({"ts": time.time(), "names": names, "esp": sorted(_MDNS_ESP_IPS)}, f)
         os.replace(MDNS_CACHE + ".tmp", MDNS_CACHE)
     except OSError:
         pass
     return names
+
+
+OUI_CSV = "/usr/share/ieee-data/oui.csv"
+_ESPRESSIF_OUIS = None
+
+
+def _espressif_ouis():
+    """MAC prefixes (AABBCC) registered to Espressif, from the IEEE list
+    when installed (ieee-data); empty otherwise."""
+    global _ESPRESSIF_OUIS
+    if _ESPRESSIF_OUIS is None:
+        out = set()
+        try:
+            with open(OUI_CSV, errors="replace") as f:
+                for line in f:
+                    if "espressif" in line.lower():
+                        parts = line.split(",", 2)
+                        if len(parts) > 1 and re.match(r"^[0-9A-Fa-f]{6}$", parts[1].strip()):
+                            out.add(parts[1].strip().upper())
+        except OSError:
+            pass
+        _ESPRESSIF_OUIS = out
+    return _ESPRESSIF_OUIS
+
+
+def _esp_clients(rows):
+    """MACs of clients that look like ESP32/ESP8266 devices."""
+    ouis = _espressif_ouis()
+    return {c["mac"] for c in rows
+            if st.looks_esp(c.get("name") if c.get("name") != c["mac"] else "",
+                            c["mac"].replace(":", "")[:6].upper() in ouis,
+                            bool(c.get("ip")) and c["ip"] in _MDNS_ESP_IPS)}
 
 
 def _enriched_names(clients):
@@ -1813,10 +1899,13 @@ def _test(cfg):
             else "One or more access points failed — see results."}
 
 
-def _process_stats(aps, clients, now):
+def _process_stats(aps, clients, now, alerts=None):
     """Deltas against the previous poll (CPU, throughput, channel busy %,
-    tx failures), the 24 h history sample, sticky-client sightings and the
-    problem list. Runs under the state lock; works without state too."""
+    tx failures), the 24 h history sample, sticky-client sightings,
+    failed-transmission streaks and the problem list. Runs under the state
+    lock; works without state too. alerts: {settings, unstable, esp}."""
+    alerts = alerts or {}
+    aset = alerts.get("settings") or st.alert_settings({})
     with ost.Locked():
         s = ost.load_state()
         poll = s.get("poll") if isinstance(s.get("poll"), dict) else {}
@@ -1881,14 +1970,23 @@ def _process_stats(aps, clients, now):
             s["poll"] = cur
         s["sightings"] = st.update_sightings(s.get("sightings"), clients, now)
         sightings = s["sightings"]
+        s["txstreak"] = st.update_streaks(s.get("txstreak"), clients, now,
+                                          aset["limits"], aset["min_packets"])
+        streaks = s["txstreak"]
         ost.save_state(s)
 
+    for c in clients:
+        e = streaks.get(c["mac"]) or {}
+        c["tx_streak"] = e.get("n") or 0
+        c["tx_sustained"] = st.sustained(streaks, c["mac"], now)
     busy_now = {"%s|%s" % (ap["ip"], r["name"]): r["busy"] for ap in aps for r in ap["radios"]
                 if r.get("busy") is not None}
-    return _problems(aps, clients, history, busy_now, sightings, now)
+    tx = st.tx_alerts(clients, streaks, now, aset["limits"], aset["mute"],
+                      alerts.get("unstable"), alerts.get("esp"))
+    return _problems(aps, clients, history, busy_now, sightings, now, tx)
 
 
-def _problems(aps, clients, history, busy_now, sightings, now):
+def _problems(aps, clients, history, busy_now, sightings, now, tx_problems=None):
     """Problem highlights. `incident: True` ones are raised as TuxWall
     incidents; the rest are dashboard hints only."""
     out = []
@@ -1931,13 +2029,8 @@ def _problems(aps, clients, history, busy_now, sightings, now):
                                  " With more than three 2.4 GHz radios some overlap is unavoidable." if crowded
                                  else " Use non-overlapping channels (2.4 GHz: 1/6/11).")})
 
-    bad = st.high_failed(clients)
-    if bad:
-        out.append({"kind": "tx-failed", "severity": "warning", "incident": True, "key": "tx-failed-clients",
-                    "title": "%d client%s with many failed transmissions" % (len(bad), "" if len(bad) == 1 else "s"),
-                    "detail": ", ".join("%s (%.0f%% on %s)" % (c.get("name") or c["mac"], c["tx"]["failed_pct"], c.get("ap"))
-                                        for c in bad[:8]) + ("…" if len(bad) > 8 else ""),
-                    "macs": [c["mac"] for c in bad]})
+    # sustained failed transmissions: info alone, warning with dropped connections
+    out.extend(tx_problems or [])
     sticky = st.sticky_clients(clients, sightings, now)
     if sticky:
         out.append({"kind": "sticky", "severity": "info", "incident": True, "key": "sticky-clients",
@@ -1968,11 +2061,12 @@ def _overview(cfg):
 
     all_clients = {}
     local_arp = _local_arp()
-    uci_by_ap, log_by_ap = {}, {}
+    uci_by_ap, log_by_ap, now_by_ap = {}, {}, {}
     for ap in aps:
         ap_neigh = ap.pop("_neigh") or {}
         uci_by_ap[ap["name"]] = ap.pop("_uci_wireless", "")
         log_by_ap[ap["name"]] = ap.pop("_log", "")
+        now_by_ap[ap["name"]] = ap.pop("_now", "")
         for cmac, row in (ap.pop("_clients_raw") or {}).items():
             row["ip"] = local_arp.get(cmac) or row.get("ip") or ap_neigh.get(cmac, "")
             all_clients.setdefault(cmac, row)
@@ -1983,11 +2077,19 @@ def _overview(cfg):
     for c in rows:
         c["name"] = hostnames.get(c["mac"]) or c["mac"]
     now = time.time()
+    aset = cfg.get("tx_alerts") or st.alert_settings({})
+    esp = _esp_clients(rows)
+    alerts = {"settings": aset, "esp": esp,
+              "unstable": _unstable(flaps, _recent_drops(log_by_ap, now_by_ap))}
     try:
-        problems = _process_stats(aps, rows, now)
+        problems = _process_stats(aps, rows, now, alerts)
     except Exception as exc:
         problems = []
         errors.append({"host": "", "error": "statistics: %s" % exc})
+    if aset["warnings"]:
+        problems.append({"kind": "settings", "severity": "info", "incident": False, "key": "settings",
+                         "title": "Some plugin settings were ignored",
+                         "detail": "; ".join(aset["warnings"])[:600]})
     noise_by_radio = {(ap["ip"], r["name"]): r.get("noise") for ap in aps for r in ap["radios"]}
 
     out_clients = []
@@ -1997,7 +2099,8 @@ def _overview(cfg):
         hostname = hostnames.get(cmac, "")
         sig = c.get("signal_avg", c.get("signal"))
         noise = noise_by_radio.get((c.get("ap_ip"), c.get("_radio")))
-        grade, reasons = st.grade_client(sig, noise, c.get("tx"))
+        limit = st.band_limit(c.get("band"), aset["limits"])
+        grade, reasons = st.grade_client(sig, noise, c.get("tx"), limit)
         txp = c.get("tx_phy") or {}
         tx = c.get("tx") or {}
         out_clients.append({
@@ -2028,6 +2131,11 @@ def _overview(cfg):
             "tx_failed_pct": tx.get("failed_pct"),
             "tx_packets": tx.get("packets"),
             "tx_basis": tx.get("basis"),
+            "tx_limit": limit,
+            "tx_streak": c.get("tx_streak") or 0,
+            "tx_sustained": bool(c.get("tx_sustained")),
+            "tx_muted": cmac in aset["mute"],
+            "esp": cmac in esp,
             "grade": grade,
             "grade_reasons": reasons,
             "uptime": _uptime(c.get("connected_time")),
