@@ -23073,9 +23073,9 @@ def _plugin_pin_status(pid):
 def _plugin_pin_forget(pid):
     with _PLUGIN_PIN_LOCK:
         _PLUGIN_PIN_CACHE.pop(pid, None)
-    # no _PLUGIN_INCIDENTS_LOCK: the incident monitor holds it while plugin
-    # workers run (up to 20 s each); a single dict pop is atomic
-    _PLUGIN_INCIDENTS_CACHE.pop(pid, None)
+    # the lock is only held for dict updates (checks run in their own thread)
+    with _PLUGIN_INCIDENTS_LOCK:
+        _PLUGIN_INCIDENTS_CACHE.pop(pid, None)
 
 
 def _plugin_pin_log(pid, status):
@@ -23628,7 +23628,7 @@ def _plugin_worker_identity():
     return 65534, 65534
 
 
-def plugin_action(pid, action, payload):
+def plugin_action(pid, action, payload, timeout=20):
     manifest = _plugin_load_manifest(pid)
     cfg = _plugin_load_config(pid, manifest)
     if not cfg.get("enabled", True):
@@ -23659,7 +23659,7 @@ def plugin_action(pid, action, payload):
         proc = subprocess.run(
             [sys.executable, "-c", PLUGIN_WORKER_CODE, pdir],
             input=json.dumps(req), capture_output=True, text=True,
-            timeout=20, cwd=pdir, umask=0o077,
+            timeout=timeout, cwd=pdir, umask=0o077,
             env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "PYTHONDONTWRITEBYTECODE": "1"},
             **drop,
         )
@@ -24007,64 +24007,130 @@ def _incident_bytes(n):
 _PLUGIN_INCIDENTS_CACHE = {}
 _PLUGIN_INCIDENTS_LOCK = threading.Lock()
 _PLUGIN_INCIDENTS_TTL = 300
+# One worker run per plugin and check, in its own thread: a slow or broken
+# plugin never delays the monitor or another plugin. The OpenWrt plugin's
+# 24 h history is sampled by these runs (every ~5 min without the page open).
+PLUGIN_INCIDENT_TIMEOUT = 40
+_PLUGIN_INCIDENTS_RUNNING = {}       # pid -> start time of the in-flight check
 
 
-def _plugin_incident_conditions():
-    """Collect optional incident checks contributed by enabled plugins."""
+def _plugin_incident_items(pid, manifest):
+    """Run the plugin's "incidents" action once -> normalised items (a
+    failed, timed-out or raising check is one check-error item)."""
+    try:
+        result = plugin_action(pid, "incidents", {}, timeout=PLUGIN_INCIDENT_TIMEOUT)
+    except Exception as exc:
+        result = {"ok": False, "error": "plugin check failed: %s" % exc}
+    if not isinstance(result, dict):
+        result = {"ok": False, "error": "plugin returned no result"}
+    items = []
+    if result.get("ok"):
+        for inc in result.get("incidents") or []:
+            if not isinstance(inc, dict) or not inc.get("key"):
+                continue
+            sev = str(inc.get("severity") or "warning").lower()
+            if sev not in INCIDENT_SEVERITY_RANK:
+                sev = "warning"
+            items.append({
+                "key": str(inc["key"])[:80],
+                "severity": sev,
+                "title": str(inc.get("title") or "Plugin incident")[:160],
+                "detail": str(inc.get("detail") or "")[:600],
+            })
+            if len(items) >= 50:
+                break
+    else:
+        items.append({
+            "key": "check-error",
+            "severity": "warning",
+            "title": "%s check failed" % (manifest.get("name") or pid),
+            "detail": str(result.get("error") or "Plugin check failed")[:600],
+        })
+    return items
+
+
+def _plugin_incident_refresh(pid, manifest):
+    try:
+        items = _plugin_incident_items(pid, manifest)
+    except Exception as exc:
+        items = [{"key": "check-error", "severity": "warning",
+                  "title": "%s check failed" % (manifest.get("name") or pid),
+                  "detail": str(exc)[:600]}]
+    with _PLUGIN_INCIDENTS_LOCK:
+        _PLUGIN_INCIDENTS_CACHE[pid] = {"at": time.time(), "items": items}
+        _PLUGIN_INCIDENTS_RUNNING.pop(pid, None)
+
+
+def _plugin_active_incidents(pid):
+    """Active plugin:<pid>:* incidents, kept while the plugin's first check
+    after a restart is still running (no resolve + reopen pair)."""
+    prefix = "plugin:%s:" % pid
+    out = {}
+    for inc in _load_incidents():
+        key = str(inc.get("key") or "")
+        if inc.get("status") == "active" and key.startswith(prefix) and key != prefix + "integrity":
+            out[key] = (inc.get("severity") or "warning", inc.get("title") or "", inc.get("detail") or "")
+    return out
+
+
+def _plugin_incident_conditions(wait=False):
+    """Collect optional incident checks contributed by enabled plugins.
+    Blocked plugins never run and raise plugin:<id>:integrity. Checks run
+    in the background (one in flight per plugin, PLUGIN_INCIDENT_TIMEOUT
+    each, every _PLUGIN_INCIDENTS_TTL); the last result is used until the
+    next one arrives. wait=True (tests) waits for the checks it started."""
     now = time.time()
     out = {}
-    with _PLUGIN_INCIDENTS_LOCK:
-        for pid in _plugin_ids():
+    eligible, started = [], []
+    for pid in _plugin_ids():
+        try:
+            pin = _plugin_pin_status(pid)
+            if pin.get("state") != "ok":
+                _plugin_pin_log(pid, pin)
+                out["plugin:%s:integrity" % pid] = (
+                    "warning" if pin.get("state") == "unpinned" else "critical",
+                    "Plugin %s blocked: integrity check failed" % pid,
+                    str(pin.get("error") or "")[:600])
+                continue
+        except Exception:
+            continue          # cannot verify it: never run it
+        try:
+            manifest = _plugin_load_manifest(pid)
+            if not manifest.get("alerts"):
+                continue
+            if not _plugin_load_config(pid, manifest).get("enabled", True):
+                continue
+        except Exception:
+            continue
+        eligible.append(pid)
+        with _PLUGIN_INCIDENTS_LOCK:
+            cached = _PLUGIN_INCIDENTS_CACHE.get(pid)
+            due = not cached or now - cached.get("at", 0) >= _PLUGIN_INCIDENTS_TTL
+            if not due or pid in _PLUGIN_INCIDENTS_RUNNING:
+                continue
+            _PLUGIN_INCIDENTS_RUNNING[pid] = now
+        t = threading.Thread(target=_plugin_incident_refresh, args=(pid, manifest),
+                             name="plugin-incidents-%s" % pid, daemon=True)
+        try:
+            t.start()
+            started.append(t)
+        except Exception:
+            with _PLUGIN_INCIDENTS_LOCK:
+                _PLUGIN_INCIDENTS_RUNNING.pop(pid, None)
+    if wait:
+        for t in started:
+            t.join(PLUGIN_INCIDENT_TIMEOUT + 10)
+    for pid in eligible:
+        with _PLUGIN_INCIDENTS_LOCK:
+            cached = _PLUGIN_INCIDENTS_CACHE.get(pid)
+        if cached is None:
             try:
-                pin = _plugin_pin_status(pid)
-                if pin.get("state") != "ok":
-                    _plugin_pin_log(pid, pin)
-                    out["plugin:%s:integrity" % pid] = (
-                        "warning" if pin.get("state") == "unpinned" else "critical",
-                        "Plugin %s blocked: integrity check failed" % pid,
-                        str(pin.get("error") or "")[:600])
-                    continue
+                out.update(_plugin_active_incidents(pid))
             except Exception:
                 pass
-            try:
-                manifest = _plugin_load_manifest(pid)
-                if not manifest.get("alerts"):
-                    continue
-                cfg = _plugin_load_config(pid, manifest)
-                if not cfg.get("enabled", True):
-                    continue
-                cached = _PLUGIN_INCIDENTS_CACHE.get(pid)
-                if cached and now - cached.get("at", 0) < _PLUGIN_INCIDENTS_TTL:
-                    items = cached.get("items") or []
-                else:
-                    result = plugin_action(pid, "incidents", {})
-                    items = []
-                    if result.get("ok"):
-                        for inc in result.get("incidents") or []:
-                            if not isinstance(inc, dict) or not inc.get("key"):
-                                continue
-                            sev = str(inc.get("severity") or "warning").lower()
-                            if sev not in INCIDENT_SEVERITY_RANK:
-                                sev = "warning"
-                            items.append({
-                                "key": str(inc["key"])[:80],
-                                "severity": sev,
-                                "title": str(inc.get("title") or "Plugin incident")[:160],
-                                "detail": str(inc.get("detail") or "")[:600],
-                            })
-                    else:
-                        items.append({
-                            "key": "check-error",
-                            "severity": "warning",
-                            "title": "%s check failed" % (manifest.get("name") or pid),
-                            "detail": str(result.get("error") or "Plugin check failed")[:600],
-                        })
-                    _PLUGIN_INCIDENTS_CACHE[pid] = {"at": now, "items": items}
-                for inc in items:
-                    key = "plugin:%s:%s" % (pid, inc["key"])
-                    out[key] = (inc["severity"], inc["title"], inc["detail"])
-            except Exception:
-                continue
+            continue
+        for inc in cached.get("items") or []:
+            out["plugin:%s:%s" % (pid, inc["key"])] = (inc["severity"], inc["title"], inc["detail"])
     return out
 
 
@@ -24678,6 +24744,14 @@ def _incident_conditions():
                     "tuxwall-nat service owns NAT)." % n)
     except Exception:
         pass
+
+    # --- Plugin incidents (WiFi APs, certificates, ...; "plugin blocked") ----
+    # Restored in 3.4.1 (dropped in 3.2.7): the checks run in the background,
+    # so this never waits for a plugin.
+    try:
+        desired.update(_plugin_incident_conditions())
+    except Exception as exc:
+        print("[incidents] plugins: %r" % (exc,), flush=True)
 
     # --- Functional service health (Kea sockets, Unbound answers, nginx) ---
     try:

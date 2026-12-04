@@ -352,7 +352,165 @@ def t_hash_and_worker():
     check("RLIMIT_CORE" in mod.PLUGIN_WORKER_CODE, "plugin worker: no core dumps")
 
 
+STUB_MAIN = '''
+import json, os, time
+def handle(req):
+    cfg = req.get("config") or {}
+    with open(cfg["marker"], "a") as f:
+        f.write(req.get("action", "") + "\\n")
+    mode = cfg.get("mode", "")
+    if mode == "raise":
+        raise RuntimeError("stub exploded")
+    if mode == "slow":
+        time.sleep(30)
+    if mode == "quiet":
+        return {"ok": True, "incidents": []}
+    return {"ok": True, "incidents": [
+        {"key": "ap-down:ap1", "severity": "critical", "title": "AP down", "detail": "ap1 unreachable"},
+        {"key": "odd", "severity": "bogus", "title": "Odd severity"},
+        {"title": "no key - ignored"}, "not a dict"]}
+'''
+
+
+def make_stub(pid, mode, marker):
+    pdir = os.path.join(mod.PLUGINS_DIR, pid)
+    os.makedirs(pdir, mode=0o755)
+    with open(pdir + "/plugin.json", "w") as f:
+        json.dump({"id": pid, "name": "Stub " + pid, "version": "1.0.0", "api": 1, "alerts": True,
+                   "settings": [{"key": "mode", "label": "Mode"}]}, f)
+    with open(pdir + "/main.py", "w") as f:
+        f.write(STUB_MAIN)
+    for name in ("plugin.json", "main.py"):
+        os.chmod(os.path.join(pdir, name), 0o644)
+    set_stub_mode(pid, mode, marker)
+    mod._plugin_write_pin(pdir, {"content_sha256": mod._plugin_content_hash(pdir), "hash_v": 2,
+                                 "commit": "0" * 40, "pinned_by": "test"})
+    return pdir
+
+
+def set_stub_mode(pid, mode, marker):
+    path = os.path.join(mod.PLUGINS_DIR, pid, "config.json")
+    with open(path, "w") as f:
+        json.dump({"mode": mode, "marker": marker}, f)
+    os.chmod(path, 0o600)
+
+
+def runs(marker):
+    try:
+        return open(marker).read().count("incidents")
+    except FileNotFoundError:
+        return 0
+
+
+def t_plugin_incidents():
+    """F-1 (3.4.1): the incident monitor runs plugin incident checks again,
+    in the background, bounded and isolated per plugin."""
+    import threading
+    import time
+    tmp = setup()
+    saved = (mod.INCIDENTS_FILE, mod._notify_async, mod.PLUGIN_INCIDENT_TIMEOUT)
+    pushes = []
+    try:
+        mod.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+        mod._notify_async = lambda inc, event: pushes.append((event, inc["key"]))
+        mod.PLUGIN_INCIDENT_TIMEOUT = 2
+        os.makedirs(mod.PLUGINS_DIR)
+        ma, mb = os.path.join(tmp, "alpha.runs"), os.path.join(tmp, "beta.runs")
+        make_stub("alpha", "", ma)
+        make_stub("beta", "raise", mb)
+        mod._PLUGIN_INCIDENTS_RUNNING.clear()
+
+        src = inspect.getsource(mod._incident_conditions)
+        check("_plugin_incident_conditions()" in src, "incident monitor calls the plugin checks again")
+
+        inc = mod._plugin_incident_conditions(wait=True)
+        check(inc.get("plugin:alpha:ap-down:ap1") == ("critical", "AP down", "ap1 unreachable"),
+              "plugin incident raised with its key/severity/title (%r)" % inc)
+        check(inc.get("plugin:alpha:odd", ("",))[0] == "warning", "unknown severity -> warning")
+        check(not [k for k in inc if k.startswith("plugin:alpha:") and k not in
+                   ("plugin:alpha:ap-down:ap1", "plugin:alpha:odd")], "malformed items ignored")
+        check(inc.get("plugin:beta:check-error", ("",))[0] == "warning"
+              and "stub exploded" in inc["plugin:beta:check-error"][2],
+              "raising plugin: one check-error item, the other plugin unaffected")
+        opened, _ = mod._reconcile_incidents(inc)
+        check({i["key"] for i in opened} >= {"plugin:alpha:ap-down:ap1", "plugin:beta:check-error"},
+              "reconcile opens the plugin incidents")
+
+        # cached for the TTL: no second worker run inside it
+        n = runs(ma)
+        mod._plugin_incident_conditions(wait=True)
+        check(runs(ma) == n == 1, "result cached between checks (%d runs)" % runs(ma))
+
+        # condition clears -> resolved
+        set_stub_mode("alpha", "quiet", ma)
+        set_stub_mode("beta", "quiet", mb)
+        for pid in ("alpha", "beta"):
+            mod._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
+        inc = mod._plugin_incident_conditions(wait=True)
+        _, resolved = mod._reconcile_incidents(inc)
+        check({i["key"] for i in resolved} == {"plugin:alpha:ap-down:ap1", "plugin:alpha:odd",
+                                               "plugin:beta:check-error"},
+              "cleared plugin conditions resolve (%r)" % [i["key"] for i in resolved])
+
+        # slow plugin: the monitor never waits, one run in flight, timeout -> check-error
+        set_stub_mode("alpha", "", ma)
+        set_stub_mode("beta", "slow", mb)
+        for pid in ("alpha", "beta"):
+            mod._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
+        t0 = time.time()
+        mod._plugin_incident_conditions()
+        check(time.time() - t0 < 0.5, "monitor does not wait for plugin workers (%.2f s)" % (time.time() - t0))
+        for _ in range(5):
+            mod._plugin_incident_conditions()
+        live = [t for t in threading.enumerate() if t.name == "plugin-incidents-beta"]
+        check(len(live) <= 1, "single in-flight check per plugin (%d threads)" % len(live))
+        deadline = time.time() + 15
+        while "beta" in mod._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
+            time.sleep(0.1)
+        inc = mod._plugin_incident_conditions()
+        check("timed out" in inc.get("plugin:beta:check-error", ("", "", ""))[2],
+              "slow plugin times out -> check-error (%r)" % (inc.get("plugin:beta:check-error"),))
+        check(inc.get("plugin:alpha:ap-down:ap1", ("",))[0] == "critical", "fast plugin unaffected by the slow one")
+        check(time.time() - t0 < 10, "timeout bounded by PLUGIN_INCIDENT_TIMEOUT")
+        mod._reconcile_incidents(inc)
+
+        # API restart: no cached result yet -> active plugin incidents are kept
+        set_stub_mode("alpha", "slow", ma)
+        mod._PLUGIN_INCIDENTS_CACHE.clear()
+        inc = mod._plugin_incident_conditions()
+        check("plugin:alpha:ap-down:ap1" in inc, "pending first check keeps the active incident (no resolve/reopen)")
+        _, resolved = mod._reconcile_incidents(inc)
+        check(not [i for i in resolved if i["key"].startswith("plugin:alpha:")], "nothing resolved while pending")
+        deadline = time.time() + 15
+        while mod._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
+            time.sleep(0.1)
+
+        # blocked plugin: never runs, integrity incident raised
+        set_stub_mode("alpha", "", ma)
+        mod._PLUGIN_INCIDENTS_CACHE.clear()
+        with open(os.path.join(mod.PLUGINS_DIR, "alpha", "main.py"), "a") as f:
+            f.write("\n# tampered\n")
+        n = runs(ma)
+        inc = mod._plugin_incident_conditions(wait=True)
+        check(inc.get("plugin:alpha:integrity", ("",))[0] == "critical", "blocked plugin: integrity incident")
+        check(runs(ma) == n, "blocked plugin's worker never runs")
+        check(not [k for k in inc if k.startswith("plugin:alpha:") and k != "plugin:alpha:integrity"],
+              "blocked plugin contributes nothing else")
+        # disabled plugin: nothing
+        set_stub_mode("beta", "", mb)
+        with open(os.path.join(mod.PLUGINS_DIR, "beta", "config.json"), "w") as f:
+            json.dump({"enabled": False, "marker": mb}, f)
+        inc = mod._plugin_incident_conditions(wait=True)
+        check(not [k for k in inc if k.startswith("plugin:beta:")], "disabled plugin raises nothing")
+        check(mod.plugin_action.__defaults__ == (20,), "interactive plugin actions keep the 20 s timeout")
+    finally:
+        mod.INCIDENTS_FILE, mod._notify_async, mod.PLUGIN_INCIDENT_TIMEOUT = saved
+        mod._PLUGIN_INCIDENTS_CACHE.clear()
+        shutil.rmtree(tmp)
+
+
 t_install_perms_and_pin()
+t_plugin_incidents()
 t_update_flow()
 t_tamper_and_repin()
 t_tofu_and_v1()
