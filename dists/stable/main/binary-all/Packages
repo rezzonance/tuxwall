@@ -1,17 +1,17 @@
 Package: tuxwall
 Architecture: all
-Version: 3.4.1
+Version: 3.4.2
 Priority: optional
 Section: admin
 Maintainer: rezzonance <rezzonance@users.noreply.github.com>
 Depends: python3, nginx, openssl, unbound, unbound-anchor, kea-dhcp4-server, kea-common, radvd, avahi-daemon, suricata, suricata-update, wireguard-tools, ufw, iptables, nftables, curl, jq, gzip, ieee-data, iproute2, rsync, aide
 Suggests: crowdsec, crowdsec-firewall-bouncer-nftables | crowdsec-firewall-bouncer-iptables, python3-maxminddb, speedtest, zeek
-Filename: pool/main/t/tuxwall/tuxwall_3.4.1_all.deb
-Size: 8083240
-MD5sum: 56035b0fd4a3c9d2d56c62a7485a74eb
-SHA1: 493e8e293476219bcada10de30b2fd3478c5abdd
-SHA256: f660b968588f03f40d4612b2ec520b7f35efce167eb2611d58124f1ecdff39dc
-SHA512: b51f1959f92cc338cbb2d5174e4f09230ec8e997431ab7c24baa00e0b9773c36e4da1f586c36c586d1b950367db58cc2a648780df994962172d7de17390a9cd0
+Filename: pool/main/t/tuxwall/tuxwall_3.4.2_all.deb
+Size: 8108332
+MD5sum: f7d57473c653142ecd0732d0ea7accba
+SHA1: a2f46fb097dea86fbe6559816df1ccc4052b21b1
+SHA256: 90bbf6f03346a07aca5b788a620acb9ffcf227c7acdb7a54701bc4c13837c49b
+SHA512: a9cde696d3294a1d76a58f975304fff6218f1558af99f3e8f74e87cd54f35eb2e39536f038d31681469f73e71917a567d8dc65c7554bb16856d464c8f19c8bd2
 Description: TuxWall Network Firewall Dashboard
  Modern web dashboard for a home/edge router featuring DHCP lease management,
  Unbound DNS and blocklist control, UFW firewall rules, WireGuard VPN status,
@@ -613,6 +613,13 @@ Description: TuxWall Network Firewall Dashboard
  tuxwall understanding instead of from scratch every conversation.
  Context refresh is interaction-driven (the agent refetches and
  re-caches on every fetch) - no timer shipped.
+ 3.4.2: the assistant can diagnose outages - tuxwall-diag runs fixed,
+ read-only checks as root (NAT, Kea, Unbound, leases, network, firewall,
+ WireGuard, sockets, boot log, any essential service) with every secret
+ redacted, and repairs (service restarts) run after the owner approves
+ them. One list (agent_commands.py) generates the sudoers file, the
+ opencode.json rules and the AGENTS.md command section; upgrades update
+ them only where TuxWall wrote them.
  .
  v3.0.3 restores the Ban/Unban buttons in Security -> Top Attackers,
  accidentally removed with the v3.0.1 reporting cleanup (the CrowdSec
