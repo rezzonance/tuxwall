@@ -1099,7 +1099,10 @@ def r_record(ctx, m, res, cur, body):
         if res.policy["raw_replaced"]:
             pol["wg_raw_forward"] = False
         rec["policy"] = pol
-    rec["apply_locked"] = cur.get("apply_locked", True)
+    if "apply_locked" in cur:          # kept as it is (only a root edit sets the opt-in)
+        rec["apply_locked"] = cur["apply_locked"]
+    else:
+        rec.pop("apply_locked", None)
     if json.dumps(rec, sort_keys=True) != json.dumps(cur, sort_keys=True):
         rec["generated"] = {"by": "assign_apply", "at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ctx.now))}
         old = ctx.read(T.CONF)
@@ -1445,7 +1448,7 @@ def vlans(ctx=None, view=None, policy=None, aps=None):
                     "count": len({v.get("ap") for v in a.get("vaps") or [] if v.get("ap")}),
                     "vlan_list": bool(a.get("vlans"))},
             "legacy_policies": policy.get("legacy_policies") or [],
-            "apply_locked": t.get("apply_locked", True) is not False}
+            "apply_locked": T.apply_locked(t)}
 
 
 # ---------------------------------------------------------------- build / plan
@@ -1606,7 +1609,7 @@ def plan(body, session_ip="", ctx=None):
     ctx = ctx or Ctx()
     res = build(body, session_ip, ctx)
     cur = res.cur
-    locked = cur.get("apply_locked", True) is not False
+    locked = T.apply_locked(cur)
     base = {"apply_locked": locked, "validation": res.validation,
             "lock_message": LOCK_MESSAGE if locked else ""}
     if not res.validation["ok"] or res.errors:
@@ -1650,5 +1653,5 @@ def plan(body, session_ip="", ctx=None):
     return base
 
 
-LOCK_MESSAGE = ("Plan only - Apply is locked on this router. Test in a VM, then set "
-                "apply_locked=false in /etc/tuxwall/interfaces.json.")
+LOCK_MESSAGE = ("Apply is switched off on this router (\"apply_locked\": \"always\" in "
+                "/etc/tuxwall/interfaces.json). Remove that line as root to apply plans here.")

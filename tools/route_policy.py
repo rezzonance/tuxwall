@@ -80,7 +80,6 @@ VIEWER_OK = {
     "GET /api/interfaces": "interface assignments view",
     "GET /api/interfaces/policy": "inter-zone policy view",
     "GET /api/interfaces/vlans": "VLAN/AP view of the interface page",
-    "GET /api/interfaces/lock": "whether interface apply is locked",
     "GET /api/wireguard": "VPN peers (public keys/addresses only; configs are an admin POST)",
     "GET /api/sqm": "SQM / bufferbloat settings view",
     "GET /api/sqm/speedtest/status": "speed-test progress (starting one is admin)",

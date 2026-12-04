@@ -1,6 +1,6 @@
 ---
 name: TuxWall interfaces
-description: Use for questions or changes about interface roles (WAN, LAN, OPT networks, VLANs, VPN), adding or moving a network or a dedicated device port (worknet), the zone policy matrix, or Interface Assignments. Assignments Apply is locked - plan only.
+description: Use for questions or changes about interface roles (WAN, LAN, OPT networks, VLANs, VPN), adding or moving a network or a dedicated device port (worknet), the zone policy matrix, or Interface Assignments. You never apply interface changes - you plan, the owner applies.
 ---
 
 # Interfaces, roles and zones on TuxWall
@@ -8,17 +8,23 @@ description: Use for questions or changes about interface roles (WAN, LAN, OPT n
 ## Where the truth lives
 - Role record: `/etc/tuxwall/interfaces.json` - `wan {device, mode}`, `lan {device, address, dhcp, ra}`,
   `opt[] {id, name, device, address, dhcp, ra, vlan?, parent?}`, `vpn[] {id, device, address}`,
-  `policy {wg_raw_forward}`, `apply_locked`. The facts file shows the current values plus link state.
+  `policy {wg_raw_forward}`, optional `apply_locked` (see below). The facts file shows the current values plus link state.
 - Live: `ip -br link`, `ip -br addr`, `networkctl status`, `ip route show default` (WAN = default-route device).
-- Legacy VLAN list: `/etc/tuxwall/vlans.json` (kept in sync by the dashboard).
+- Legacy VLAN list: `/etc/tuxwall/vlans.json` (VLAN labels; inter-VLAN rules from the former VLANs page, which
+  Interfaces -> VLANs lists and can remove). The old VLANs page is gone (3.4.2): VLANs live on Interfaces -> VLANs.
 - Dashboard: Interfaces page (Assignments, Policy matrix, VLANs). Read API (admin session):
-  `GET /api/interfaces`, `/api/interfaces/policy`, `/api/interfaces/vlans`, `/api/interfaces/lock`.
+  `GET /api/interfaces`, `/api/interfaces/policy`, `/api/interfaces/vlans`.
 - Quickest read for you: the `tuxwall_interfaces` tool (roles, link, addresses, apply_locked, policy matrix with exceptions).
 
-## Apply is locked
-`apply_locked: true` means Interface Assignments may only produce a plan: `POST /api/interfaces/plan` (dry run) or the
-Assignments tab preview. `/api/interfaces/apply` returns 423. Never set `apply_locked` to false, never edit
-interfaces.json, netplan or networkd files to "apply" a plan yourself. Present the plan and let the owner decide.
+## You never apply - no lock, the owner applies
+Since 3.4.2 the dashboard's Interface Apply is open by default for the admin: it shows the plan, asks for confirmation
+and rolls back by itself unless confirmed within 60 s. That is the owner's tool, not yours: you have no admin session
+and your API token is read-only, so you cannot call `/api/interfaces/apply` - and you must not work around that. Produce a
+plan only (`POST /api/interfaces/plan` is not available to you either: describe the change, or point the owner to
+Interfaces -> Edit & plan). Never edit interfaces.json, netplan, networkd, Kea, unbound or ufw files to "apply" a plan
+yourself, and never change `apply_locked`. An admin can switch Apply off on purpose with `"apply_locked": "always"`
+in interfaces.json (root edit); the old `true` that TuxWall wrote up to 3.4.1 no longer locks. Present the plan and let
+the owner decide.
 
 ## What one network touches (check all when explaining or planning)
 - Address: netplan/networkd (`/etc/netplan/*.yaml`); VLANs are `<parent>.<id>` sub-interfaces.

@@ -83,7 +83,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | Feature | What it does | Under the hood |
 |---|---|---|
 | **Firewall rules** | View, add, remove and reorder rules; inspect the live backend. | UFW, nftables, iptables |
-| **VLANs and DMZ** | Create segmented networks and inter-VLAN policies from the UI. | UFW route rules, netplan |
+| **Interfaces, VLANs and DMZ** | Assign WAN/LAN/extra networks and VLANs, set the zone policy matrix; every change is a reviewed plan, applied with confirm + automatic rollback (Interfaces → Edit & plan; an admin can switch Apply off with `"apply_locked": "always"` in `/etc/tuxwall/interfaces.json`). | netplan, Kea, radvd, UFW route rules |
 | **NAT and forwarding** | Persisted WAN masquerade and LAN-to-WAN forwarding on a default-deny posture. | UFW, sysctl |
 | **Traffic shaping** | CAKE qdisc for bufferbloat reduction and per-host fairness, with a guided speed test. | `tc`, CAKE |
 | **Restore baselines** | Save and restore known-good firewall rulesets with atomic rollback. | `iptables-restore` |

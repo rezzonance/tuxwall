@@ -6,9 +6,12 @@ service actions in order and starts a confirm window (60 s by default).
 Without /confirm in time the snapshot is restored and the services are
 reloaded again. Every step goes to /var/lib/tuxwall/assign-history.jsonl.
 
-Locked by default: while /etc/tuxwall/interfaces.json does not say
-"apply_locked": false, apply() returns 423 before it touches anything.
-Only a root edit of that file unlocks it; nothing here changes the flag.
+Open by default (3.4.2; before: locked unless "apply_locked": false). An
+admin who wants it closed sets "apply_locked": "always" in
+/etc/tuxwall/interfaces.json (root edit; topology.apply_locked): then
+apply() returns 423 before it touches anything. Nothing here changes the
+flag. The AI assistant never applies: it has no admin session, and its
+read-only token is GET-only.
 
 root= and runner= exist for tests: root prefixes every path (sandbox
 tree) and runner(cmd) -> (rc, output) replaces subprocess.
@@ -43,8 +46,7 @@ def _default_runner(cmd):
 
 
 def is_locked(root=""):
-    rec = T._read_json((root or "") + T.CONF)
-    return not (isinstance(rec, dict) and rec.get("apply_locked") is False)
+    return T.apply_locked(T._read_json((root or "") + T.CONF))
 
 
 def locked_response():

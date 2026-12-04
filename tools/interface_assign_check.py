@@ -431,23 +431,37 @@ def t_apply_sandbox():
     t["opt"][0]["address"] = "10.10.40.1/24"
     body = {"topology": t}
     r = b.plan(body)
-    # locked: 423 and nothing written
+    # 3.4.2: open by default; only the explicit opt-in "apply_locked": "always" locks (423, nothing written)
     rec = json.loads(b.read(T.CONF))
-    rec["apply_locked"] = True
+    rec["apply_locked"] = "always"
     with open(b.root + T.CONF, "w") as f:
         json.dump(rec, f)
     h_locked = b.digest()
     run = Runner()
     code, out = A.apply(dict(body, plan_hash=r["plan_hash"]), root=b.root, runner=run)
-    check(code == 423 and out.get("locked") and "apply_locked=false" in out["error"], "lock: %s %s" % (code, out))
-    check(b.digest() == h_locked and not run.calls, "lock: something was touched")
-    check(not os.path.exists(b.root + A.SNAP_DIR), "lock: snapshot written")
-    rec2 = dict(rec)
-    rec2.pop("apply_locked")
-    with open(b.root + T.CONF, "w") as f:
-        json.dump(rec2, f)
-    check(A.apply(dict(body, plan_hash=r["plan_hash"]), root=b.root, runner=run)[0] == 423, "lock: missing flag must lock")
-    rec["apply_locked"] = False
+    check(code == 423 and out.get("locked") and '"apply_locked": "always"' in out["error"], "opt-in lock: %s %s" % (code, out))
+    check(b.digest() == h_locked and not run.calls, "opt-in lock: something was touched")
+    check(not os.path.exists(b.root + A.SNAP_DIR), "opt-in lock: snapshot written")
+    check(A.is_locked(b.root) and b.plan(body).get("apply_locked") is True
+          and b.plan(body).get("lock_message"), "opt-in lock: plan says so (apply_locked + lock_message)")
+    for val, what in ((True, "true written by TuxWall <= 3.4.1"), (None, "absent"), (False, "false"),
+                      ("yes", "other values")):
+        rec2 = dict(rec)
+        if val is None:
+            rec2.pop("apply_locked")
+        else:
+            rec2["apply_locked"] = val
+        with open(b.root + T.CONF, "w") as f:
+            json.dump(rec2, f)
+        check(not A.is_locked(b.root) and not T.apply_locked(T._read_json(b.root + T.CONF))
+              and b.plan(body).get("apply_locked") is False and not b.plan(body).get("lock_message"),
+              "apply_locked %s (%s): open" % (val, what))
+    check(not T.apply_locked(None) and not T.apply_locked({}) and T.apply_locked({"apply_locked": "always"}),
+          "topology.apply_locked()")
+    import inspect
+    check("apply_locked" not in inspect.getsource(T.detect),
+          "a freshly detected record does not write the old lock default")
+    rec["apply_locked"] = True          # the old default stays in the file, untouched, and does not lock
     with open(b.root + T.CONF, "w") as f:
         f.write(json.dumps(rec, indent=2) + "\n")
     r = b.plan(body)
@@ -657,26 +671,6 @@ def t_vlan_tab():
     b.close()
 
 
-def t_legacy_sync():
-    """The old VLANs page keeps interfaces.json in step (sync_legacy_vlan)."""
-    b = Box("2nic")
-    path = b.root + T.CONF
-    T.sync_legacy_vlan("add", "eth1.40", {"label": "Cams", "address": "10.10.40.1/24", "vlan_id": 40, "parent": "eth1"}, path=path)
-    rec = T._read_json(path)
-    o = [x for x in rec["opt"] if x.get("device") == "eth1.40"]
-    check(len(o) == 1 and o[0]["vlan"] == 40 and o[0]["name"] == "Cams" and o[0]["dhcp"] is False, "legacy-sync add %s" % o)
-    T.sync_legacy_vlan("edit", "eth1.40", {"label": "Cameras", "address": "10.10.41.1/24"}, path=path)
-    o = [x for x in T._read_json(path)["opt"] if x.get("device") == "eth1.40"][0]
-    check(o["name"] == "Cameras" and o["address"] == "10.10.41.1/24", "legacy-sync edit %s" % o)
-    T.sync_legacy_vlan("delete", "eth1.40", {}, path=path)
-    check(not [x for x in T._read_json(path)["opt"] if x.get("device") == "eth1.40"], "legacy-sync delete")
-    check(T._read_json(path).get("apply_locked") is False, "legacy-sync: record keys lost")
-    missing = b.root + "/etc/tuxwall/none.json"
-    T.sync_legacy_vlan("add", "eth1.41", {"vlan_id": 41, "parent": "eth1"}, path=missing)
-    check(not os.path.exists(missing), "legacy-sync: created a record that did not exist")
-    b.close()
-
-
 def t_tools():
     """Real validators on rendered sandbox configs (root, tools installed)."""
     for kind, edit in (("2nic", lambda t: t["lan"].update(address="10.30.0.1/24")),
@@ -770,7 +764,7 @@ def t_radvd_path():
 
 def main():
     tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_policy_edits, t_raw_wg,
-             t_apply_sandbox, t_vlan_tab, t_legacy_sync, t_radvd_path]
+             t_apply_sandbox, t_vlan_tab, t_radvd_path]
     if "--tools" in sys.argv:
         tests.append(t_tools)
     for fn in tests:

@@ -82,7 +82,7 @@
     src.innerHTML = (d.source === "file"
       ? "Roles from <code>" + esc(d.path) + "</code>"
       : "Roles detected live (no <code>" + esc(d.path) + "</code> yet)") +
-      ' · <span class="if-lock">' + (d.apply_locked ? "Plan only · Apply is locked on this router" : "Apply is unlocked on this router") + "</span>";
+      (d.apply_locked ? ' · Apply is switched off on this router (<code>"apply_locked": "always"</code>)' : "");
     var v = d.validation || {};
     var msgs = (v.errors || []).map(function (m) { return '<li class="err">' + esc(m) + "</li>"; })
       .concat((v.warnings || []).map(function (m) { return '<li class="warn">' + esc(m) + "</li>"; }));
@@ -241,7 +241,7 @@
       "<div class=\"if-sub\">Decided by" + (cell.default ? " the default policy" : "") + ":</div><ul class=\"if-list\">" + code(cell.rules || []) + "</ul>" +
       ((cell.exceptions || []).length ? '<div class="if-sub">Narrower rules (checked first):</div><ul class="if-list">' + code(cell.exceptions) + "</ul>" : "") +
       (cell.v6 ? '<div class="if-sub">IPv6: ' + esc(STATE_LABEL[cell.v6] || cell.v6) + "</div><ul class=\"if-list\">" + code(cell.v6_rules || []) + "</ul>" : "") +
-      ((cell.legacy || []).length ? '<div class="if-sub">Created on the old VLANs page (source: <code>/etc/tuxwall/vlans.json</code>):</div><ul class="if-list">' +
+      ((cell.legacy || []).length ? '<div class="if-sub">From the former VLANs page (source: <code>/etc/tuxwall/vlans.json</code>; remove on the VLANs tab):</div><ul class="if-list">' +
         cell.legacy.map(function (lp) { return "<li>policy <code>" + esc(lp.id) + "</code> " + esc(lp.policy) + " · <code>" + esc(lp.rule) + "</code></li>"; }).join("") + "</ul>" : "") +
       (state.pmEdit ? cellEditor(sel, cell, rn, cn) : "");
   }
@@ -250,11 +250,9 @@
     if (!state.data) return;
     renderStats(); renderNics(); renderRoles(); renderServices(); renderPolicy();
     ensureEditUI(); renderPolicyBar(); renderEdit(); renderPending();
-    lockNav(state.data.apply_locked !== false);
   }
 
   /* ------------------------------------------------------------ editor (phase 3) */
-  var LOCK_TEXT = "Plan only — Apply is locked on this router. Test in a VM, then set apply_locked=false in /etc/tuxwall/interfaces.json.";
   var PRESETS = { trusted: "Trusted LAN", internet: "Internet only (IoT)", guest: "Isolated guest", management: "Management" };
   var PRESET_DEF = {
     trusted: { wan: "allow", gw: "allow", out: "allow", "in": "block", in_lan: "allow" },
@@ -270,7 +268,6 @@
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { j.__status = r.status; return j; }); });
   }
   function clone(o) { return JSON.parse(JSON.stringify(o == null ? null : o)); }
-  function locked() { return !state.data || state.data.apply_locked !== false; }
 
   // Sub-tab glyphs in the shared 24px / 1.8 stroke style (dashboard.js
   // SUBTAB_ICONS covers the other views; these tabs are partly built here).
@@ -313,8 +310,7 @@
     tabIcons();
     var body = document.createElement("div");
     body.setAttribute("data-if-body", "edit"); body.hidden = true;
-    body.innerHTML = '<div class="if-lockbar" id="if-lockbar" hidden></div>' +
-      '<div class="if-pending" id="if-pending" hidden></div>' +
+    body.innerHTML = '<div class="if-pending" id="if-pending" hidden></div>' +
       '<div class="card"><div class="card-head"><h2>Assignments</h2></div>' +
       '<p class="if-sub if-ed-intro">Change roles, addresses and services, then review the plan: every affected file is rendered, checked with its own tool and shown as a diff. Nothing changes until Apply.</p>' +
       '<div class="if-ed" id="if-ed"></div>' +
@@ -383,9 +379,6 @@
   function renderEdit() {
     var box = $("#if-ed");
     if (!box || !state.data) return;
-    var lb = $("#if-lockbar");
-    lb.hidden = !locked();
-    lb.innerHTML = '<strong>Plan only.</strong> ' + esc(LOCK_TEXT.replace(/^Plan only — /, ""));
     var d = draft();
     var cards = [];
     var w = d.wan || {};
@@ -485,7 +478,6 @@
     var box = $(state.planTarget || "#if-plan");
     if (!p || !box) return;
     var h = ['<div class="card if-plan-card"><div class="card-head"><h2>Plan</h2><span class="if-plan-sum">' + esc(p.summary || "") + "</span></div>"];
-    if (p.apply_locked) h.push('<div class="if-lockbar"><strong>Plan only.</strong> ' + esc(LOCK_TEXT.replace(/^Plan only — /, "")) + "</div>");
     if (p.ok === false) {
       h.push('<div class="if-plan-errs"><h3>Fix these first</h3><ul>' + (p.errors || [p.error]).map(function (e) { return "<li>" + esc(e) + "</li>"; }).join("") + "</ul></div>");
       box.innerHTML = h.join("") + "</div>";
@@ -525,9 +517,10 @@
   }
 
   function applyBox(p) {
+    // only when an admin switched Apply off on purpose ("apply_locked": "always", 3.4.2)
     if (p.apply_locked) {
-      return '<div class="if-apply"><button type="button" class="btn btn-sm" disabled aria-disabled="true" title="Apply is locked on this router">Apply (locked)</button>' +
-        '<span class="if-sub">Unlock only by editing <code>/etc/tuxwall/interfaces.json</code> as root on a test machine.</span></div>';
+      return '<div class="if-apply"><button type="button" class="btn btn-sm" disabled aria-disabled="true">Apply plan</button>' +
+        '<span class="if-sub">' + esc(p.lock_message || "Apply is switched off on this router.") + "</span></div>";
     }
     return '<div class="if-apply">' + (p.lockout ? '<label class="if-chk hot"><input type="checkbox" id="if-ack"> I understand I may lose this session; it rolls back after 60 s unless confirmed.</label>' : "") +
       '<label class="if-chk"><input type="checkbox" id="if-after-reboot"> Write files only; take effect after a reboot</label>' +
@@ -551,7 +544,7 @@
     if (p.lockout && !body.ack_lockout) { setStatus("Tick the session warning first.", true); return; }
     var btn = $("#if-apply"); if (btn) { btn.disabled = true; btn.textContent = "Applying…"; }
     postJSON("/api/interfaces/apply", body).then(function (r) {
-      if (r.__status === 423) { state.data.apply_locked = true; setStatus(r.error || LOCK_TEXT, true); renderPlan(); return; }
+      if (r.__status === 423) { state.data.apply_locked = true; p.apply_locked = true; p.lock_message = r.error; setStatus(r.error || "Apply is switched off on this router.", true); renderPlan(); return; }
       if (!r.ok) { setStatus("Apply failed: " + (r.error || r.__status), true); if (btn) { btn.disabled = false; btn.textContent = "Apply plan"; } return; }
       state.pending = { id: r.id, after_reboot: r.after_reboot, until: r.confirm_within_s ? Date.now() + r.confirm_within_s * 1000 : 0 };
       state.plan = null; state.draft = null; state.pedits = {};
@@ -752,11 +745,15 @@
     list.innerHTML = (d.vlans || []).length ? d.vlans.map(vlanCard).join("") :
       '<p class="muted">No VLANs yet. Use Add VLAN to tag a new network on a port.</p>';
     var lp = d.legacy_policies || [];
-    $("#if-vl-legacy").innerHTML = '<p class="bl-note">' + (lp.length
-      ? "Policies from the old VLANs page: " + lp.map(function (x) {
-          return "<code>" + esc(x.rule || x.src + " → " + x.dst) + "</code>" + (x.cell ? " → matrix cell " + esc(x.cell[0]) + "→" + esc(x.cell[1]) : ' <span class="if-warn">(no matching networks)</span>');
-        }).join("; ")
-      : "No inter-VLAN policies were created on the old VLANs page; the matrix on the Policy tab shows the effective rules.") + "</p>";
+    $("#if-vl-legacy").innerHTML = lp.length
+      ? '<p class="bl-note">Inter-VLAN rules from the former VLANs page (<code>/etc/tuxwall/vlans.json</code>); the matrix cells show them too. ' +
+        "Remove deletes the ufw rule and the entry; new rules: the policy matrix or Firewall.</p>" +
+        '<ul class="if-list if-vl-legacy-list">' + lp.map(function (x) {
+          return "<li><code>" + esc(x.rule || x.src + " → " + x.dst) + "</code>" +
+            (x.cell ? " → matrix cell " + esc(x.cell[0]) + "→" + esc(x.cell[1]) : ' <span class="if-warn">(no matching networks)</span>') +
+            (x.id ? ' <button type="button" class="btn btn-sm btn-danger" data-vl-legacy-rm="' + esc(x.id) + '" data-rule="' + esc(x.rule || "") + '">Remove</button>' : "") + "</li>";
+        }).join("") + "</ul>"
+      : '<p class="bl-note">No inter-VLAN rules from the former VLANs page; the matrix on the Policy tab shows the effective rules.</p>';
   }
 
   function showPane(pane) {
@@ -818,25 +815,21 @@
     vlanAdd({ name: v.name !== dev ? v.name : "", vlan: +v.vlan || v.vlan, parent: v.parent, device: dev, address: v.address, dhcp: false, ra: false });
   }
 
-  /* Old VLANs page: while Apply is locked it is the live path; once unlocked it
-     redirects here and leaves the sidebar. */
-  var navLocked = null;
-  function lockNav(isLocked) {
-    navLocked = isLocked;
-    var ni = document.querySelector(".nav-item.ni-vlans");
-    if (ni) ni.hidden = !isLocked;
-    var old = document.getElementById("view-vlans");
-    if (!isLocked && old && !old.hidden && window.twGo) window.twGo("interfaces", "vlans");
+  // Rules made on the former VLANs page (vlans.json __policies__): removable here
+  function legacyRemove(btn) {
+    var id = btn.getAttribute("data-vl-legacy-rm"), rule = btn.getAttribute("data-rule") || id;
+    var ask = window.twConfirm || function (m) { return Promise.resolve(window.confirm(m)); };
+    Promise.resolve(ask("Remove the rule " + rule + "? Its ufw rule is deleted now (no plan step)."))
+      .then(function (ok) {
+        if (!ok) return;
+        btn.disabled = true;
+        return postJSON("/api/vlans/policy/delete", { id: id }).then(function (r) {
+          setStatus(r.ok ? "Removed " + rule + "." : "Remove failed: " + (r.error || r.__status), !r.ok);
+          if (!r.ok) btn.disabled = false;
+          load(true); loadVlans(true);
+        });
+      });
   }
-  (function watchOldPage() {
-    var old = document.getElementById("view-vlans");
-    var check = function () {
-      if (navLocked !== null) { lockNav(navLocked); return; }
-      getJSON("/api/interfaces/lock").then(function (j) { lockNav(j.apply_locked !== false); }).catch(function () { });
-    };
-    if (old) new MutationObserver(function () { if (!old.hidden) check(); }).observe(old, { attributes: true, attributeFilter: ["hidden"] });
-    if (/^#vlans(\/|$)/.test(location.hash) || !document.getElementById("login-gate") || document.getElementById("login-gate").hidden) check();
-  })();
   window.twIfVlanAdd = function () { if (window.twGo) window.twGo("interfaces", "vlans").then(function () { vlanAdd(); }); };
 
   function setStatus(msg, err) {
@@ -908,6 +901,7 @@
     if (t.hasAttribute("data-vl-edit")) { vlanEdit(t.getAttribute("data-vl-edit")); return; }
     if (t.hasAttribute("data-vl-rm")) { vlanRemove(t.getAttribute("data-vl-rm")); return; }
     if (t.hasAttribute("data-vl-adopt")) { vlanAdopt(t.getAttribute("data-vl-adopt")); return; }
+    if (t.hasAttribute("data-vl-legacy-rm")) { legacyRemove(t); return; }
     if (t.hasAttribute("data-vl-mx")) {
       var zid = t.getAttribute("data-vl-mx");
       showPane("policy"); state.sel = { r: zid, c: "wan" }; showCell(state.sel);

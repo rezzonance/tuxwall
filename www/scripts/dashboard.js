@@ -635,7 +635,6 @@
     domains: "Local Domains",
     blocklists: "Blocklists",
     firewall: "Firewall (UFW)",
-    vlans: "VLANs",
     interfaces: "Interfaces",
     security: "Security",
     wireguard: "WireGuard",
@@ -1748,235 +1747,6 @@
     renderFwSettings(d);
     if (window.FirewallBento) window.FirewallBento.render(d);
   }
-
-  // ── VLAN module ────────────────────────────────────────────────────────────
-
-  let _vlanData = { vlans: [], parents: [], policies: [] };
-
-  async function refreshVlans() {
-    try {
-      const data = await fetchJSON("/api/vlans");
-      _vlanData = data;
-
-      // Stat cards
-      const up = data.vlans.filter(v => v.state === "UP").length;
-      const parentSet = new Set(data.vlans.map(v => v.parent).filter(Boolean));
-      document.getElementById("vlan-count").textContent    = data.vlans.length;
-      document.getElementById("vlan-parents").textContent  = parentSet.size;
-      document.getElementById("vlan-policies").textContent = data.policies.length;
-      document.getElementById("vlan-up").textContent       = up;
-
-      // Populate parent selects
-      const parentSel = document.getElementById("vlan-parent-sel");
-      const polSrc    = document.getElementById("pol-src");
-      const polDst    = document.getElementById("pol-dst");
-      parentSel.innerHTML = data.parents.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("");
-
-      // Policy source/destination options: VLAN interfaces plus the
-      // physical parents (WAN/LAN) - inter-VLAN rules often need a physical
-      // destination ("deny in on <vlan> out on <lan>", "allow ... out on
-      // <wan>" for internet), which the VLAN-only list could not express.
-      const vlanIfaceOpts = `<option value="">Source interface</option>` +
-        data.vlans.map(v => `<option value="${esc(v.iface)}">${esc(v.iface)} (VLAN ${esc(v.vlan_id)})</option>`).join("") +
-        data.parents
-          .filter(p => !data.vlans.some(v => v.iface === p))
-          .map(p => `<option value="${esc(p)}">${esc(p)} (physical)</option>`).join("");
-      polSrc.innerHTML = vlanIfaceOpts.replace("Source interface", "Source interface");
-      polDst.innerHTML = vlanIfaceOpts.replace("Source interface", "Destination interface");
-
-      // VLAN table
-      const vtbody = document.querySelector("#vlan-table tbody");
-      if (!data.vlans.length) {
-        vtbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:1.5rem">No VLAN interfaces configured — add one above.</td></tr>`;
-      } else {
-        vtbody.innerHTML = data.vlans.map(v => {
-          const stateClass = v.state === "UP" ? "badge-green" : "badge-red";
-          const addrs = v.addresses.length ? esc(v.addresses.join(", ")) : `<span class="muted">—</span>`;
-          return `<tr data-iface="${esc(v.iface)}">
-            <td class="mono">${esc(v.iface)}</td>
-            <td><span class="vlan-vid-badge">${esc(v.vlan_id)}</span></td>
-            <td class="mono">${esc(v.parent)}</td>
-            <td class="mono">${addrs}</td>
-            <td>${v.label ? esc(v.label) : `<span class="muted">—</span>`}</td>
-            <td><span class="vlan-state ${stateClass}">${esc(v.state)}</span></td>
-            <td class="muted">${esc(v.mtu)}</td>
-            <td>
-              ${actBtn("edit", "Edit VLAN", `data-iface="${esc(v.iface)}" data-addr="${esc((v.addresses[0] || ""))}" data-label="${esc(v.label)}"`, "vlan-edit-btn")}
-              ${actBtn("delete", "Delete VLAN", `data-iface="${esc(v.iface)}"`, "vlan-del-btn")}
-            </td>
-          </tr>`;
-        }).join("");
-      }
-
-      // Policy table
-      const ptbody = document.querySelector("#pol-table tbody");
-      if (!data.policies.length) {
-        ptbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:1.5rem">No inter-VLAN policies configured — add one above.</td></tr>`;
-      } else {
-        ptbody.innerHTML = data.policies.map(p => {
-          const pClass = p.policy === "allow" ? "badge-green" : "badge-red";
-          return `<tr>
-            <td class="mono">${esc(p.src)}</td>
-            <td class="mono">${esc(p.dst)}</td>
-            <td><span class="vlan-state ${pClass}">${esc(p.policy.toUpperCase())}</span></td>
-            <td class="muted">${esc(p.proto)}</td>
-            <td class="muted">${p.port || "—"}</td>
-            <td class="mono muted" style="font-size:0.75rem">${esc(p.rule)}</td>
-            <td>${actBtn("delete", "Delete pool", `data-id="${esc(p.id)}"`, "pol-del-btn")}</td>
-          </tr>`;
-        }).join("");
-      }
-
-      _bindVlanEvents();
-    } catch (err) {
-      console.error("VLAN refresh error:", err);
-    }
-  }
-
-  function _bindVlanEvents() {
-    // Edit buttons
-    document.querySelectorAll(".vlan-edit-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        const iface = btn.dataset.iface;
-        document.getElementById("vlan-edit-iface").value  = iface;
-        document.getElementById("vlan-edit-addr").value   = btn.dataset.addr || "";
-        document.getElementById("vlan-edit-label").value  = btn.dataset.label || "";
-        document.getElementById("vlan-edit-title").textContent = `Edit ${iface}`;
-        document.getElementById("vlan-edit-hint").textContent  = "";
-        document.getElementById("vlan-edit-modal").hidden = false;
-      });
-    });
-
-    // Delete VLAN buttons
-    document.querySelectorAll(".vlan-del-btn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const iface = btn.dataset.iface;
-        if (!(await (window.twConfirm || window.confirm)(`Delete VLAN interface ${iface}? The interface will be removed immediately.`))) return;
-        btn.disabled = true;
-        try {
-          const r = await fetchJSON("/api/vlans/delete", { method: "POST", body: JSON.stringify({ iface }) });
-          if (!r.ok) throw new Error(r.error || "Failed");
-          refreshVlans();
-        } catch (err) {
-          alert("Error: " + err.message);
-          btn.disabled = false;
-        }
-      });
-    });
-
-    // Delete policy buttons
-    document.querySelectorAll(".pol-del-btn").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        if (!(await (window.twConfirm || window.confirm)("Remove this routing policy?"))) return;
-        btn.disabled = true;
-        try {
-          const r = await fetchJSON("/api/vlans/policy/delete", { method: "POST", body: JSON.stringify({ id: btn.dataset.id }) });
-          if (!r.ok) throw new Error(r.error || "Failed");
-          refreshVlans();
-        } catch (err) {
-          alert("Error: " + err.message);
-          btn.disabled = false;
-        }
-      });
-    });
-  }
-
-  // Add VLAN
-  document.getElementById("vlan-add-btn").addEventListener("click", async () => {
-    const btn     = document.getElementById("vlan-add-btn");
-    const hint    = document.getElementById("vlan-add-hint");
-    const parent  = document.getElementById("vlan-parent-sel").value.trim();
-    const vid     = document.getElementById("vlan-vid-in").value.trim();
-    const address = document.getElementById("vlan-addr-in").value.trim();
-    const label   = document.getElementById("vlan-label-in").value.trim();
-
-    hint.textContent = "";
-    if (!parent || !vid) { hint.textContent = "Parent interface and VLAN ID are required."; return; }
-
-    btn.disabled = true;
-    hint.textContent = "Adding…";
-    try {
-      const r = await fetchJSON("/api/vlans/add", {
-        method: "POST",
-        body: JSON.stringify({ parent, vlan_id: Number(vid), address, label })
-      });
-      if (!r.ok) throw new Error(r.error || "Failed");
-      document.getElementById("vlan-vid-in").value   = "";
-      document.getElementById("vlan-addr-in").value  = "";
-      document.getElementById("vlan-label-in").value = "";
-      hint.textContent = `✓ ${r.iface} created`;
-      refreshVlans();
-    } catch (err) {
-      hint.textContent = "Error: " + err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // Edit modal save / cancel / close
-  document.getElementById("vlan-edit-save").addEventListener("click", async () => {
-    const btn   = document.getElementById("vlan-edit-save");
-    const hint  = document.getElementById("vlan-edit-hint");
-    const iface = document.getElementById("vlan-edit-iface").value;
-    const addr  = document.getElementById("vlan-edit-addr").value.trim();
-    const label = document.getElementById("vlan-edit-label").value.trim();
-
-    hint.textContent = "";
-    btn.disabled = true;
-    hint.textContent = "Saving…";
-    try {
-      const r = await fetchJSON("/api/vlans/edit", {
-        method: "POST",
-        body: JSON.stringify({ iface, address: addr, label })
-      });
-      if (!r.ok) throw new Error(r.error || "Failed");
-      document.getElementById("vlan-edit-modal").hidden = true;
-      refreshVlans();
-    } catch (err) {
-      hint.textContent = "Error: " + err.message;
-      btn.disabled = false;
-    }
-  });
-
-  ["vlan-edit-close", "vlan-edit-cancel"].forEach(id => {
-    document.getElementById(id).addEventListener("click", () => {
-      document.getElementById("vlan-edit-modal").hidden = true;
-    });
-  });
-
-  // Add routing policy
-  document.getElementById("pol-add-btn").addEventListener("click", async () => {
-    const btn   = document.getElementById("pol-add-btn");
-    const hint  = document.getElementById("pol-hint");
-    const src   = document.getElementById("pol-src").value;
-    const dst   = document.getElementById("pol-dst").value;
-    const policy = document.getElementById("pol-policy").value;
-    const proto  = document.getElementById("pol-proto").value;
-    const port   = document.getElementById("pol-port").value.trim();
-
-    hint.textContent = "";
-    if (!src || !dst) { hint.textContent = "Select source and destination interfaces."; return; }
-    if (src === dst)  { hint.textContent = "Source and destination must differ."; return; }
-
-    btn.disabled = true;
-    hint.textContent = "Adding…";
-    try {
-      const r = await fetchJSON("/api/vlans/policy/add", {
-        method: "POST",
-        body: JSON.stringify({ src, dst, policy, proto, port })
-      });
-      if (!r.ok) throw new Error(r.error || "Failed");
-      document.getElementById("pol-port").value = "";
-      hint.textContent = "✓ Policy added";
-      refreshVlans();
-    } catch (err) {
-      hint.textContent = "Error: " + err.message;
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  // ── end VLAN module ────────────────────────────────────────────────────────
 
   // ── Port Forwarding module ─────────────────────────────────────────────────
 
@@ -14227,7 +13997,7 @@
     setTimeout(() => { initSubtabs(); syncSubtabState(); enhanceCardHeads(); }, 0);
     state.activeView = view;
     document.dispatchEvent(new CustomEvent("tw:view", { detail: { view } }));
-    const implemented = view === "overview" || view === "clients" || view === "dns" || view === "domains" || view === "firewall" || view === "vlans" || view === "interfaces" || view === "security" || view === "wireguard" || view === "crowdsec" || view === "bandwidth" || view === "blocklists" || view === "system" || view === "backups" || view === "logs" || view === "settings" || view === "ai" || !!pluginView;
+    const implemented = view === "overview" || view === "clients" || view === "dns" || view === "domains" || view === "firewall" || view === "interfaces" || view === "security" || view === "wireguard" || view === "crowdsec" || view === "bandwidth" || view === "blocklists" || view === "system" || view === "backups" || view === "logs" || view === "settings" || view === "ai" || !!pluginView;
     document.querySelectorAll(".view").forEach((v) => { v.hidden = true; });
     document.querySelectorAll(".pie-canvas").forEach((c) => {
       const st = donutStates.get(c);
@@ -14243,7 +14013,6 @@
         setTimeout(() => { if (ovMap) ovMap.map.invalidateSize(); }, 60);
       }
       if (view === "firewall") { refreshFirewall(); refreshPortForward(); refreshDmz(); }
-      if (view === "vlans") refreshVlans();
       if (view === "clients" && document.querySelector('#dhcp-subtabs [data-dhcp-pane="pools"].active')) refreshPools();
       if (view === "domains") refreshDomains();
       if (view === "security") {
@@ -16174,8 +15943,10 @@
     });
 
     let initial = (location.hash || "").replace("#", "");
-    // System > Traffic Shaping moved to Bandwidth (3.4.1); enhance.js opens the sub-tab
+    // System > Traffic Shaping moved to Bandwidth (3.4.1); the old VLANs page is
+    // Interfaces > VLANs (3.4.2); enhance.js opens the sub-tab
     if (initial === "system/shaping") initial = "bandwidth";
+    if (/^vlans(\/|$)/.test(initial)) initial = "interfaces";
     let storedView = "";
     try { storedView = localStorage.getItem("tuxwall.view") || ""; } catch (_) { }
     if (!initial) initial = storedView || "overview";
@@ -17369,8 +17140,6 @@
     "bl-table",
     "wl-table",
     "dm-table",
-    "vlan-table",
-    "pol-table",
     "fw-rules-table",
     "fw-events",
     "pf-table",

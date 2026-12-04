@@ -18429,7 +18429,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/vlans":
             self._send(200, build_vlans())
 
-        elif path in ("/api/interfaces", "/api/interfaces/policy", "/api/interfaces/vlans", "/api/interfaces/lock"):
+        elif path in ("/api/interfaces", "/api/interfaces/policy", "/api/interfaces/vlans"):
             self._send(*interfaces_get(path, self.path))
 
         elif path == "/api/system/updates":
@@ -19782,30 +19782,6 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send(500, {"ok": False, "error": str(exc)})
 
-        elif path == "/api/vlans/add":
-            try:
-                self._send(200, add_vlan(body))
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/vlans/edit":
-            try:
-                self._send(200, edit_vlan(body))
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/vlans/delete":
-            try:
-                self._send(200, delete_vlan(body))
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
         elif path == "/api/interfaces/plan":
             self._send(*interfaces_plan(body, _client_key(self)))
 
@@ -19819,14 +19795,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(*https_post(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
         elif path in ("/api/interfaces/apply", "/api/interfaces/confirm", "/api/interfaces/rollback"):
             self._send(*interfaces_apply(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
-
-        elif path == "/api/vlans/policy/add":
-            try:
-                self._send(200, add_vlan_policy(body))
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
 
         elif path == "/api/vlans/policy/delete":
             try:
@@ -20695,7 +20663,7 @@ def _if_ap_info(wait=0.0, refresh=False):
 
 
 def interfaces_get(path, raw_path=""):
-    """GET /api/interfaces, /api/interfaces/policy|vlans|lock (read-only)."""
+    """GET /api/interfaces, /api/interfaces/policy|vlans (read-only)."""
     if _topology is None:
         return 503, {"ok": False, "error": "Interface topology module is not installed"}
     try:
@@ -20705,8 +20673,6 @@ def interfaces_get(path, raw_path=""):
             pass
         if path.endswith("/policy"):
             return 200, _topology.current_policy()
-        if path.endswith("/lock"):
-            return 200, {"ok": True, "apply_locked": _topology.load().get("apply_locked", True) is not False}
         if path.endswith("/vlans"):
             import assign_plan
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_path or path).query)
@@ -22817,9 +22783,9 @@ def _https_refresh_later(reason, delay=8.0):
 def interfaces_apply(action, body, identity, session_ip=""):
     """POST /api/interfaces/apply|confirm|rollback (admin).
 
-    423 while /etc/tuxwall/interfaces.json does not say apply_locked=false
-    (only a root edit of that file unlocks it). The confirm window reuses
-    the firewall confirm-or-rollback timer (_fw_schedule_revert)."""
+    423 only while /etc/tuxwall/interfaces.json says "apply_locked":
+    "always" (an admin's opt-in, 3.4.2; open by default). The confirm window
+    reuses the firewall confirm-or-rollback timer (_fw_schedule_revert)."""
     try:
         import assign_apply
     except Exception as exc:
@@ -22945,154 +22911,6 @@ def build_vlans():
     return {"ok": True, "vlans": vlans, "parents": parents, "policies": policies}
 
 
-def add_vlan(body):
-    parent = (body.get("parent") or "").strip()
-    try:
-        vid = int(body.get("vlan_id", 0))
-    except (TypeError, ValueError):
-        raise ValueError("VLAN ID must be an integer")
-    address = (body.get("address") or "").strip()
-    label   = (body.get("label") or "").strip()
-
-    if not parent or not vid:
-        raise ValueError("parent interface and VLAN ID are required")
-    if not (1 <= vid <= 4094):
-        raise ValueError("VLAN ID must be 1–4094")
-    if address:
-        ipaddress.ip_interface(address)   # validate
-
-    iface = f"{parent}.{vid}"
-
-    # Create the VLAN interface
-    subprocess.run(
-        ["ip", "link", "add", "link", parent, "name", iface, "type", "vlan", "id", str(vid)],
-        check=True, capture_output=True, text=True, timeout=10
-    )
-    if address:
-        subprocess.run(
-            ["ip", "addr", "add", address, "dev", iface],
-            check=True, capture_output=True, text=True, timeout=10
-        )
-    subprocess.run(
-        ["ip", "link", "set", iface, "up"],
-        check=True, capture_output=True, text=True, timeout=10
-    )
-
-    # Persist metadata + netplan
-    persist = _load_vlan_persist()
-    persist[iface] = {"label": label, "address": address, "vlan_id": vid, "parent": parent}
-    _save_vlan_persist(persist)
-    _vlan_netplan_sync(persist)
-    _vlan_record_sync("add", iface, persist[iface])
-
-    return {"ok": True, "iface": iface}
-
-
-def edit_vlan(body):
-    iface   = (body.get("iface") or "").strip()
-    address = (body.get("address") or "").strip()
-    label   = (body.get("label") or "").strip()
-
-    if not iface:
-        raise ValueError("iface is required")
-    if address:
-        ipaddress.ip_interface(address)
-
-    persist = _load_vlan_persist()
-
-    # Replace addresses on the interface
-    try:
-        r = subprocess.run(
-            ["ip", "-j", "addr", "show", "dev", iface],
-            capture_output=True, text=True, timeout=5
-        )
-        existing = json.loads(r.stdout or "[]")
-        for entry in existing:
-            for a in entry.get("addr_info", []):
-                if a.get("family") == "inet":
-                    subprocess.run(
-                        ["ip", "addr", "del", f"{a['local']}/{a['prefixlen']}", "dev", iface],
-                        capture_output=True, text=True, timeout=10
-                    )
-    except Exception:
-        pass
-
-    if address:
-        subprocess.run(
-            ["ip", "addr", "add", address, "dev", iface],
-            check=True, capture_output=True, text=True, timeout=10
-        )
-
-    meta = persist.get(iface, {})
-    meta["label"]   = label
-    meta["address"] = address
-    persist[iface]  = meta
-    _save_vlan_persist(persist)
-    _vlan_netplan_sync(persist)
-    _vlan_record_sync("edit", iface, meta)
-
-    return {"ok": True}
-
-
-def delete_vlan(body):
-    iface = (body.get("iface") or "").strip()
-    if not iface:
-        raise ValueError("iface is required")
-
-    subprocess.run(
-        ["ip", "link", "set", iface, "down"],
-        capture_output=True, text=True, timeout=10
-    )
-    subprocess.run(
-        ["ip", "link", "delete", iface],
-        check=True, capture_output=True, text=True, timeout=10
-    )
-
-    persist = _load_vlan_persist()
-    persist.pop(iface, None)
-    _save_vlan_persist(persist)
-    _vlan_netplan_sync(persist)
-    _vlan_record_sync("delete", iface, {})
-
-    return {"ok": True}
-
-
-def add_vlan_policy(body):
-    src  = (body.get("src") or "").strip()
-    dst  = (body.get("dst") or "").strip()
-    policy = (body.get("policy") or "deny").strip().lower()
-    proto  = (body.get("proto") or "any").strip()
-    port   = (body.get("port") or "").strip()
-
-    if not src or not dst:
-        raise ValueError("src and dst interfaces are required")
-    if policy not in ("allow", "deny"):
-        raise ValueError("policy must be allow or deny")
-
-    # Build UFW rule
-    port_part  = f" port {port}" if port and port != "any" else ""
-    proto_part = f" proto {proto}" if proto and proto != "any" else ""
-    # 'route' keyword is required for in-on/out-on forwarding rules
-    rule = f"route {policy} in on {src} out on {dst}{port_part}{proto_part}"
-    add_firewall_rule(rule)
-
-    persist = _load_vlan_persist()
-    policies = persist.get("__policies__", [])
-    policies.append({
-        "id":     str(uuid4())[:8],
-        "src":    src,
-        "dst":    dst,
-        "policy": policy,
-        "proto":  proto,
-        "port":   port,
-        "rule":   rule,
-    })
-    persist["__policies__"] = policies
-    _save_vlan_persist(persist)
-
-    return {"ok": True}
-
-
 def delete_vlan_policy(body):
     pid = (body.get("id") or "").strip()
     if not pid:
@@ -23124,60 +22942,6 @@ def delete_vlan_policy(body):
     persist["__policies__"] = [p for p in policies if p["id"] != pid]
     _save_vlan_persist(persist)
     return {"ok": True}
-
-
-def _vlan_record_sync(op, iface, meta):
-    """interfaces.json is the source of truth for VLANs (Interfaces -> VLANs);
-    this page changes the live interface directly, so keep the record in step."""
-    if _topology is None:
-        return
-    try:
-        _topology.sync_legacy_vlan(op, iface, meta)
-    except Exception as exc:
-        print("[vlans] interfaces.json sync failed for %s %s: %s" % (op, iface, exc), flush=True)
-
-
-def _vlan_netplan_sync(persist):
-    """Write a netplan yaml for all persisted VLANs so they survive reboot."""
-    netplan_path = "/etc/netplan/99-tuxwall-vlans.yaml"
-    vlans_cfg = {}
-    ethernets = set()
-
-    for iface, meta in persist.items():
-        if iface.startswith("__"):
-            continue
-        parent  = meta.get("parent", "")
-        vid     = meta.get("vlan_id", "")
-        address = meta.get("address", "")
-        if not parent or not vid:
-            continue
-        ethernets.add(parent)
-        entry = {"id": int(vid), "link": parent}
-        if address:
-            entry["addresses"] = [address]
-        vlans_cfg[iface] = entry
-
-    if not vlans_cfg:
-        # Remove the file if no VLANs left
-        try:
-            os.remove(netplan_path)
-        except FileNotFoundError:
-            pass
-        return
-
-    lines = ["network:", "  version: 2", "  ethernets:"]
-    for eth in sorted(ethernets):
-        lines.append(f"    {eth}: {{optional: true}}")
-    lines.append("  vlans:")
-    for name, cfg in vlans_cfg.items():
-        lines.append(f"    {name}:")
-        lines.append(f"      id: {cfg['id']}")
-        lines.append(f"      link: {cfg['link']}")
-        if cfg.get("addresses"):
-            lines.append(f"      addresses: [{cfg['addresses'][0]}]")
-
-    with open(netplan_path, "w") as f:
-        f.write("\n".join(lines) + "\n")
 
 
 # ── Isolated plugin host ───────────────────────────────────────────────────
@@ -25495,7 +25259,7 @@ def _af_section_interfaces():
         return "up" if i.get("carrier") else "no link (%s)" % (i.get("operstate") or "down")
 
     lines.append("Roles from /etc/tuxwall/interfaces.json (apply_locked=%s, policy=%s):" % (
-        str(t.get("apply_locked", True) is not False).lower(), json.dumps(t.get("policy") or {})))
+        str(_topology.apply_locked(t)).lower(), json.dumps(t.get("policy") or {})))
     w = t.get("wan") or {}
     wdev = w.get("device", "")
     lines.append("- WAN `%s` (%s): %s; IPv4 %s; IPv6 %s" % (

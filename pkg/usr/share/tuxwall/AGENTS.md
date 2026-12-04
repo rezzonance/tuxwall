@@ -29,7 +29,7 @@ redacted summaries (use their filter/limit arguments to narrow output):
 - `tuxwall_firewall_rules` - rules with owner/group/interfaces + counts per
   interface/owner; filters `interface`, `owner`, `group`, `text`; `include_hits`
 - `tuxwall_firewall_findings` - open Findings (+ suggestions)
-- `tuxwall_interfaces` - roles, addresses, link, apply_locked, zone policy matrix
+- `tuxwall_interfaces` - roles, addresses, link, apply_locked (an admin's opt-out), zone policy matrix
 - `tuxwall_dhcp_leases` (`search`, `online_only`), `tuxwall_dns_stats`
 - `tuxwall_crowdsec_decisions` (`ip` to check one address), `tuxwall_security_events`
 - `tuxwall_incidents`, `tuxwall_insights` (`range` 15m/1h/6h/24h metrics summary)
@@ -82,7 +82,7 @@ Backend services (Linux layer — usually manage via dashboard, not by hand):
 - Unbound DNS: config fragments in `/var/lib/unbound/` (blocklist, RPZ, local domains)
 - WireGuard: `/etc/wireguard/wg0.conf`
 - Interface roles: `/etc/tuxwall/interfaces.json` (wan/lan/opt/vpn, policy,
-  apply_locked)
+  optional apply_locked)
 - Firewall snapshots: `/var/lib/tuxwall/fw-snapshots` (the old
   `/etc/tuxwall/fw-baseline` is superseded - never restore it by hand)
 - Automation: `/usr/local/sbin/tuxwall-sqm.sh`,
@@ -123,8 +123,11 @@ ask instead of guessing.
   (`tuxwall-honeypot` rules), OpenCanary (`tuxwall-canary*` rules) and its
   egress containment in `/etc/ufw/before*.rules`, the tripwire, CrowdSec +
   bouncer. Don't remove, disable or route around them.
-- Interface Assignments "Apply" stays locked (`apply_locked: true` in
-  interfaces.json): produce a plan only; never unlock or hand-apply it.
+- Interface changes: you never apply them. The owner applies plans on
+  Interfaces -> Edit & plan (open by default since 3.4.2, with confirm +
+  automatic rollback); you have no admin session and a read-only token.
+  Produce a plan only; never hand-apply it (no interfaces.json, netplan,
+  networkd, Kea or ufw edits for it) and never touch `apply_locked`.
 - Never change the dashboard theme (no `POST /api/themes/active`, no
   `active_theme` edits).
 - LAN NAT masquerade is owned by tuxwall-nat.service. After a reboot or

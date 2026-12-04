@@ -2871,7 +2871,6 @@ body.light-theme .card-topglow::before { opacity: .26; }
    ========================================================================= */
 #view-overview  { --page-glow-dark: #1b4bb8; --page-glow-light: #a8c8ff; }
 #view-firewall  { --page-glow-dark: #a9530c; --page-glow-light: #ffd0a4; }
-#view-vlans     { --page-glow-dark: #1b4bb8; --page-glow-light: #a8c8ff; }
 #view-security  { --page-glow-dark: #b3211c; --page-glow-light: #ffb3b0; }
 #view-wireguard { --page-glow-dark: #5b3fb5; --page-glow-light: #d8c9ff; }
 #view-crowdsec  { --page-glow-dark: #1d4ed8; --page-glow-light: #b3d2ff; }
@@ -2882,7 +2881,7 @@ body.light-theme .card-topglow::before { opacity: .26; }
 #view-settings  { --page-glow-dark: #4b5a6b; --page-glow-light: #d0d9e3; }
 #view-ai        { --page-glow-dark: #a32b6b; --page-glow-light: #ffc2df; }
 
-:is(#view-overview, #view-firewall, #view-vlans, #view-security,
+:is(#view-overview, #view-firewall, #view-security,
     #view-wireguard, #view-crowdsec, #view-bandwidth, #view-system,
     #view-backups, #view-logs, #view-settings, #view-ai)
   :is(.card, .ov-mon) > .card-topglow {
@@ -2893,7 +2892,7 @@ body.light-theme .card-topglow::before { opacity: .26; }
   background-size: 200% 100%;
   animation: hue-topglow-slide 9s linear infinite;
 }
-:is(#view-overview, #view-firewall, #view-vlans, #view-security,
+:is(#view-overview, #view-firewall, #view-security,
     #view-wireguard, #view-crowdsec, #view-bandwidth, #view-system,
     #view-backups, #view-logs, #view-settings, #view-ai)
   :is(.card, .ov-mon) > .card-topglow::before {
@@ -3250,7 +3249,6 @@ body.light-theme .card-topglow::before { opacity: .26; }
 #view-domains    { --page-tab: #bc8cff; }
 #view-blocklists { --page-tab: #f85149; }
 #view-wireguard  { --page-tab: #a78bfa; }
-#view-vlans      { --page-tab: #4f8cff; }
 #view-backups    { --page-tab: #d29922; }
 #view-logs       { --page-tab: #8b949e; }
 #view-ai         { --page-tab: #f472b6; }

@@ -6,21 +6,21 @@
   <title>TuxWall - Network Dashboard</title>
   <link rel="icon" type="image/png" href="/images/tux-logo.png">
   <link rel="stylesheet" href="/css/leaflet.css">
-  <link rel="stylesheet" href="/css/style.css?v=202612040118">
-  <link rel="stylesheet" href="/css/polish.css?v=202611282230">
+  <link rel="stylesheet" href="/css/style.css?v=202612040129">
+  <link rel="stylesheet" href="/css/polish.css?v=202612040123">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202612040111">
+  <link rel="stylesheet" href="/css/bento.css?v=202612040129">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
   <link rel="stylesheet" href="/css/subtab-icons.css?v=202611280850">
-  <link rel="stylesheet" href="/css/themes.css?v=202611280850">
+  <link rel="stylesheet" href="/css/themes.css?v=202612040123">
   <link rel="stylesheet" href="/css/enhance.css?v=202612040118">
   <link rel="stylesheet" href="/css/netmap.css?v=202611280850">
   <link rel="stylesheet" href="/css/insights.css?v=202611280850">
   <link rel="stylesheet" href="/css/buttons.css?v=202611280850">
   <link rel="stylesheet" href="/css/worldmap.css?v=202611280850">
-  <link rel="stylesheet" href="/css/interfaces.css?v=202611280850">
+  <link rel="stylesheet" href="/css/interfaces.css?v=202612040123">
   <link rel="stylesheet" href="/css/firewall-plus.css?v=202611280850">
   <link rel="stylesheet" href="/css/ai-panel.css?v=202611280850">
   <link rel="stylesheet" href="/css/ai-models.css?v=202611280850">
@@ -72,8 +72,6 @@
         <svg class="nav-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2.5" width="13" height="19" rx="2"/><path d="M7 7h7M7 11h5M7 15h3"/><circle cx="17" cy="17" r="5"/><path d="m13.5 13.5 7 7"/></svg><span>Blocklists</span></a>
       <a class="nav-item ni-firewall" data-view="firewall" href="#firewall">
         <svg class="nav-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 20 5v6c0 5.2-3.4 8.7-8 11-4.6-2.3-8-5.8-8-11V5z"/><path d="M12.5 7c.5 2-2 3.3-1.5 5.5-1.3-.5-1.5-1.5-1.5-2.5C7 12 7.8 16.5 12 18c3.2-1 4.7-3.4 3-6.2-.2 1.1-1 1.5-1.5 1.7.6-2.5-.5-4.7-1-6.5z"/></svg><span>Firewall</span></a>
-      <a class="nav-item ni-vlans" data-view="vlans" href="#vlans">
-        <svg class="nav-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="1.5"/><rect x="2" y="13" width="20" height="8" rx="1.5"/><path d="M5 6h4v2H5zM11 6h4v2h-4zM17 6h2v2h-2zM5 16h4v2H5zM11 16h4v2h-4zM17 16h2v2h-2z"/></svg><span>VLANs</span></a>
       <a class="nav-item ni-interfaces" data-view="interfaces" href="#interfaces">
         <svg class="nav-icon" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 15v-3h1.5V10h5v2H16v3z"/><path d="M10 15v-1.5M12 15v-1.5M14 15v-1.5"/></svg><span>Interfaces</span></a>
       <a class="nav-item ni-security" data-view="security" href="#security">
@@ -1407,139 +1405,6 @@
             <button id="fw-add-cancel" class="btn" type="button">Cancel</button>
           </div>
           <div class="muted fw-modal-hint" id="fw-hint-modal"></div>
-        </div>
-      </div>
-
-    </section>
-
-    <section id="view-vlans" class="view" hidden>
-
-      <div class="page-hero" data-hero="vlan">
-        <div class="page-hero-copy">
-          <span class="page-hero-kicker">VLANs</span>
-          <h2 class="page-hero-title">Segment the network</h2>
-          <p class="page-hero-sub">Isolated VLANs and the policy enforced between them.</p>
-        </div>
-        <img class="page-hero-art" src="/css/heroes/vlan.webp" alt="" loading="lazy" decoding="async">
-      </div>
-      <div class="if-moved" id="vlan-moved-banner" role="note">VLANs now live on <a href="#interfaces/vlans">Interfaces → VLANs</a>; this page remains until Apply is unlocked.</div>
-
-      <!-- Stat cards -->
-      <div class="stats-row">
-        <div class="stat-card stat-c stat-c-green">
-          <div class="stat-value" id="vlan-count">—</div>
-          <div class="stat-label">VLANs Active</div>
-        </div>
-        <div class="stat-card stat-c stat-c-blue">
-          <div class="stat-value" id="vlan-parents">—</div>
-          <div class="stat-label">Tagged Interfaces</div>
-        </div>
-        <div class="stat-card stat-c stat-c-amber">
-          <div class="stat-value" id="vlan-policies">—</div>
-          <div class="stat-label">Routing Policies</div>
-        </div>
-        <div class="stat-card stat-c stat-c-purple">
-          <div class="stat-value" id="vlan-up">—</div>
-          <div class="stat-label">Interfaces UP</div>
-        </div>
-      </div>
-
-      <!-- VLAN Interfaces -->
-      <div class="card">
-        <div class="card-head">
-          <h2>VLAN Interfaces</h2>
-        </div>
-        <div class="card-toolbar bl-toolbar vlan-form" id="vlan-add-form">
-          <select id="vlan-parent-sel" title="Parent interface"></select>
-          <input type="number" id="vlan-vid-in" placeholder="VLAN ID (1–4094)" min="1" max="4094" autocomplete="off">
-          <input type="text"   id="vlan-addr-in" placeholder="IP/prefix e.g. 10.10.0.1/24 (optional)" autocomplete="off" spellcheck="false">
-          <input type="text"   id="vlan-label-in" placeholder="Label / note (optional)" autocomplete="off" spellcheck="false">
-          <button id="vlan-add-btn" class="btn" type="button">Add VLAN</button>
-          <span class="toolbar-spacer"></span>
-          <span class="muted" id="vlan-add-hint"></span>
-        </div>
-        <div class="table-wrap">
-          <table id="vlan-table">
-            <thead>
-              <tr>
-                <th>Interface</th>
-                <th>VLAN ID</th>
-                <th>Parent</th>
-                <th>Address(es)</th>
-                <th>Label</th>
-                <th>State</th>
-                <th>MTU</th>
-                <th style="width:120px"></th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Edit modal (inline) -->
-      <div id="vlan-edit-modal" class="vlan-modal" hidden>
-        <div class="vlan-modal-box">
-          <div class="vlan-modal-head">
-            <span id="vlan-edit-title">Edit VLAN</span>
-            <button class="btn btn-sm btn-ghost" id="vlan-edit-close" type="button">✕</button>
-          </div>
-          <div class="vlan-modal-body">
-            <input type="hidden" id="vlan-edit-iface">
-            <label class="vlan-field">
-              <span>Address / Prefix</span>
-              <input type="text" id="vlan-edit-addr" placeholder="e.g. 10.10.0.1/24" autocomplete="off" spellcheck="false">
-            </label>
-            <label class="vlan-field">
-              <span>Label / Note</span>
-              <input type="text" id="vlan-edit-label" placeholder="Optional label" autocomplete="off" spellcheck="false">
-            </label>
-            <div class="vlan-modal-actions">
-              <button id="vlan-edit-save" class="btn btn-primary" type="button">Save</button>
-              <button id="vlan-edit-cancel" class="btn" type="button">Cancel</button>
-              <span class="muted" id="vlan-edit-hint"></span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Inter-VLAN Routing Policies -->
-      <div class="card card-mt">
-        <div class="card-head">
-          <h2>Inter-VLAN Routing Policies</h2>
-        </div>
-        <div class="card-toolbar bl-toolbar vlan-form">
-          <select id="pol-src" title="Source VLAN interface"><option value="">Source interface</option></select>
-          <select id="pol-dst" title="Destination VLAN interface"><option value="">Destination interface</option></select>
-          <select id="pol-policy">
-            <option value="deny">DENY</option>
-            <option value="allow">ALLOW</option>
-          </select>
-          <select id="pol-proto">
-            <option value="any">any proto</option>
-            <option value="tcp">TCP</option>
-            <option value="udp">UDP</option>
-          </select>
-          <input type="text" id="pol-port" placeholder="port (optional)" autocomplete="off" style="width:130px">
-          <button id="pol-add-btn" class="btn" type="button">Add Policy</button>
-          <span class="toolbar-spacer"></span>
-          <span class="muted" id="pol-hint"></span>
-        </div>
-        <div class="table-wrap">
-          <table id="pol-table">
-            <thead>
-              <tr>
-                <th>Source</th>
-                <th>Destination</th>
-                <th>Policy</th>
-                <th>Proto</th>
-                <th>Port</th>
-                <th>UFW Rule</th>
-                <th style="width:80px"></th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
         </div>
       </div>
 
@@ -4402,11 +4267,11 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202611282230"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202612040118"></script>
-<script src="/scripts/enhance.js?v=202612040118"></script>
+<script src="/scripts/dashboard.js?v=202612040129"></script>
+<script src="/scripts/enhance.js?v=202612040123"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
-<script src="/scripts/interfaces.js?v=202611280850"></script>
+<script src="/scripts/interfaces.js?v=202612040123"></script>
 <script src="/scripts/firewall-plus.js?v=202611280850"></script>
 <script src="/scripts/ai-panel.js?v=202611280850"></script>
 <script src="/scripts/ai-models.js?v=202611280850"></script>

@@ -323,7 +323,7 @@ def run_matrix(h, d, res, dump=None):
             job(check_unimplemented, m, path)
     for fn, a in [(check_unknown, (h, res)), (check_variants, (h, d, res)), (check_cookies, (h, res)),
                   (check_logout_cookie, (h, res)), (check_origin_parsing, (h, res)),
-                  (check_gate_lists, (h, d, res))]:
+                  (check_gate_lists, (h, d, res)), (check_interfaces_apply, (h, d, res))]:
         job(fn, *a)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
@@ -486,6 +486,31 @@ def check_gate_lists(h, d, res):
                "route_policy.AGENT_TOKEN_OK has %s but AGENT_API_READ_PATHS does not" % k)
     for p in sorted(getattr(mod, "VIEWER_POST_PATHS", ())):
         res.ok(p in posts, "gate-list", "VIEWER_POST_PATHS lists %s, which no POST handler serves" % p)
+
+
+def check_interfaces_apply(h, d, res):
+    """3.4.2: Interface Apply is open by default, but only for an admin
+    session: the AI assistant's read token, a viewer and no session never
+    reach it. The old VLANs page routes are gone (Interfaces > VLANs)."""
+    for method, path in (("POST", "/api/interfaces/apply"), ("POST", "/api/interfaces/confirm"),
+                         ("POST", "/api/interfaces/rollback"), ("POST", "/api/interfaces/plan")):
+        res.ok("%s %s" % (method, path) in d.routes, "interfaces", "%s %s is not a discovered route" % (method, path))
+        agent = h.request(method, path, origin=h.SAME, body={},
+                          headers={"X-TuxWall-Agent-Token": api_harness.AGENT_TOKEN})
+        res.ok(agent.status in (401, 403), "interfaces",
+               "%s %s with the agent token -> %s, expected 401/403 (the assistant never applies)" % (
+                   method, path, describe(agent)))
+        viewer = h.request(method, path, role="viewer", origin=h.SAME, body={})
+        res.ok(viewer.status == 403, "interfaces", "%s %s as viewer -> %s, expected 403" % (method, path,
+                                                                                         describe(viewer)))
+    res.ok("/api/interfaces/apply" not in getattr(h.mod, "AGENT_API_READ_PATHS", ()), "interfaces",
+           "apply must not be in the agent's read paths")
+    for gone in ("POST /api/vlans/add", "POST /api/vlans/edit", "POST /api/vlans/delete",
+                 "POST /api/vlans/policy/add", "GET /api/interfaces/lock"):
+        res.ok(gone not in d.routes, "interfaces", "%s should be gone (old VLANs page / apply lock)" % gone)
+    for kept in ("GET /api/vlans", "POST /api/vlans/policy/delete"):
+        res.ok(kept in d.routes, "interfaces", "%s is still used (network map / legacy policies on "
+                                               "Interfaces > VLANs)" % kept)
 
 
 def check_policy_table(d, res):

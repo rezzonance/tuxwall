@@ -520,7 +520,6 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-dns        { --ni-color: v
 html[data-theme-style]:not([data-theme-style=""]) .ni-domains    { --ni-color: var(--h-purple); }
 html[data-theme-style]:not([data-theme-style=""]) .ni-blocklists { --ni-color: var(--h-red); }
 html[data-theme-style]:not([data-theme-style=""]) .ni-firewall   { --ni-color: var(--h-orange); }
-html[data-theme-style]:not([data-theme-style=""]) .ni-vlans      { --ni-color: var(--h-blue); }
 html[data-theme-style]:not([data-theme-style=""]) .ni-security   { --ni-color: var(--h-red); }
 html[data-theme-style]:not([data-theme-style=""]) .ni-wireguard  { --ni-color: var(--h-violet); }
 html[data-theme-style]:not([data-theme-style=""]) .ni-crowdsec   { --ni-color: var(--h-sky); }
@@ -541,7 +540,6 @@ html[data-theme-style]:not([data-theme-style=""]) .nav-item.active svg { filter:
 
 html[data-theme-style]:not([data-theme-style=""]) #view-overview  { --pg: var(--h-blue); }
 html[data-theme-style]:not([data-theme-style=""]) #view-firewall  { --pg: var(--h-orange); }
-html[data-theme-style]:not([data-theme-style=""]) #view-vlans     { --pg: var(--h-blue); }
 html[data-theme-style]:not([data-theme-style=""]) #view-security  { --pg: var(--h-red); }
 html[data-theme-style]:not([data-theme-style=""]) #view-wireguard { --pg: var(--h-violet); }
 html[data-theme-style]:not([data-theme-style=""]) #view-crowdsec  { --pg: var(--h-sky); }
@@ -552,7 +550,7 @@ html[data-theme-style]:not([data-theme-style=""]) #view-logs      { --pg: var(--
 html[data-theme-style]:not([data-theme-style=""]) #view-settings  { --pg: var(--h-slate); }
 html[data-theme-style]:not([data-theme-style=""]) #view-ai        { --pg: var(--h-pink); }
 html[data-theme-style]:not([data-theme-style=""]) #view-clients   { --pg: var(--h-teal); }
-html[data-theme-style]:not([data-theme-style=""]) :is(#view-overview, #view-firewall, #view-vlans, #view-security, #view-wireguard,
+html[data-theme-style]:not([data-theme-style=""]) :is(#view-overview, #view-firewall, #view-security, #view-wireguard,
        #view-crowdsec, #view-bandwidth, #view-system, #view-backups, #view-logs,
        #view-settings, #view-ai, #view-clients) {
   --page-glow-dark: color-mix(in srgb, var(--pg) 50%, var(--h-dark));

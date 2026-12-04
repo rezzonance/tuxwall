@@ -7,7 +7,6 @@
 
 .if-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 14px 0 10px; }
 .if-source { color: var(--muted); font-size: .88em; }
-.if-lock { color: var(--amber); font-weight: 600; }
 .if-status.err { color: var(--red); }
 .if-validation { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--tw-radius-sm, 9px); border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border)); background: color-mix(in srgb, var(--amber) 8%, var(--card)); }
 .if-validation ul { margin: 0; padding-left: 18px; }
@@ -99,8 +98,6 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-svc-card { content-visibility: auto; contain-intrinsic-size: auto 520px; }
 
 /* ---- phase 3/4: editor, plan review, apply, policy editing ---- */
-.if-lockbar { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--tw-radius-sm, 9px); border: 1px solid color-mix(in srgb, var(--amber) 55%, var(--border)); background: color-mix(in srgb, var(--amber) 10%, var(--card)); color: var(--text); font-size: .9rem; }
-.if-lockbar strong { color: var(--amber); }
 .if-pending { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--tw-radius-sm, 9px); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 10%, var(--card)); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .if-ed-intro { margin: 0 0 12px; }
 .if-ed { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
@@ -209,8 +206,6 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-vl-legacy { margin: 10px 16px 16px; }
 .if-vl-legacy p { margin: 0; }
 .if-ed-card.if-focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
-.if-moved { margin: 0 0 14px; padding: 10px 14px; border-radius: var(--tw-radius-sm, 9px); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--card)); color: var(--text); font-size: .9rem; }
-.if-moved a { color: var(--accent); font-weight: 600; }
 @media (max-width: 760px) {
   .if-vl-list { padding: 0 10px; }
   .if-vl-info, .if-vl-legacy { margin-left: 10px; margin-right: 10px; }
@@ -226,7 +221,7 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 #view-interfaces > [data-if-body] > .card-mt:first-child { margin-top: 0; }
 /* stretch the role cards across the row instead of leaving an empty track */
 .if-roles { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
-.if-lockbar, .if-pending { margin-bottom: 14px; }
+.if-pending { margin-bottom: 14px; }
 /* card intro lines: 12px below the header, body-size text (as Plugins/Settings) */
 #view-interfaces .card > .card-head + .if-sub { margin-top: 12px; font-size: inherit; line-height: 1.5; }
 @media (max-width: 760px) {

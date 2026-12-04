@@ -335,7 +335,7 @@ def detect():
                     "device": dev, "address": v4})
 
     return {"version": VERSION, "wan": wan, "lan": lan, "opt": opt, "vpn": vpn,
-            "policy": None, "apply_locked": True,
+            "policy": None,
             "generated": {"by": "topology.detect", "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                           "from": "install-profile+live" if prof else "live"}}
 
@@ -348,6 +348,19 @@ def _file_key():
         return (st.st_mtime_ns, st.st_size)
     except OSError:
         return None
+
+
+# Interface Apply is open by default (3.4.2): every apply shows the plan
+# first, needs the admin's confirmation and rolls back by itself unless it
+# is confirmed (assign_apply). A cautious admin can keep it closed with
+# "apply_locked": "always" in interfaces.json (a root edit; nothing in
+# TuxWall writes it). The boolean true that TuxWall itself wrote into every
+# record up to 3.4.1 was the old default, not a choice, and no longer locks.
+APPLY_LOCK_VALUE = "always"
+
+
+def apply_locked(rec):
+    return isinstance(rec, dict) and rec.get("apply_locked") == APPLY_LOCK_VALUE
 
 
 def has_file():
@@ -366,7 +379,6 @@ def load():
         data = _read_json(CONF)
         if isinstance(data, dict) and isinstance(data.get("wan"), dict):
             data.setdefault("opt", []); data.setdefault("vpn", []); data.setdefault("lan", {})
-            data.setdefault("apply_locked", True)
             _cache.update(key=key, data=data)
             return data
     return detect()
@@ -400,52 +412,6 @@ def ensure():
     if not data["wan"].get("device") or not data["lan"].get("device"):
         return False  # not enough to go on (first boot before networking)
     write(data)
-    return True
-
-
-def sync_legacy_vlan(op, dev, meta, path=CONF):
-    """Keep the record in step with the old VLANs page (add/edit/delete),
-    which changes the live interface directly. Only touches an existing
-    record; returns True when it was rewritten."""
-    data = _read_json(path)
-    if not isinstance(data, dict) or not dev:
-        return False
-    meta = meta or {}
-    opts = [o for o in data.get("opt") or [] if isinstance(o, dict)]
-    hit = next((o for o in opts if o.get("device") == dev), None)
-    if op == "delete":
-        if not hit:
-            return False
-        opts.remove(hit)
-    elif op == "edit":
-        if not hit:
-            return False
-        if meta.get("label"):
-            hit["name"] = meta["label"]
-        if meta.get("address"):
-            hit["address"] = meta["address"]
-        else:
-            hit.pop("address", None)
-    elif op == "add":
-        if hit:
-            return False
-        used = {o.get("id") for o in opts}
-        n = 1
-        while "opt%d" % n in used:
-            n += 1
-        try:
-            vid = int(meta.get("vlan_id"))
-        except (TypeError, ValueError):
-            return False
-        o = {"id": "opt%d" % n, "name": meta.get("label") or "VLAN %d" % vid, "device": dev,
-             "dhcp": False, "ra": False, "vlan": vid, "parent": meta.get("parent", "")}
-        if meta.get("address"):
-            o["address"] = meta["address"]
-        opts.append(o)
-    else:
-        return False
-    data["opt"] = opts
-    write(data, path)
     return True
 
 
@@ -1011,7 +977,7 @@ def interfaces_view():
     for i in inv:
         i["role"] = role_of(i["device"], t)
     return {"ok": True, "source": "file" if has_file() else "detected", "path": CONF,
-            "apply_locked": t.get("apply_locked", True) is not False,
+            "apply_locked": apply_locked(t),
             "topology": t, "networks": networks(t), "inventory": inv,
             "bindings": bindings(t), "validation": validate(t)}
 

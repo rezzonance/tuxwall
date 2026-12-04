@@ -3010,72 +3010,7 @@ body.light-theme .stat-card.stat-c:hover {
   box-shadow: 0 8px 24px color-mix(in srgb, var(--stat-c, var(--accent)) 15%, transparent);
 }
 
-/* ========== VLANS ========== */
-.vlan-vid-badge {
-  display: inline-block;
-  padding: 2px 8px;
-  font-size: 12px;
-  font-family: var(--mono);
-  font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-  border-radius: 4px;
-}
-
-.vlan-state {
-  display: inline-block;
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  border-radius: 4px;
-  text-transform: uppercase;
-}
-
-.vlan-state.badge-green {
-  background: color-mix(in srgb, var(--green) 12%, transparent);
-  color: var(--green);
-  border: 1px solid color-mix(in srgb, var(--green) 30%, transparent);
-}
-
-.vlan-state.badge-red {
-  background: color-mix(in srgb, var(--red) 12%, transparent);
-  color: var(--red);
-  border: 1px solid color-mix(in srgb, var(--red) 30%, transparent);
-}
-
-.vlan-form {
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.vlan-form input[type="number"],
-.vlan-form input[type="text"],
-.vlan-form select {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  color: var(--text);
-  border-radius: 7px;
-  padding: 8px 10px;
-  font-size: 13px;
-  font-family: inherit;
-  outline: none;
-  transition: border-color 0.15s;
-}
-
-.vlan-form input[type="number"]:focus,
-.vlan-form input[type="text"]:focus,
-.vlan-form select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
-}
-
-.vlan-form input[type="number"] { width: 150px; -moz-appearance: textfield; appearance: textfield; }
-.vlan-form input[type="number"]::-webkit-inner-spin-button,
-.vlan-form input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; }
-
-/* Edit modal */
+/* ========== Edit modal (.vlan-modal: reservations and other small dialogs) ========== */
 .vlan-modal {
   position: fixed;
   inset: 0;
@@ -4189,8 +4124,7 @@ body.light-theme .btn-danger:hover {
 #view-bandwidth,
 #view-settings,
 #view-security,
-#view-clients,
-#view-vlans {
+#view-clients {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 18px;
@@ -4207,8 +4141,7 @@ body.light-theme .btn-danger:hover {
 #view-bandwidth > *,
 #view-settings > *,
 #view-security > *,
-#view-clients > *,
-#view-vlans > * {
+#view-clients > * {
   grid-column: 1 / -1;
   min-width: 0;
 }
@@ -4220,22 +4153,19 @@ body.light-theme .btn-danger:hover {
 #view-settings > .card,
 #view-security > .card,
 #view-clients > .card,
-#view-vlans > .card,
 #view-crowdsec > .card-mt,
 #view-blocklists > .card-mt,
 #view-bandwidth > .card-mt,
 #view-settings > .card-mt,
 #view-security > .card-mt,
-#view-clients > .card-mt,
-#view-vlans > .card-mt { margin-top: 0; }
+#view-clients > .card-mt { margin-top: 0; }
 
 #view-crowdsec > .card,
 #view-blocklists > .card,
 #view-bandwidth > .card,
 #view-settings > .card,
 #view-security > .card,
-#view-clients > .card,
-#view-vlans > .card {
+#view-clients > .card {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -4252,16 +4182,14 @@ body.light-theme .btn-danger:hover {
 #view-bandwidth .card,
 #view-settings .card,
 #view-security .card,
-#view-clients .card,
-#view-vlans .card { min-width: 0; }
+#view-clients .card { min-width: 0; }
 
 #view-crowdsec .table-wrap,
 #view-blocklists .table-wrap,
 #view-bandwidth .table-wrap,
 #view-settings .table-wrap,
 #view-security .table-wrap,
-#view-clients .table-wrap,
-#view-vlans .table-wrap {
+#view-clients .table-wrap {
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -4445,8 +4373,7 @@ tr.tw-row-reveal {
   #view-bandwidth,
   #view-settings,
   #view-security,
-  #view-clients,
-  #view-vlans { gap: 10px; }
+  #view-clients { gap: 10px; }
 }
 
 /* =========================================================================
@@ -5511,14 +5438,14 @@ body.light-theme .svc-banner {
    views (Firewall, System, DNS) spaced at 18px. In a grid view the gap is
    the single source of spacing; block views keep their margins. */
 :is(#view-crowdsec, #view-blocklists, #view-bandwidth, #view-settings,
-    #view-security, #view-clients, #view-vlans) > .stats-row { margin-bottom: 0; }
+    #view-security, #view-clients) > .stats-row { margin-bottom: 0; }
 :is(#view-crowdsec, #view-blocklists, #view-bandwidth, #view-settings,
-    #view-security, #view-clients, #view-vlans) > .card { margin-top: 0; }
+    #view-security, #view-clients) > .card { margin-top: 0; }
 :is(#view-crowdsec, #view-blocklists, #view-bandwidth, #view-settings,
-    #view-security, #view-clients, #view-vlans) > .fw-pane { padding-top: 0; }
+    #view-security, #view-clients) > .fw-pane { padding-top: 0; }
 /* ...and the sub-tab strip's own 16px top margin likewise stacks on the gap */
 :is(#view-crowdsec, #view-blocklists, #view-bandwidth, #view-settings,
-    #view-security, #view-clients, #view-vlans) > .fw-subtabs { margin-top: 0; }
+    #view-security, #view-clients) > .fw-subtabs { margin-top: 0; }
 
 /* ══════════════════════════════════════════════════════════════════════════
    Sub-tabs — single indicator metaphor, scroll affordance, focus ring

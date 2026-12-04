@@ -124,7 +124,7 @@
      ======================================================================= */
   var GROUPS = [
     { id: "monitor", label: "Monitor", views: ["overview", "bandwidth", "security", "logs"] },
-    { id: "network", label: "Network", views: ["clients", "dns", "domains", "blocklists", "interfaces", "vlans", "wireguard"] },
+    { id: "network", label: "Network", views: ["clients", "dns", "domains", "blocklists", "interfaces", "wireguard"] },
     { id: "protect", label: "Protect", views: ["firewall", "crowdsec"] },
     { id: "system", label: "System", views: ["system", "backups", "ai", "settings"] }
   ];
@@ -414,11 +414,13 @@
     var pane = strip ? paneOf(strip.querySelector(".fw-subtab.active")) : "";
     return "#" + v + (pane ? "/" + pane : "");
   }
-  // Panes that moved (3.3.7, 3.4.1): old deep links land on the new place.
+  // Panes that moved (3.3.7, 3.4.1, 3.4.2): old deep links land on the new place.
+  // The old VLANs page (#vlans, #vlans/...) is Interfaces > VLANs.
   var MOVED = { "system/dhcp": "clients/pools", "settings/threat": "security/local",
-                "system/shaping": "bandwidth/shaping" };
+                "system/shaping": "bandwidth/shaping", "vlans": "interfaces/vlans" };
   function parseHash(h) {
     var s = decodeURIComponent((h || "").replace(/^#/, ""));
+    if (/^vlans\//.test(s)) s = "vlans";
     s = MOVED[s] || s;
     var i = s.indexOf("/");
     return i === -1 ? { view: s, sub: "" } : { view: s.slice(0, i), sub: s.slice(i + 1) };
@@ -505,7 +507,7 @@
      ======================================================================= */
   var GO_KEYS = {
     o: "overview", d: "clients", n: "dns", m: "domains", x: "blocklists", f: "firewall",
-    v: "vlans", i: "interfaces", s: "security", w: "wireguard", c: "crowdsec", b: "bandwidth",
+    i: "interfaces", s: "security", w: "wireguard", c: "crowdsec", b: "bandwidth",
     y: "system", k: "backups", l: "logs", a: "ai", ",": "settings"
   };
   var pal = null, palInput, palList, palItems = [], palSel = 0, palResults = [];

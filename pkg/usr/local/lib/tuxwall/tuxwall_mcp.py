@@ -391,8 +391,9 @@ def t_firewall_findings(args):
 def t_interfaces(args):
     with_policy = as_bool(args.get("include_policy"), True)
     it = api("/api/interfaces")
-    out = ["Interface Apply locked: %s (apply_locked=%s)" % ("yes" if it.get("apply_locked") else "no",
-                                                          it.get("apply_locked"))]
+    out = ["Interface Apply (the owner's, never yours): %s" % (
+        "switched off by the admin (apply_locked: always)" if it.get("apply_locked") else
+        "open for the admin, with confirm + automatic rollback")]
     topo = it.get("topology") or {}
     wan = topo.get("wan") or {}
     out.append("WAN: %s (%s)" % (wan.get("device"), wan.get("mode")))

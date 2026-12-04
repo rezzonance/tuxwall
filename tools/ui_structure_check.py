@@ -44,6 +44,9 @@ Session 2 (A4/A5/A8/B):
   bell's "All alerts" button opens it.
 3.4.2 Overview Services: built from the router's essential list (groups,
   "what stops working" tooltips, Degraded, timers; Off not counted).
+3.4.2 the old VLANs page and nav item are gone (#vlans -> #interfaces/vlans),
+  no Interfaces apply-lock UI; legacy inter-VLAN rules removable on
+  Interfaces > VLANs.
 
     python3 tools/ui_structure_check.py
 """
@@ -468,6 +471,33 @@ def main():
     enh_css = read(os.path.join(CSS_DIR, "enhance.css"))
     check(".ov-svc-group:not(:has(.ov-svc-chip:not(.ok):not(.off)))" in enh_css,
           "collapsed card: only groups with a problem are shown")
+
+    # 3.4.2 the old VLANs page is gone (Interfaces > VLANs); no apply lock UI
+    check(not [n for n in t.root.walk() if "ni-vlans" in n.cls() or n.attrs.get("data-view") == "vlans"]
+          and "view-vlans" not in ids and 'href="#vlans"' not in html, "index.html: no VLANs nav item or #view-vlans")
+    for gone in ("refreshVlans", "/api/vlans/add", "/api/vlans/edit", "/api/vlans/delete", "/api/vlans/policy/add",
+                 'view === "vlans"', "vlan-table", "pol-table"):
+        check(gone not in dash, "dashboard.js: %s is gone" % gone)
+    check(re.search(r'if \(/\^vlans\(\\/\|\$\)/\.test\(initial\)\) initial = "interfaces";', dash),
+          "dashboard.js: #vlans on load -> Interfaces")
+    check('"vlans": "interfaces/vlans"' in enh and "if (/^vlans\\//.test(s)) s = \"vlans\";" in enh,
+          "enhance.js: #vlans and #vlans/... -> #interfaces/vlans")
+    check('"interfaces", "vlans", "wireguard"' not in enh and 'v: "vlans"' not in enh,
+          "enhance.js: no VLANs nav-group entry or shortcut")
+    ifjs = read(os.path.join(ROOT, "www", "scripts", "interfaces.js"))
+    for gone in ("LOCK_TEXT", "lockNav", "/api/interfaces/lock", "if-lockbar", "ni-vlans", "view-vlans"):
+        check(gone not in ifjs, "interfaces.js: %s is gone (no apply lock UI, no old page)" % gone)
+    check('postJSON("/api/vlans/policy/delete"' in ifjs and '"/api/vlans/policy/delete"' in api
+          and "data-vl-legacy-rm" in ifjs, "Interfaces > VLANs: legacy inter-VLAN rules removable (routed)")
+    for gone in ('"/api/vlans/add"', '"/api/vlans/edit"', '"/api/vlans/delete"', '"/api/vlans/policy/add"',
+                 '"/api/interfaces/lock"'):
+        check(gone not in api, "api_server.py: dead route %s removed" % gone)
+    check('"/api/vlans"' in api, "GET /api/vlans kept (network map)")
+    for name in sorted(os.listdir(CSS_DIR)):
+        if name.endswith(".css"):
+            css = read(os.path.join(CSS_DIR, name))
+            check("#view-vlans" not in css and ".ni-vlans" not in css and ".if-lockbar" not in css,
+                  "%s: no CSS for the removed page / lock bar" % name)
 
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
