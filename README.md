@@ -426,6 +426,17 @@ Install and update plugins from **Settings → Plugins → Available Plugins**, 
 
 Third-party plugins can be installed from any public GitHub folder containing `plugin.json`, `main.py` and an optional `web/` directory. Browse the [bundled plugin source](plugins) for working examples of the worker contract.
 
+A plugin that raises alerts (`"alerts": true`, an `incidents` action returning `{"key", "severity", "title", "detail"}` items) can list the kinds of alert it raises in `plugin.json` so they appear under **System → Alerts → Alert types**, where the admin picks *Push + dashboard*, *Dashboard only* or *Off* per type (TuxWall 3.4.3+; older versions ignore the list):
+
+```json
+"alert_types": [
+  {"type": "ap-offline", "title": "Access point unreachable", "description": "…", "severity": "warning"},
+  {"type": "tx-failed-clients", "title": "Clients retrying many transmissions", "severity": "info", "default": "dashboard"}
+]
+```
+
+`type` is the incident key, or its part before `:<suffix>` for keys with a dynamic part (`ap-offline:<host>`); lowercase letters, digits, `.`, `_`, `-`, up to 48 characters. `title` up to 80 characters, `description` up to 300, `severity` `info` / `warning` / `critical` (or a list of them), `default` `push` / `dashboard` / `off` (`push` when omitted). Invalid entries are ignored (with a journal line); keys a plugin raises without declaring them are listed as the plugin's *Other* type. Types are listed while the plugin is installed, enabled and not blocked.
+
 ## AI assistant
 
 The **AI Assistant** page embeds an [opencode](https://opencode.ai) agent running on the gateway as `tuxwall-agent.service` on `127.0.0.1:4096`.

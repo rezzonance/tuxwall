@@ -5,7 +5,7 @@
     {
       "id": "cert-watch",
       "name": "Certificate Watch",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "TLS certificate expiry monitoring: scans the certificates your services actually present, raises incidents as they age, and includes renewal guidance.",
       "nav": {},
       "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/cert-watch-plugin"
@@ -13,7 +13,7 @@
     {
       "id": "perimeter-watch",
       "name": "Perimeter Watch",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "External security audit of your WAN: what Shodan observes open on your IP (compared against what you intend, including honeypot and canary traps), plus CrowdSec CTI reputation. Keyless.",
       "nav": {},
       "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/perimeter-watch-plugin"
@@ -21,7 +21,7 @@
     {
       "id": "openwrt",
       "name": "OpenWrt Access Points",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights with per-band failed-transmission limits (IoT-aware, per-device mute), roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
       "nav": {
         "label": "WiFi",
@@ -33,7 +33,7 @@
     {
       "id": "unifi",
       "name": "UniFi Access Points",
-      "version": "0.11.1",
+      "version": "0.11.2",
       "description": "Read-only UniFi controller view: access points, clients, signal and roaming context.",
       "nav": {
         "label": "WiFi",

@@ -24164,11 +24164,13 @@ def _alert_log_push(incident, transition, result, channels=(), failed=()):
 ALERT_REGISTRY_TTL = 60
 _ALERT_REGISTRY = {"at": 0.0, "reg": None, "index": None}
 _ALERT_REGISTRY_LOCK = threading.Lock()
+_ALERT_DECL_WARNED = set()        # (plugin, warnings) already in the journal
 
 
 def _alert_registry_plugins():
     """Plugins whose alert types are listed: installed, enabled and not
-    blocked (the ones the incident monitor runs)."""
+    blocked (the ones the incident monitor runs), with the types their
+    plugin.json declares ("alert_types", validated by alert_types.py)."""
     out = []
     for pid in _plugin_ids():
         try:
@@ -24179,7 +24181,13 @@ def _alert_registry_plugins():
                 continue
         except Exception:
             continue
-        out.append({"id": pid, "name": str(manifest.get("name") or pid)[:80], "types": []})
+        types, warns = _at.parse_manifest_types(manifest)
+        if warns:
+            sig = (pid, tuple(warns))
+            if sig not in _ALERT_DECL_WARNED:
+                _ALERT_DECL_WARNED.add(sig)
+                print("[plugins] %s: alert_types ignored in part: %s" % (pid, "; ".join(warns)[:600]), flush=True)
+        out.append({"id": pid, "name": str(manifest.get("name") or pid)[:80], "types": types})
     return out
 
 

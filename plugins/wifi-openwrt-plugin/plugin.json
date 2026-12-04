@@ -1,11 +1,25 @@
 {
   "id": "openwrt",
   "name": "OpenWrt Access Points",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "api": 1,
   "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights with per-band failed-transmission limits (IoT-aware, per-device mute), roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
   "enabled": true,
   "alerts": true,
+  "alert_types": [
+    {"type": "ap-offline", "title": "Access point unreachable", "description": "An access point did not answer over SSH (or the WiFi statistics could not be read).", "severity": "warning"},
+    {"type": "ap-hostkey", "title": "Access point SSH host key changed", "description": "An access point presented a different SSH host key than the pinned one; it is not contacted until you re-trust it on the WiFi page.", "severity": "critical"},
+    {"type": "ap-radio", "title": "Radio down", "description": "A radio that is enabled in the access point's config is not up.", "severity": "warning"},
+    {"type": "flapping-client", "title": "Flapping client", "description": "A client keeps disconnecting and reconnecting (access point log window).", "severity": "warning"},
+    {"type": "tx-failed-unstable", "title": "Failed transmissions with dropped connections", "description": "A client over its band's failed-transmission limit for 15+ minutes that also flaps or dropped 3+ times in 30 minutes.", "severity": "warning"},
+    {"type": "tx-failed-clients", "title": "Clients retrying many transmissions", "description": "Clients over their band's failed-transmission limit for 15+ minutes with a stable connection - common for 2.4 GHz IoT devices.", "severity": "info", "default": "dashboard"},
+    {"type": "weak-wifi-clients", "title": "WiFi clients with a weak signal", "description": "Clients at or below -75 dBm.", "severity": "warning"},
+    {"type": "congested", "title": "Congested channel", "description": "A radio's channel was busy on average over the last samples of the 24 h history.", "severity": "warning"},
+    {"type": "overlap", "title": "Access points on overlapping channels", "description": "Two of your access points use the same or overlapping channels (not raised when more than three 2.4 GHz radios make it unavoidable).", "severity": "warning"},
+    {"type": "sticky-clients", "title": "Possibly sticky clients", "description": "Clients that stay on a weak access point while another one heard them much better in the last 30 minutes.", "severity": "info", "default": "dashboard"},
+    {"type": "ap-config-parity", "title": "Access point configs drifted apart", "description": "The access points' wireless settings (SSIDs, security, VLANs) no longer match.", "severity": "warning"},
+    {"type": "check-error", "title": "WiFi check failed", "description": "The plugin's check raised an error or timed out.", "severity": "warning"}
+  ],
   "uses-leases": true,
   "nav": { "label": "WiFi", "icon": "wifi", "order": 80 },
   "settings": [

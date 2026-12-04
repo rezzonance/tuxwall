@@ -372,12 +372,12 @@ def handle(req):
 '''
 
 
-def make_stub(pid, mode, marker):
+def make_stub(pid, mode, marker, extra=None):
     pdir = os.path.join(mod.PLUGINS_DIR, pid)
     os.makedirs(pdir, mode=0o755)
     with open(pdir + "/plugin.json", "w") as f:
-        json.dump({"id": pid, "name": "Stub " + pid, "version": "1.0.0", "api": 1, "alerts": True,
-                   "settings": [{"key": "mode", "label": "Mode"}]}, f)
+        json.dump(dict({"id": pid, "name": "Stub " + pid, "version": "1.0.0", "api": 1, "alerts": True,
+                        "settings": [{"key": "mode", "label": "Mode"}]}, **(extra or {})), f)
     with open(pdir + "/main.py", "w") as f:
         f.write(STUB_MAIN)
     for name in ("plugin.json", "main.py"):
@@ -509,6 +509,147 @@ def t_plugin_incidents():
         shutil.rmtree(tmp)
 
 
+def t_alert_type_manifest():
+    """3.4.3: plugin.json "alert_types" - strict types, bounded lengths,
+    unknown fields ignored, bad entries dropped with a warning."""
+    P = mod._at.parse_manifest_types
+    ok = {"type": "ap-down", "title": "AP down", "description": "An AP is gone.", "severity": "critical",
+          "default": "dashboard", "colour": "red"}
+    types, warns = P({"alert_types": [ok]})
+    check(types == [{"type": "ap-down", "title": "AP down", "description": "An AP is gone.",
+                     "severities": ["critical"], "default": "dashboard"}] and warns == [],
+          "valid declaration parsed, unknown field ignored (%r)" % types)
+    t, w = P({"alert_types": [{"type": "x", "title": "X"}]})
+    check(t[0]["severities"] == ["warning"] and t[0]["default"] == "push" and t[0]["description"] == "" and not w,
+          "defaults: severity warning, mode push")
+    t, w = P({"alert_types": [{"type": "x", "title": "X", "severity": ["critical", "info"]}]})
+    check(t and t[0]["severities"] == ["info", "critical"], "severity list accepted (ordered)")
+    t, w = P({"alert_types": [{"type": "x", "title": " A\x00b\n  c "}]})
+    check(t and t[0]["title"] == "A b c", "control characters and runs of spaces collapsed")
+    bad = [
+        ({"title": "no type"}, "missing type"), ({"type": "Bad", "title": "t"}, "upper case type"),
+        ({"type": "a:b", "title": "t"}, "colon in type"), ({"type": "x" * 49, "title": "t"}, "type too long"),
+        ({"type": "other", "title": "t"}, "reserved other"), ({"type": "integrity", "title": "t"}, "reserved integrity"),
+        ({"type": 5, "title": "t"}, "type not text"), ({"type": "x"}, "missing title"),
+        ({"type": "x", "title": ""}, "empty title"), ({"type": "x", "title": "t" * 81}, "title too long"),
+        ({"type": "x", "title": ["t"]}, "title not text"), ({"type": "x", "title": "t", "description": "d" * 301},
+                                                            "description too long"),
+        ({"type": "x", "title": "t", "description": 3}, "description not text"),
+        ({"type": "x", "title": "t", "severity": "loud"}, "bad severity"),
+        ({"type": "x", "title": "t", "severity": []}, "empty severity list"),
+        ({"type": "x", "title": "t", "severity": ["info", "info"]}, "duplicate severity"),
+        ({"type": "x", "title": "t", "default": "silent"}, "bad default"),
+        ({"type": "x", "title": "t", "default": True}, "default not text"), ("x", "entry not an object"),
+    ]
+    for entry, why in bad:
+        t, w = P({"alert_types": [entry]})
+        check(t == [] and len(w) == 1, "refused: %s (%r)" % (why, w))
+    t, w = P({"alert_types": [ok, dict(ok, title="Again")]})
+    check(len(t) == 1 and t[0]["title"] == "AP down" and len(w) == 1, "duplicate type dropped")
+    t, w = P({"alert_types": [{"type": "t%d" % i, "title": "T"} for i in range(60)]})
+    check(len(t) == mod._at.DECL_MAX and w, "at most DECL_MAX entries")
+    check(P({"alert_types": {"type": "x"}}) == ([], ["alert_types must be a list"]), "not a list -> ignored")
+    check(P({}) == ([], []) and P({"alerts": True}) == ([], []) and P(None) == ([], []), "no declarations")
+    check(P({"alert_types": [ok, {"type": "Bad"}]})[0][0]["type"] == "ap-down", "one bad entry spares the rest")
+
+
+def t_alert_type_registry():
+    """Registry composition with real stub plugins: installed + enabled +
+    pinned -> listed with its declarations; disabled / blocked / uninstalled
+    -> not listed; their stored modes stay but are inert."""
+    tmp = setup()
+    saved = (mod.ALERT_CONFIG_FILE,)
+    try:
+        mod.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
+        os.makedirs(mod.PLUGINS_DIR)
+        decl = {"alert_types": [{"type": "ap-down", "title": "AP down", "severity": "critical"},
+                                {"type": "noisy", "title": "Noisy", "severity": "info", "default": "off"},
+                                {"type": "Bad", "title": "refused"}]}
+        for pid in ("alpha", "beta", "gamma"):
+            make_stub(pid, "", os.path.join(tmp, pid + ".runs"), extra=decl)
+        with open(os.path.join(mod.PLUGINS_DIR, "beta", "config.json"), "w") as f:
+            json.dump({"enabled": False}, f)
+        with open(os.path.join(mod.PLUGINS_DIR, "gamma", "main.py"), "a") as f:
+            f.write("\n# tampered\n")
+        reg, idx = mod._alert_registry(fresh=True)
+        ids = {t["id"] for t in reg}
+        check({"plugin:alpha:ap-down", "plugin:alpha:noisy", "plugin:alpha:check-error", "plugin:alpha:other"} <= ids,
+              "enabled pinned plugin: declared + check-error + Other types")
+        check(not [i for i in ids if i.startswith(("plugin:beta:", "plugin:gamma:"))],
+              "disabled and blocked plugins: no types listed")
+        check("plugin:alpha:Bad" not in ids, "invalid declaration not listed")
+        check(idx.type_id("plugin:alpha:ap-down:ap1") == "plugin:alpha:ap-down", "dynamic key -> declared type")
+        check(idx.type_id("plugin:alpha:surprise") == "plugin:alpha:other", "undeclared key -> the plugin's Other")
+        check(idx.type_id("plugin:gamma:integrity") == "plugin-integrity", "blocked plugin's integrity alert typed")
+        mode = mod._alert_mode_fn()
+        check(mode("plugin:alpha:noisy") == "off" and mode("plugin:alpha:ap-down") == "push",
+              "declared defaults apply (off = opt-in, push)")
+        # a plugin incident of an Off type is not opened; the rest are
+        saved_notify = mod._notify_async
+        mod._notify_async = lambda inc, event, **kw: None
+        mod.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+        try:
+            opened, _r = mod._reconcile_incidents({"plugin:alpha:noisy": ("info", "N", ""),
+                                                   "plugin:alpha:ap-down:ap1": ("critical", "AP", ""),
+                                                   "plugin:alpha:surprise": ("warning", "S", "")})
+        finally:
+            mod._notify_async = saved_notify
+        check(sorted(i["key"] for i in opened) == ["plugin:alpha:ap-down:ap1", "plugin:alpha:surprise"],
+              "opt-in (off) plugin type not opened; declared + undeclared keys opened")
+        code, _v = mod.save_alert_types({"modes": {"plugin:alpha:noisy": "push"}}, {"username": "boss"})
+        check(code == 200 and mod._alert_mode_fn()("plugin:alpha:noisy") == "push", "requesting an opt-in type")
+        # uninstall: types gone, the stored choice kept but inert
+        shutil.rmtree(os.path.join(mod.PLUGINS_DIR, "alpha"))
+        reg, idx = mod._alert_registry(fresh=True)
+        check(not [t for t in reg if t["id"].startswith("plugin:alpha:")], "uninstalled plugin: types hidden")
+        check(json.load(open(mod.ALERT_CONFIG_FILE)).get("types") == {"plugin:alpha:noisy": "push"},
+              "uninstalled plugin: stored choice kept")
+        check(mod._alert_mode_fn()("plugin:alpha:noisy") == "push" and idx.type_id("plugin:alpha:noisy") == "",
+              "... and inert")
+        try:
+            mod.save_alert_types({"modes": {"plugin:alpha:noisy": "off"}}, {"username": "boss"})
+            check(False, "cannot set a type of an uninstalled plugin")
+        except ValueError:
+            check(True, "cannot set a type of an uninstalled plugin")
+    finally:
+        (mod.ALERT_CONFIG_FILE,) = saved
+        mod._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
+        shutil.rmtree(tmp)
+
+
+def t_repo_plugin_declarations():
+    """The bundled plugins: declarations valid, every incident key they
+    raise covered by a declared type, version == catalog."""
+    import re
+    pdir = os.path.join(ROOT, "plugins")
+    cat = {p["id"]: p for p in json.load(open(os.path.join(pdir, "catalog.json")))["plugins"]}
+    for name in sorted(os.listdir(pdir)):
+        man_path = os.path.join(pdir, name, "plugin.json")
+        if not os.path.isfile(man_path):
+            continue
+        man = json.load(open(man_path))
+        types, warns = mod._at.parse_manifest_types(man)
+        check(man.get("alerts") is True and types and not warns,
+              "%s: alerts flag kept, alert_types valid (%r)" % (name, warns))
+        check(cat.get(man["id"], {}).get("version") == man["version"], "%s: catalog version == plugin.json" % name)
+        src = "".join(open(os.path.join(pdir, name, f)).read() for f in os.listdir(os.path.join(pdir, name))
+                      if f.endswith(".py"))
+        keys = set(re.findall(r'"key":\s*\(?"([a-z0-9.-]+)[:"]', src))
+        keys -= {"settings"}                                   # dashboard hint only, never an incident
+        if name == "wifi-openwrt-plugin":
+            keys -= {"busy"}                                   # "incident": False (hint)
+            keys |= {"tx-failed-clients", "tx-failed-unstable"}
+        idx = mod._at.Index(mod._at.compose([{"id": man["id"], "name": man["name"], "types": types}]))
+        for k in sorted(keys):
+            tid = idx.type_id("plugin:%s:%s:x" % (man["id"], k))
+            check(tid == "plugin:%s:%s" % (man["id"], k), "%s: key %s declared (%r)" % (name, k, tid))
+        check(idx.type_id("plugin:%s:check-error" % man["id"]) == "plugin:%s:check-error" % man["id"],
+              "%s: check-error typed" % name)
+
+
+t_alert_type_manifest()
+t_alert_type_registry()
+t_repo_plugin_declarations()
 t_install_perms_and_pin()
 t_plugin_incidents()
 t_update_flow()

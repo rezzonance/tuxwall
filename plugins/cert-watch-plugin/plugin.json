@@ -1,11 +1,16 @@
 {
   "id": "cert-watch",
   "name": "Certificate Watch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "api": 1,
   "description": "TLS certificate expiry monitoring: scans the certificates your services actually present, raises incidents as they age, and includes renewal guidance.",
   "enabled": true,
   "alerts": true,
+  "alert_types": [
+    {"type": "cert", "title": "Certificate expiring or expired", "description": "A watched endpoint's certificate expires within the warning (warning) or critical threshold (critical) or has expired; within 30 days as an info reminder.", "severity": ["info", "warning", "critical"]},
+    {"type": "tls-check", "title": "Certificate could not be read", "description": "An endpoint did not present a certificate (connection or TLS error).", "severity": "warning"},
+    {"type": "check-error", "title": "Certificate check failed", "description": "The plugin's check raised an error or timed out.", "severity": "warning"}
+  ],
   "settings": [
     {
       "key": "endpoints",

@@ -1,11 +1,19 @@
 {
   "id": "perimeter-watch",
   "name": "Perimeter Watch",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "api": 1,
   "description": "External security audit of your WAN: what Shodan observes open on your IP (compared against what you intend, including honeypot and canary traps), plus CrowdSec CTI reputation. Keyless.",
   "enabled": true,
   "alerts": true,
+  "alert_types": [
+    {"type": "exposed", "title": "Unexpected open ports", "description": "Shodan observes ports open on your WAN address that are not in your expected list.", "severity": "critical"},
+    {"type": "vulns", "title": "Known vulnerability on an exposed service", "description": "Shodan reports a CVE for a service exposed on your WAN address.", "severity": "critical"},
+    {"type": "reputation", "title": "WAN address listed in CrowdSec threat intel", "description": "Your address is listed as an attacker (a compromised device, or a previously abused address).", "severity": "warning"},
+    {"type": "shodan", "title": "Exposure check failed", "description": "Shodan InternetDB could not be reached.", "severity": "warning"},
+    {"type": "wan", "title": "WAN address not detected", "description": "The plugin could not determine your WAN address.", "severity": "warning"},
+    {"type": "check-error", "title": "Perimeter check failed", "description": "The plugin's check raised an error or timed out.", "severity": "warning"}
+  ],
   "settings": [
     {
       "key": "expected_ports",

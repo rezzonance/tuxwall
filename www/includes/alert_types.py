@@ -160,6 +160,86 @@ DEVICE_TYPES = (
 )
 
 
+# Plugin declarations: plugin.json "alert_types" (the boolean "alerts" stays
+# the switch that runs the plugin's incident check; older TuxWall versions
+# ignore "alert_types"):
+#   "alert_types": [{"type": "tx-failed-clients", "title": "...",
+#                    "description": "...", "severity": "info",
+#                    "default": "dashboard"}]
+# type: [a-z0-9][a-z0-9._-]{0,47}, the incident key the plugin raises or the
+# part before ":<suffix>" (not "other" / "integrity"); title 1-80 chars;
+# description <= 300; severity info|warning|critical, or a list of them when
+# the plugin raises the key at several levels (default warning); default
+# push|dashboard|off (default push). Entries that break a rule are
+# dropped (with a warning), unknown fields ignored, at most DECL_MAX.
+DECL_MAX = 40
+DECL_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+DECL_RESERVED = ("other", "integrity")
+DECL_TITLE_MAX = 80
+DECL_DESC_MAX = 300
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+
+
+def _decl_text(value, limit, required):
+    """-> (text, error)."""
+    if value is None and not required:
+        return "", None
+    if not isinstance(value, str):
+        return None, "must be text"
+    text = " ".join(_CTRL_RE.sub(" ", value).split())
+    if required and not text:
+        return None, "is empty"
+    if len(text) > limit:
+        return None, "is longer than %d characters" % limit
+    return text, None
+
+
+def parse_manifest_types(manifest):
+    """plugin.json -> ([declared type], [warning])."""
+    raw = (manifest or {}).get("alert_types") if isinstance(manifest, dict) else None
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["alert_types must be a list"]
+    out, warns, seen = [], [], set()
+    if len(raw) > DECL_MAX:
+        warns.append("alert_types: only the first %d entries are used" % DECL_MAX)
+    for n, d in enumerate(raw[:DECL_MAX], 1):
+        if not isinstance(d, dict):
+            warns.append("alert_types[%d]: not an object" % n)
+            continue
+        tid = d.get("type")
+        if not isinstance(tid, str) or not DECL_TYPE_RE.match(tid) or tid in DECL_RESERVED:
+            warns.append("alert_types[%d]: type must match %s (not other/integrity)" % (n, DECL_TYPE_RE.pattern))
+            continue
+        if tid in seen:
+            warns.append("alert_types[%d]: duplicate type %s" % (n, tid))
+            continue
+        title, err = _decl_text(d.get("title"), DECL_TITLE_MAX, True)
+        if err:
+            warns.append("alert_types[%d] (%s): title %s" % (n, tid, err))
+            continue
+        desc, err = _decl_text(d.get("description"), DECL_DESC_MAX, False)
+        if err:
+            warns.append("alert_types[%d] (%s): description %s" % (n, tid, err))
+            continue
+        sev = d.get("severity", "warning")
+        sevs = sev if isinstance(sev, list) else [sev]
+        if not sevs or len(sevs) > len(SEVERITIES) or len(set(map(str, sevs))) != len(sevs) \
+                or not all(isinstance(x, str) and x in SEVERITIES for x in sevs):
+            warns.append("alert_types[%d] (%s): severity must be info, warning or critical (or a list of them)"
+                         % (n, tid))
+            continue
+        default = d.get("default", "push")
+        if default not in MODES:
+            warns.append("alert_types[%d] (%s): default must be push, dashboard or off" % (n, tid))
+            continue
+        seen.add(tid)
+        out.append({"type": tid, "title": title, "description": desc,
+                    "severities": [x for x in SEVERITIES if x in sevs], "default": default})
+    return out, warns
+
+
 def service_types(units=None):
     out = []
     for unit, label, severity in (units or SERVICE_UNITS):
@@ -182,7 +262,8 @@ def plugin_types(pid, name, declared=()):
             continue
         seen.add(tid)
         out.append(dict(_t(tid, (tid,), d["title"], d.get("description") or "", "plugin:" + pid,
-                           (d.get("severity") or "warning",), d.get("default") or "push"),
+                           tuple(d.get("severities") or (d.get("severity") or "warning",)),
+                           d.get("default") or "push"),
                         source_label=label, declared=True))
     ce = "plugin:%s:check-error" % pid
     if ce not in seen:

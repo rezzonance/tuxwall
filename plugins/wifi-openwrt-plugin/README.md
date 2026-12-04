@@ -5,6 +5,18 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.2
+
+- **Alert types.** The plugin lists the alerts it raises (access point
+  unreachable, SSH host key changed, radio down, flapping client, failed
+  transmissions, weak signal, congested channel, overlapping channels,
+  sticky clients, config drift, check failed) so TuxWall 3.4.3+ shows them
+  under System → Alerts → Alert types, where each one can be *Push +
+  dashboard*, *Dashboard only* or *Off*. The info-level ones (clients
+  retrying many transmissions, possibly sticky clients) default to
+  *Dashboard only*; everything else keeps pushing as before. No change on
+  older TuxWall versions.
+
 ## What's new in 0.5.1
 
 - **Failed-transmission alerts that make sense for 2.4 GHz IoT.** mt76

@@ -887,6 +887,56 @@ class TxAlertTests(unittest.TestCase):
         self.assertEqual(len(st.update_streaks(big, [], now)), st.STREAK_MAX)
 
 
+class AlertTypeTests(unittest.TestCase):
+    """0.5.2: plugin.json "alert_types" covers every incident key the plugin raises."""
+
+    def setUp(self):
+        with open(os.path.join(PLUGIN, "plugin.json")) as f:
+            self.man = json.load(f)
+        self.types = {d["type"]: d for d in self.man["alert_types"]}
+
+    def covered(self, key):
+        return any(key == t or key.startswith(t + ":") for t in self.types)
+
+    def test_declarations(self):
+        self.assertIs(self.man["alerts"], True)
+        self.assertEqual(len(self.types), len(self.man["alert_types"]))
+        for t, d in self.types.items():
+            self.assertRegex(t, r"^[a-z0-9][a-z0-9._-]{0,47}$")
+            self.assertTrue(0 < len(d["title"]) <= 80 and len(d.get("description", "")) <= 300, t)
+            self.assertIn(d.get("default", "push"), ("push", "dashboard", "off"))
+        self.assertEqual(self.types["tx-failed-clients"]["severity"], "info")
+        self.assertEqual(self.types["tx-failed-clients"].get("default"), "dashboard")
+        self.assertEqual(self.types["sticky-clients"].get("default"), "dashboard")
+        self.assertEqual({d.get("default", "push") for t, d in self.types.items()
+                          if t not in ("tx-failed-clients", "sticky-clients")}, {"push"})
+
+    def test_incident_keys_declared(self):
+        mac = "00:00:5E:00:53:0B"
+        data = {
+            "errors": [{"host": "192.0.2.5", "error": "timeout", "hostkey_changed": False},
+                       {"host": "192.0.2.6", "error": "key", "hostkey_changed": True},
+                       {"host": "", "error": "statistics: boom"}],
+            "aps": [{"name": "ap1", "mac": "00:00:5e:00:53:01",
+                     "radios": [{"name": "radio0", "radio": "2g", "up": False, "disabled": False}]}],
+            "clients": [{"name": "phone", "signal": -80}],
+            "parity": {"match": False, "mismatches": ["ssid differs"]},
+            "flaps": [{"mac": mac, "disconnects": 7, "connects": 7, "ap": "ap1"}],
+            "problems": [
+                {"incident": True, "key": "congested:ap1:radio0", "severity": "warning", "title": "c", "detail": ""},
+                {"incident": True, "key": "overlap:2g:ap1:ap2", "severity": "warning", "title": "o", "detail": ""},
+                {"incident": True, "key": "sticky-clients", "severity": "info", "title": "s", "detail": ""},
+                {"incident": True, "key": "tx-failed-clients", "severity": "info", "title": "t", "detail": ""},
+                {"incident": True, "key": "tx-failed-unstable", "severity": "warning", "title": "u", "detail": ""},
+                {"incident": False, "key": "busy:ap1:radio0", "severity": "info", "title": "b", "detail": ""}],
+        }
+        with mock.patch.object(main, "_overview", return_value=data):
+            keys = [i["key"] for i in main._incidents({})["incidents"]]
+        self.assertEqual(len(keys), 12, keys)
+        for k in keys:
+            self.assertTrue(self.covered(k), "undeclared incident key %s" % k)
+
+
 class TxAlertEndToEndTests(StateDirMixin, unittest.TestCase):
     HOSTS = ["192.0.2.10", "192.0.2.11"]
     IOT = "00:00:5e:00:53:22"          # 2.4 GHz client on ap-one
