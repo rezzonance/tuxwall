@@ -238,7 +238,55 @@ def t_dropin():
     check(lines_post == lines_inst and len(lines_post) == 4, "installer and postinst write identical content")
 
 
-for t in (t_debounce, t_unstable, t_resets, t_api_glue, t_dropin):
+def t_rs_hook():
+    from importlib.machinery import SourceFileLoader
+    path = os.path.join(ROOT, "pkg", "usr", "local", "sbin", "tuxwall-wan-rs")
+    loader = SourceFileLoader("tuxwall_wan_rs", path)
+    spec = importlib.util.spec_from_loader("tuxwall_wan_rs", loader)
+    R = importlib.util.module_from_spec(spec)
+    loader.exec_module(R)
+    check(R.solicitation()[:2] == bytes([133, 0]) and len(R.solicitation()) == 8, "RS: ICMPv6 type 133, 8 bytes")
+    check(R.ALL_ROUTERS == "ff02::2", "RS goes to all-routers")
+    check(R.DROPIN == "/etc/systemd/network/10-netplan-%s.network.d/50-tuxwall-carrier.conf",
+          "RS gated on the same drop-in path the installer/postinst write")
+    sent = []
+    R.send_rs = lambda iface, count=3, gap=1.0: sent.append(iface)
+    saved = (os.path.exists, os.path.isdir, R.time.sleep)
+    try:
+        _rs_cases(R, sent)
+    finally:
+        os.path.exists, os.path.isdir, R.time.sleep = saved
+    hook = open(os.path.join(ROOT, "pkg", "usr", "lib", "networkd-dispatcher", "routable.d",
+                             "50-tuxwall-wan-rs")).read()
+    check("50-tuxwall-carrier.conf" in hook and "&" in hook and "tuxwall-wan-rs" in hook,
+          "dispatcher hook: gated on the drop-in, runs the helper in the background")
+    check(os.access(path, os.X_OK) and os.access(os.path.join(ROOT, "pkg", "usr", "lib", "networkd-dispatcher",
+                                                               "routable.d", "50-tuxwall-wan-rs"), os.X_OK),
+          "helper and hook executable in the tree")
+
+
+def _rs_cases(R, sent):
+    R.os.path.exists = lambda p: False
+    check(R.main(["wan0"]) == 0 and sent == [], "no drop-in for the interface -> nothing sent")
+    R.os.path.exists = lambda p: True
+    R.os.path.isdir = lambda p: True
+    R.has_v6_default = lambda iface: True
+    check(R.main(["wan0"]) == 0 and sent == [], "IPv6 default route present -> nothing sent")
+    state = {"n": 0}
+
+    def back(iface):
+        state["n"] += 1
+        return state["n"] > 2
+    R.has_v6_default = back
+    R.time.sleep = lambda s: None
+    check(R.main(["wan0"]) == 0 and sent and set(sent) == {"wan0"}, "route missing -> solicitation(s) on that WAN only")
+    import contextlib
+    import io
+    with contextlib.redirect_stderr(io.StringIO()):
+        check(R.main(["../x"]) == 2 and R.main([]) == 2, "bad arguments refused")
+
+
+for t in (t_debounce, t_unstable, t_resets, t_api_glue, t_dropin, t_rs_hook):
     try:
         t()
     except Exception as exc:

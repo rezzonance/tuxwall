@@ -1,0 +1,10 @@
+#!/bin/sh
+# TuxWall (3.4.1): after a WAN carrier blip ridden out by IgnoreCarrierLoss=
+# (drop-in 50-tuxwall-carrier.conf), ask for a router advertisement at once -
+# the kernel dropped the IPv6 default route with the carrier and networkd
+# would wait for the next unsolicited one. Only for that WAN; never blocks.
+[ -n "${IFACE:-}" ] || exit 0
+[ -e "/etc/systemd/network/10-netplan-$IFACE.network.d/50-tuxwall-carrier.conf" ] || exit 0
+[ -x /usr/local/sbin/tuxwall-wan-rs ] || exit 0
+/usr/local/sbin/tuxwall-wan-rs "$IFACE" >/dev/null 2>&1 &
+exit 0

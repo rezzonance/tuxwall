@@ -2,8 +2,10 @@
 """WAN incidents that ride out blips (3.4.1).
 
 Cable modems bounce their Ethernet port for ~3 s now and then (and in bursts
-during ISP maintenance). With IgnoreCarrierLoss=10s networkd keeps the lease
-and the route through such a blip; this module keeps the incidents quiet too:
+during ISP maintenance). With IgnoreCarrierLoss=10s networkd keeps the lease,
+the addresses and the IPv4 route through such a blip (the IPv6 default route
+comes back by the router solicitation of tuxwall-wan-rs); this module keeps
+the incidents quiet too:
 
   wan:route / wan:link   open only after STRIKES consecutive failed checks
                          (no default route, or its device not up - one

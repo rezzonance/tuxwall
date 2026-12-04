@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""tuxwall-wan-rs - ask the ISP's router for an advertisement right after a
+WAN carrier blip (3.4.1).
+
+With IgnoreCarrierLoss= (the TuxWall WAN drop-in) systemd-networkd keeps
+the DHCP lease and addresses through a short carrier loss, but the kernel
+flushes nexthop objects when the carrier drops - and networkd's IPv6 default
+route from the router advertisement is one. networkd does not solicit again
+when the carrier comes back (its NDisc client is still running), so the IPv6
+default route returns only with the next unsolicited advertisement: seconds
+on some ISPs, up to 10 minutes on others. This sends one Router Solicitation
+(RFC 4861, to ff02::2, hop limit 255) on the interface; networkd's NDisc
+client takes the answer as usual. Nothing else is touched.
+
+Run by networkd-dispatcher (routable.d hook 50-tuxwall-wan-rs) only for a
+WAN that has the TuxWall carrier drop-in, and only when the IPv6 default
+route via that interface is missing. Exit 0 also when nothing was sent.
+
+Usage: tuxwall-wan-rs IFACE [--force] [--dry-run]
+"""
+import os
+import socket
+import subprocess
+import sys
+import time
+
+DROPIN = "/etc/systemd/network/10-netplan-%s.network.d/50-tuxwall-carrier.conf"
+ALL_ROUTERS = "ff02::2"
+
+
+def has_v6_default(iface):
+    try:
+        out = subprocess.run(["ip", "-6", "route", "show", "default"], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return True                    # cannot tell: do nothing
+    return any(" dev %s " % iface in " %s " % line for line in out.splitlines())
+
+
+def solicitation():
+    # type 133, code 0, checksum (the kernel fills it in for ICMPv6 raw sockets), reserved
+    return bytes([133, 0, 0, 0, 0, 0, 0, 0])
+
+
+def send_rs(iface, count=3, gap=1.0):
+    idx = socket.if_nametoindex(iface)
+    s = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+    try:
+        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, idx)
+        for i in range(count):
+            s.sendto(solicitation(), (ALL_ROUTERS, 0, 0, idx))
+            if i + 1 < count:
+                time.sleep(gap)
+    finally:
+        s.close()
+
+
+def main(argv):
+    args = [a for a in argv if not a.startswith("--")]
+    force, dry = "--force" in argv, "--dry-run" in argv
+    if len(args) != 1 or "/" in args[0] or not args[0]:
+        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+        return 2
+    iface = args[0]
+    if not force and not os.path.exists(DROPIN % iface):
+        return 0                       # not a TuxWall WAN with the carrier drop-in
+    if not os.path.isdir("/sys/class/net/%s" % iface):
+        return 0
+    if not force and has_v6_default(iface):
+        return 0
+    if dry:
+        print("tuxwall-wan-rs: would send a router solicitation on %s" % iface)
+        return 0
+    for _ in range(10):                # IPv6 link-local must be usable (not tentative)
+        try:
+            send_rs(iface, count=1)
+            break
+        except OSError:
+            time.sleep(0.5)
+    else:
+        print("tuxwall-wan-rs: could not send on %s" % iface, file=sys.stderr)
+        return 0
+    deadline = time.time() + 4
+    while time.time() < deadline:
+        time.sleep(1)
+        if has_v6_default(iface):
+            break
+        send_rs(iface, count=1)
+    print("tuxwall-wan-rs: router solicitation sent on %s (IPv6 default route %s)"
+          % (iface, "back" if has_v6_default(iface) else "not back yet"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

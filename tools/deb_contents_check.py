@@ -74,6 +74,8 @@ REQUIRED = {
     "./var/www/html/includes/canary_libs.py": None,
     # SSH over IPv6 + WAN blips (3.4.1)
     "./usr/local/sbin/tuxwall-sshd-listen": "-rwxr-xr-x",
+    "./usr/local/sbin/tuxwall-wan-rs": "-rwxr-xr-x",
+    "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs": "-rwxr-xr-x",
     "./var/www/html/includes/wan_watch.py": None,
 }
 ABSENT = (

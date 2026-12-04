@@ -953,7 +953,10 @@ sshd_listen_maintain() {    # sshd_listen_maintain [HELPER] -> one status line, 
 # and the WAN in DHCP mode (netplan generates 10-netplan-<wan>.network). An
 # existing drop-in is kept (also one placed by hand). Never reloads the
 # network: active after the next `networkctl reload` / netplan apply / reboot.
-# tools/wan_watch_check.py runs this.
+# The kernel still drops the RA's IPv6 default route with the carrier: the
+# packaged networkd-dispatcher hook (routable.d/50-tuxwall-wan-rs) sends a
+# router solicitation when the carrier is back (tuxwall-wan-rs), for WANs
+# with this drop-in only. tools/wan_watch_check.py runs this.
 WAN_CARRIER_DROPIN="50-tuxwall-carrier.conf"
 wan_carrier_dropin() {      # wan_carrier_dropin [NETPLAN_FILE] [NETWORKD_DIR] -> one status line, never fails
   local np=${1:-/etc/netplan/90-tuxwall.yaml} dir=${2:-/etc/systemd/network} wan mode f
@@ -1614,7 +1617,8 @@ EOF
       PYTHONDONTWRITEBYTECODE=1 python3 "$WWW/includes/canary_egress.py" --apply >/dev/null 2>&1 || true
     fi
     # SSH over IPv6 on the LAN/VPN ULA (only a TuxWall-written drop-in)
-    chmod 755 /usr/local/sbin/tuxwall-sshd-listen 2>/dev/null || true
+    chmod 755 /usr/local/sbin/tuxwall-sshd-listen /usr/local/sbin/tuxwall-wan-rs \
+              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs 2>/dev/null || true
     echo "   $(sshd_listen_maintain)"
 
     step 9 "mDNS reflector (Avahi, Music Assistant discovery)"
