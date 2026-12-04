@@ -4561,9 +4561,11 @@
       const used = [...new Set(adv.filter((a) => a.relevance === "enabled").flatMap((a) => a.touches || []))];
       const unused = adv.length && adv.every((a) => a.relevance === "unused");
       const affects = used.length ? used.join(", ") : unused ? "not used by the enabled emulators" : "not determinable";
-      const upd = p.status === "update" ? `<b>${esc(p.target)}</b>` : `<span class="muted">${esc(p.status)}${p.note ? ` — ${esc(p.note)}` : ""}</span>`;
-      const ids = adv.map((a) => `<span class="badge ${sevCls(a.severity)}" title="${esc(a.summary || "")}${a.fixed ? ` (fixed in ${esc(a.fixed)})` : ""}">${esc(a.id)}</span>`).join(" ");
-      return `<tr><td><b>${esc(p.name)}</b></td><td class="mono">${esc(p.version)}</td><td class="mono">${upd}</td>` +
+      const label = { held: "held (14-day wait)", "no-fix": "no fix yet", pinned: "pinned" }[p.status] || p.status;
+      const upd = p.status === "update" ? `<b class="mono">${esc(p.target)}</b>` : `<span class="muted" title="${esc(p.note || "")}">${esc(label)}</span>`;
+      const ids = adv.slice(0, 3).map((a) => `<span class="badge ${sevCls(a.severity)}" title="${esc(a.summary || "")}${a.fixed ? ` (fixed in ${esc(a.fixed)})` : ""}">${esc(a.id)}</span>`).join(" ") +
+        (adv.length > 3 ? ` <span class="muted">+${adv.length - 3}</span>` : "");
+      return `<tr><td><b>${esc(p.name)}</b></td><td class="mono">${esc(p.version)}</td><td>${upd}</td>` +
         `<td><span class="badge ${sevCls(top)}">${esc(top)}</span> ${ids}</td><td class="muted">${esc(affects)}</td></tr>`;
     }).join("");
     const chk = document.getElementById("sec-canary-libs-check");
