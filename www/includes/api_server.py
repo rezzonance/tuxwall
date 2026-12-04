@@ -19696,7 +19696,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/api/devices/feeds/update", "/api/devices/feeds/key", "/api/devices/indicators",
                       "/api/devices/alerts", "/api/devices/silence", "/api/devices/zeek-checksums",
                       "/api/devices/detectors") \
-                or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine)$", path):
+                or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine|forget)$", path):
             self._send(*devices_post(path, body, identity, _client_key(self)))
         elif path in ("/api/https/settings", "/api/https/regenerate", "/api/https/custom-cert",
                       "/api/https/dismiss-announce"):
@@ -20774,10 +20774,20 @@ def _devices_state():
     expected = [e for e in (_dw_conf_read("expected.json").get("entries") or [])
                 if isinstance(e, dict) and e.get("indicator")]
     silence = _dw.silence_rules(_dw_conf_read("silence.json"))
+    # "Forget device" requests hide the device at once (the engine removes
+    # it on its next cycle unless it came back - then it shows again)
+    forget = _dw.forget_entries(_dw_conf_read("forget.json"), now)
+    if forget:
+        status = _dw_read("status.json")
+        refused = {(x.get("device"), x.get("requested")) for x in ((status or {}).get("forget") or [])
+                   if isinstance(x, dict) and str(x.get("result") or "").startswith("refused")} \
+            if isinstance(status, dict) else set()
+        forget = [e for e in forget if (e["device"], e["at"]) not in refused]
+    gone = {d.get("id") for d in raw["devices"] if isinstance(d, dict) and _dw.forget_hides(forget, d)}
     by_dev = {}
     flist = []
     for f in findings:
-        if not isinstance(f, dict):
+        if not isinstance(f, dict) or f.get("device") in gone:
             continue
         f2 = dict(f, expected=_dw.is_expected(f, expected))
         f2["silenced"] = _dw.silence_match(f2, silence, now)
@@ -20785,7 +20795,7 @@ def _devices_state():
         by_dev.setdefault(f2.get("device"), []).append(f2)
     out = []
     for d in raw["devices"]:
-        if not isinstance(d, dict) or not isinstance(d.get("id"), str):
+        if not isinstance(d, dict) or not isinstance(d.get("id"), str) or d["id"] in gone:
             continue
         d2 = dict(d)
         user = names.get(d2["id"])
@@ -21537,7 +21547,7 @@ def devices_post(path, body, identity, client_ip=""):
                 return 400, {"ok": False, "error": "action must be add or remove"}
             _dw_conf_write("local-indicators.json", {"version": 1, "indicators": items})
         return 200, {"ok": True, "indicators": items}
-    m = re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine)$", path)
+    m = re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine|forget)$", path)
     if not m:
         return 404, {"ok": False, "error": "Not found"}
     did, action = m.group(1), m.group(2)
@@ -21548,6 +21558,8 @@ def devices_post(path, body, identity, client_ip=""):
         return 404, {"ok": False, "error": "Unknown device"}
     if action == "quarantine":
         return _quar_request(next(d for d in devices if d["id"] == did), devices, body, who, client_ip)
+    if action == "forget":
+        return _devices_forget(next(d for d in devices if d["id"] == did), findings, who)
     if action == "rename":
         name = " ".join(str(body.get("name") or "").split())
         name = "".join(ch for ch in name if ch.isprintable())
@@ -21597,6 +21609,33 @@ def devices_post(path, body, identity, client_ip=""):
     dev = next((d for d in devices or [] if d["id"] == did), {})
     return 200, {"ok": True, "id": did, "finding": fid, "expected": mark,
                  "health": dev.get("health"), "risk": dev.get("risk"), "reason": dev.get("reason")}
+
+
+def _devices_forget(dev, findings, who):
+    """Admin "Forget device": only offline devices without active findings
+    (resolved = marked expected or silenced) and not quarantined. The
+    request goes to the forget.json overlay; tuxwall-devicewatch removes the
+    device, its aggregates and address history on its next cycle."""
+    did = dev["id"]
+    if dev.get("online"):
+        return 409, {"ok": False, "error": "%s is online - only offline devices can be forgotten" % (
+            dev.get("name") or did)}
+    active = [f for f in findings if f.get("device") == did and not _dw.suppressed(f)]
+    if active:
+        return 409, {"ok": False, "error": "%s has %d active finding%s - resolve %s first (mark as expected or "
+                     "silence)" % (dev.get("name") or did, len(active), "" if len(active) == 1 else "s",
+                                   "it" if len(active) == 1 else "them")}
+    if _quar_map().get(did):
+        return 409, {"ok": False, "error": "%s is quarantined - release it first" % (dev.get("name") or did)}
+    now = int(time.time())
+    with _DEVICES_CONF_LOCK:
+        entries = [e for e in _dw.forget_entries(_dw_conf_read("forget.json"), now) if e["device"] != did]
+        entries.append({"device": did, "at": now, "by": who})
+        _dw_conf_write("forget.json", {"version": 1, "entries": entries[-_dw.FORGET_MAX:]})
+    print("[devices] forget %s (%s, %s, last seen %s) by %s" % (
+        did, dev.get("name") or "?", dev.get("mac") or ",".join(dev.get("ips") or []) or "-",
+        time.strftime("%Y-%m-%d %H:%M", time.localtime(dev.get("last_seen") or 0)), who), flush=True)
+    return 200, {"ok": True, "id": did, "forgotten": True}
 
 
 def _wg_conf_peer_allowed():

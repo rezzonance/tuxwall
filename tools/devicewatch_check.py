@@ -1576,6 +1576,140 @@ def t_api():
         H.close()
 
 
+# ── Forget device (3.4.1) ─────────────────────────────────────────────────────
+
+def t_forget():
+    """forget.json requests: offline devices without active findings that
+    were not seen since the request lose their record, aggregates, address
+    history, resolved findings and shadow rows; everything else is refused."""
+    r = make_root("forget")
+    src = FakeSources()
+    clock = Clock(NOW)
+    e = engine(r, src, clock)
+    os.makedirs(e.cfg.state_dir, exist_ok=True)
+    ids = {k: dw.mac_id(m) for k, m in (("gone", MAC_A), ("online", MAC_B), ("finding", MAC_C), ("resolved", MAC_D))}
+    late = dw.mac_id("00:00:5e:00:53:0e")
+    for k, did in list(ids.items()) + [("late", late)]:
+        mac = "00:00:5e:00:53:0e" if k == "late" else {"gone": MAC_A, "online": MAC_B, "finding": MAC_C,
+                                                       "resolved": MAC_D}[k]
+        d = e.ensure_device(did, "mac", NOW - 40 * 86400, mac=mac)
+        e.touch(d, NOW - 10 * 86400 if k != "late" else NOW + 30, ip="192.0.2.%d" % (20 + len(e.devices)))
+        e.agg[did] = e._agg_from_json({"day": "x", "in": 5, "out": 5, "n": 1, "last_traffic": NOW - 10 * 86400})
+        e.observe("192.0.2.%d" % (20 + len(e.devices)), did, NOW - 10 * 86400)
+    e.observe("192.0.2.40", ids["gone"], NOW - 11 * 86400)
+    e.observe("192.0.2.40", ids["online"], NOW - 9 * 86400)
+    src.neigh = [{"dst": "192.0.2.22", "lladdr": MAC_B, "state": ["REACHABLE"], "dev": "lan0"}]
+    e.neigh_state = {MAC_B: "REACHABLE"}
+    e.findings["f1"] = {"id": "f1", "device": ids["finding"], "kind": "c2_connection", "indicator": C2_IP,
+                        "severity": "critical", "first": NOW - 864000, "last": NOW - 864000, "count": 1}
+    e.findings["f2"] = {"id": "f2", "device": ids["resolved"], "kind": "c2_connection", "indicator": OLD_C2,
+                        "severity": "critical", "first": NOW - 864000, "last": NOW - 864000, "count": 1,
+                        "expected": True}
+    e.shadow["s1"] = {"id": "s1", "device": ids["gone"], "kind": "beaconing", "last": NOW - 864000}
+    req = {"version": 1, "entries": [{"device": did, "at": int(NOW), "by": "admin1"} for did in
+                                     list(ids.values()) + [late, "m999999999999"]] +
+           [{"device": "../etc", "at": int(NOW)}, {"device": ids["gone"], "at": "x"}]}
+    w(e.cfg.conf("forget.json"), json.dumps(req))
+    w(e.cfg.conf("expected.json"), json.dumps({"version": 1, "entries": [
+        {"device": ids["resolved"], "kind": "c2_connection", "indicator": OLD_C2, "at": int(NOW), "by": "admin1"}]}))
+    clock.t = NOW + 60
+    e.load_overlays()
+    check(len(e.overlay["forget"]) == 6, "forget.json: invalid entries dropped (%r)" % e.overlay["forget"])
+    e.apply_forget()
+    res = {x["device"]: x["result"] for x in e.forget_log}
+    check(ids["gone"] not in e.devices and ids["gone"] not in e.agg and res[ids["gone"]] == "forgotten",
+          "offline device forgotten with its aggregates")
+    check(all(x[0] != ids["gone"] for h in e.ip_hist.values() for x in h)
+          and any(x[0] == ids["online"] for x in e.ip_hist.get("192.0.2.40", [])),
+          "its address history removed, another device's history of the same address kept")
+    check("s1" not in e.shadow, "its shadow rows removed")
+    check(ids["online"] in e.devices and res[ids["online"]] == "refused: online", "online device refused")
+    check(ids["finding"] in e.devices and "f1" in e.findings and res[ids["finding"]] == "refused: active findings",
+          "device with an active finding refused")
+    check(ids["resolved"] not in e.devices and "f2" not in e.findings and res[ids["resolved"]] == "forgotten",
+          "resolved (expected) finding does not block; removed with the device")
+    check(late in e.devices and res[late] == "refused: seen again after the request", "seen after the request: kept")
+    check(res.get("m999999999999") == "gone", "unknown device: nothing to do")
+    n = len(e.forget_log)
+    e.apply_forget()
+    check(len(e.forget_log) == n, "each request handled once")
+    e.write_outputs()
+    out = json.load(open(e.cfg.state("devices.json")))["devices"]
+    st = json.load(open(e.cfg.state("status.json")))
+    check(ids["gone"] not in {d["id"] for d in out} and {x["result"] for x in st["forget"]} >= {"forgotten", "refused: online"},
+          "outputs: forgotten device gone, outcomes in status.json")
+    e.save_state()
+    e2 = engine(r, src, clock)
+    e2.load_state()
+    check(ids["gone"] not in e2.devices and ids["resolved"] not in e2.devices and ids["online"] in e2.devices,
+          "persisted (engine.json)")
+    # a forgotten device that comes back is a new device; the old request no longer touches it
+    d = e2.ensure_device(ids["gone"], "mac", NOW + 120, mac=MAC_A)
+    e2.touch(d, NOW + 120)
+    e2.load_overlays()
+    e2.apply_forget()
+    check(ids["gone"] in e2.devices, "device back after the request: never removed by the old request")
+    clock.t = NOW + 8 * 86400
+    check(dw.forget_entries(req, clock.t) == [], "requests expire after 7 days")
+    check(dw.forget_hides([{"device": "m1", "at": 100}], {"id": "m1", "last_seen": 90})
+          and not dw.forget_hides([{"device": "m1", "at": 100}], {"id": "m1", "last_seen": 101}), "forget_hides")
+
+
+def t_forget_api():
+    import api_harness
+    H = api_harness.Harness()
+    A = H.mod
+    try:
+        st = os.path.join(H.scratch, "dw-state")
+        conf = os.path.join(H.scratch, "dw-conf")
+        os.makedirs(st)
+        A.DEVICES_STATE_DIR, A.DEVICES_CONF_DIR = st, conf
+        if A._qm is not None:
+            A._QUAR["env"] = A._qm.Env(state_file=os.path.join(H.scratch, "quarantine.json"),
+                                       log_file=os.path.join(H.scratch, "device-actions.jsonl"))
+        now = int(time.time())
+
+        def dev(mac, online, name):
+            return {"id": dw.mac_id(mac), "kind": "mac", "name": name, "mac": mac, "ips": ["192.0.2.30"], "ipv6": [],
+                    "zone": "lan", "first_seen": now - 86400 * 50, "last_seen": now - 86400 * 20, "online": online,
+                    "health": "normal", "risk": 0, "reason": "", "activity": {}}
+        a, b, c = dev(MAC_A, False, "old-laptop"), dev(MAC_B, True, "phone"), dev(MAC_C, False, "old-cam")
+        fnd = {"id": "e" * 16, "device": c["id"], "kind": "c2_connection", "indicator": C2_IP, "indicator_type": "ip",
+               "severity": "critical", "title": "C2", "source": "feodo", "first": now - 99, "last": now - 99, "count": 1}
+        w(st + "/devices.json", json.dumps({"schema": 1, "generated_at": now, "devices": [a, b, c]}))
+        w(st + "/findings.json", json.dumps({"schema": 1, "generated_at": now, "findings": [fnd]}))
+        url = "/api/devices/%s/forget"
+        check(H.request("POST", url % a["id"], role="viewer", origin=H.SAME).status == 403, "forget: viewer 403")
+        check(H.request("POST", url % a["id"], role="admin", origin="https://evil.example.com").status == 403,
+              "forget: foreign Origin 403 (CSRF)")
+        r = H.request("POST", url % b["id"], role="admin", origin=H.SAME, body={})
+        check(r.status == 409 and "online" in r.json["error"], "forget: online device refused (%r)" % (r.json,))
+        r = H.request("POST", url % c["id"], role="admin", origin=H.SAME, body={})
+        check(r.status == 409 and "active finding" in r.json["error"], "forget: active finding refused (%r)" % (r.json,))
+        check(H.request("POST", url % "m000000000000", role="admin", origin=H.SAME, body={}).status == 404,
+              "forget: unknown device 404")
+        r = H.request("POST", url % a["id"], role="admin", origin=H.SAME, body={})
+        ent = json.load(open(conf + "/forget.json"))["entries"]
+        check(r.status == 200 and len(ent) == 1 and ent[0]["device"] == a["id"] and ent[0]["by"],
+              "forget: request written to the overlay (%r)" % ent)
+        ids = {d["id"] for d in H.request("GET", "/api/devices", role="admin").json["devices"]}
+        check(a["id"] not in ids and b["id"] in ids, "forgotten device hidden at once")
+        w(st + "/status.json", json.dumps({"forget": [{"device": a["id"], "requested": ent[0]["at"],
+                                                       "result": "refused: online"}]}))
+        ids = {d["id"] for d in H.request("GET", "/api/devices", role="admin").json["devices"]}
+        check(a["id"] in ids, "engine refused it: shown again")
+        os.unlink(st + "/status.json")
+        a2 = dict(a, last_seen=now + 5)
+        w(st + "/devices.json", json.dumps({"schema": 1, "generated_at": now, "devices": [a2, b, c]}))
+        ids = {d["id"] for d in H.request("GET", "/api/devices", role="admin").json["devices"]}
+        check(a["id"] in ids, "seen again after the request: shown again")
+        src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
+        check("forget.json" in src and "engine.json" not in src.split("def _devices_forget")[1].split("\ndef ")[0],
+              "the API never edits the engine state (overlay only)")
+    finally:
+        H.close()
+
+
 # ── behaviour detection (Phase 2, 3.3.8) ────────────────────────────────────
 
 MAC_L, MAC_P, MAC_I, MAC_N, MAC_H = ("00:00:5e:00:53:21", "02:00:5e:10:00:22", "00:00:5e:00:53:23",
@@ -2002,8 +2136,8 @@ def t_units():
           "analysis engine opens no network connection (feeds are a separate unit)")
 
 
-for t in (t_follower, t_feeds, t_engine, t_campaign4, t_false_positives, t_small_batch, t_score, t_silence, t_units,
-          t_guidance, t_behaviour, t_api, t_behaviour_api):
+for t in (t_follower, t_feeds, t_engine, t_campaign4, t_false_positives, t_small_batch, t_score, t_silence, t_forget,
+          t_units, t_guidance, t_behaviour, t_api, t_behaviour_api, t_forget_api):
     try:
         t()
     except Exception:

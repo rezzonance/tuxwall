@@ -2169,7 +2169,9 @@ class Engine:
         self.wan_devs = set()
         self.topology_at = 0
         self.config = {}
-        self.overlay = {"names": {}, "expected": [], "silence": []}
+        self.overlay = {"names": {}, "expected": [], "silence": [], "forget": []}
+        self.forget_done = set()        # (device, request time) handled since the start
+        self.forget_log = []            # last outcomes (status.json "forget")
         self.silence_next_expiry = 0
         self.overlay_mtimes = {}
         self.last_save = 0
@@ -2311,6 +2313,9 @@ class Engine:
             e = exp.get("entries") if isinstance(exp, dict) else None
             self.overlay["expected"] = [x for x in (e or []) if isinstance(x, dict) and x.get("indicator")]
             self._apply_expected()
+        fg, ch = self._load_if_changed("forget.json")
+        if ch:
+            self.overlay["forget"] = forget_entries(fg, self.clock())
         sil, ch = self._load_if_changed("silence.json")
         now = self.clock()
         if ch:
@@ -2331,6 +2336,64 @@ class Engine:
             f["silenced"] = silence_match(f, rules, now)
         self.silence_next_expiry = min((r["expires"] for r in rules if r.get("expires") and r["expires"] > now),
                                        default=0)
+
+    def is_online(self, d, now):
+        """Neighbour entry in use or traffic within ONLINE_SECONDS; WireGuard
+        peers by their last handshake."""
+        if d.get("kind") == "wg":
+            return now - (self.wg_peers.get(d.get("id")) or 0) < WG_ONLINE_SECONDS
+        mac = d.get("mac")
+        if mac and self.neigh_state.get(mac) in NEIGH_ACTIVE:
+            return True
+        return now - ((self.agg.get(d.get("id")) or {}).get("last_traffic") or 0) < ONLINE_SECONDS
+
+    def apply_forget(self, now=None):
+        """Admin "Forget device" requests (forget.json): an offline device
+        without active findings that was not seen since the request is
+        removed with its aggregates, address history, resolved findings and
+        shadow rows. Anything else is refused and logged (status.json)."""
+        now = self.clock() if now is None else now
+        for e in self.overlay.get("forget") or []:
+            key = (e["device"], e["at"])
+            if key in self.forget_done:
+                continue
+            self.forget_done.add(key)
+            did = e["device"]
+            d = self.devices.get(did)
+            if d is None:
+                result = "gone"
+            elif (d.get("last_seen") or 0) > e["at"]:
+                result = "refused: seen again after the request"
+            elif self.is_online(d, now):
+                result = "refused: online"
+            elif any(f.get("device") == did and not suppressed(f) for f in self.findings.values()):
+                result = "refused: active findings"
+            else:
+                self.forget_device(did)
+                result = "forgotten"
+            self.forget_log.append({"device": did, "at": int(now), "requested": e["at"], "by": e.get("by") or "",
+                                    "result": result})
+            del self.forget_log[:-20]
+            if result == "forgotten":
+                self._event({"type": "device_forgotten", "device": did, "by": e.get("by") or ""}, now)
+
+    def forget_device(self, did):
+        self.devices.pop(did, None)
+        self.agg.pop(did, None)
+        self.lease_ips.pop(did, None)
+        self.dev_types.pop(did, None)
+        for ip in list(self.ip_hist):
+            h = [x for x in self.ip_hist[ip] if x[0] != did]
+            if h:
+                self.ip_hist[ip] = h
+            else:
+                del self.ip_hist[ip]
+        for fid in [k for k, f in self.findings.items() if f.get("device") == did]:
+            del self.findings[fid]
+        for fid in [k for k, f in self.shadow.items() if f.get("device") == did]:
+            del self.shadow[fid]
+        self.dns_hot = {k: v for k, v in self.dns_hot.items() if k[0] != did}
+        self.last_save = 0                  # persist with the next cycle
 
     def retention_seconds(self):
         try:
@@ -3462,6 +3525,7 @@ class Engine:
                         self.record_finding(did, spec, ts)
             except Exception as exc:
                 self.source_status.setdefault("detectors", {})[det.name] = "error: %s" % exc.__class__.__name__
+        self.apply_forget()
         self.prune()
         self.baselines.fold()
         self.bootstrapped = True
@@ -3518,15 +3582,8 @@ class Engine:
         cur = sorted({ip for ip, t in seen.items() if t >= now - 86400
                       and not ((holders or {}).get(ip, set()) - {did})} | {ip for ip in current if "/" not in ip},
                      key=lambda ip: (mine.get(ip, len(mine)), -(seen.get(ip) or 0), ip))
-        online = False
         nstate = self.neigh_state.get(mac) if mac else None
-        if nstate in NEIGH_ACTIVE:
-            online = True
-        last_traffic = (a or {}).get("last_traffic") or 0
-        if now - last_traffic < ONLINE_SECONDS:
-            online = True
-        if d.get("kind") == "wg":
-            online = now - (self.wg_peers.get(did) or 0) < WG_ONLINE_SECONDS
+        online = self.is_online(d, now)
         hourly, dests, countries = [], {}, {}
         base = int(now // 3600) * 3600 - (HOURS_KEPT - 1) * 3600
         hours = (a or {}).get("hours") or {}
@@ -3643,7 +3700,8 @@ class Engine:
                 "lan_prefixes": len(self.prefixes),
                 "detectors": {d.name: dict(d.stats(), mode=self.modes.get(d.name, DETECTOR_DEFAULT_MODE))
                               for d in self.detectors if d.behaviour},
-                "baselines": self.baselines.counts(now), "shadow": len(self.shadow)}
+                "baselines": self.baselines.counts(now), "shadow": len(self.shadow),
+                "forget": list(self.forget_log)}
 
 
 def is_expected(f, entries):
@@ -3736,6 +3794,34 @@ def silence_match(f, rules, now):
             continue
         return r.get("id")
     return None
+
+
+# ── "Forget device" requests (/etc/tuxwall/devices/forget.json) ───────────
+
+FORGET_KEEP = 7 * 86400
+FORGET_MAX = 200
+
+
+def forget_entries(data, now):
+    """Valid forget requests of the last FORGET_KEEP seconds:
+    [{"device", "at", "by"}]. A request covers what was known up to its
+    time: a device seen again afterwards is never removed by it."""
+    out = []
+    for e in ((data or {}).get("entries") if isinstance(data, dict) else None) or []:
+        if not isinstance(e, dict) or not DEVICE_ID_RE.match(str(e.get("device") or "")):
+            continue
+        try:
+            at = int(e.get("at"))
+        except (TypeError, ValueError):
+            continue
+        if 0 < now - at <= FORGET_KEEP or 0 <= at - now < 300:
+            out.append({"device": e["device"], "at": at, "by": str(e.get("by") or "")[:64]})
+    return out[-FORGET_MAX:]
+
+
+def forget_hides(entries, device):
+    """True when a forget request covers this device's current record."""
+    return any(e["device"] == device.get("id") and (device.get("last_seen") or 0) <= e["at"] for e in entries)
 
 
 def silence_rules(data):

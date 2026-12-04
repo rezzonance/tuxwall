@@ -374,6 +374,16 @@ def main():
     check(re.search(r"twConfirm \|\| window\.confirm\)\(`Update the honeypot libraries\?", dash)
           and "{ confirm: true }" in dash, "update asks for confirmation and sends confirm: true")
 
+    # 3.4.1 Clients: lease-less offline devices are "No lease" (not "Static IP"); admin Forget for offline ones
+    m = re.search(r"function deviceSource\(d\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and 'return d.online ? "Static IP" : "No lease";' in m.group(1),
+          "deviceSource: \"Static IP\" only for online lease-less devices, else \"No lease\"")
+    check(re.search(r'if \(!l\.online && state\.role === "admin" && l\.dev\) \{\s*actions \+= ` \$\{actBtn\("delete", `Forget ', dash)
+          and '"forget-btn act-danger"' in dash, "Clients: Forget button for offline devices, admins only")
+    check("postJSON(`/api/devices/${encodeURIComponent(fb.dataset.devId)}/forget`" in dash
+          and re.search(r"twConfirm \|\| window\.confirm\)\(`Forget \$\{fb\.dataset\.name\}\?", dash)
+          and "|forget)$" in api, "Forget asks for confirmation; POST /api/devices/<id>/forget is routed")
+
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):

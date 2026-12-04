@@ -132,6 +132,8 @@ VIEWER_OK = {
     # Behaviour detection (3.3.8): GET /api/devices/detectors is admin-only (ADMIN_GET_PREFIXES: shadow findings
     # name devices and destinations), POST /api/devices/detectors (mode off|shadow|on per detector, written to
     # devicewatch.json) keeps the default: admin + same Origin.
+    # Forget device (3.4.1): POST /api/devices/<id>/forget (offline devices without active findings; writes
+    # the forget.json overlay, the engine removes the device) keeps the default: admin + same Origin.
     # Honeypot libraries (3.4.1): the check result rides on GET /api/security/canary ("libs": versions,
     # advisory ids, plan - no paths). POST /api/security/canary/libs/check (outbound OSV/PyPI query) and
     # POST /api/security/canary/libs/update (root runs canary-libs-update.py: backup, test copy, apply,

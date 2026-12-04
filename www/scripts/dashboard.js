@@ -759,7 +759,9 @@
     if (d.kind === "wg") return "VPN";
     if (d.vlan != null || (d.zone && d.zone !== "lan")) return d.zone_name || "VLAN";
     if (!(d.ips || []).length && (d.ipv6 || []).length) return "IPv6 only";
-    return "Static IP";
+    // "Static IP" only for a device that is here now without a lease; one
+    // that is simply gone has no lease, not a static address
+    return d.online ? "Static IP" : "No lease";
   }
 
   // A device's address now: current_ips (admins) first, else the list the
@@ -907,13 +909,16 @@
         : `<span class="os-badge os-badge-unknown" style="--os-color:#8b949e">${OS_ICONS.other.svg}</span>`;
       const vendor = l.vendor ? `<div class="client-vendor">${esc(l.vendor)}</div>` : "";
       const typeBadge = l.inventory
-        ? `<span class="badge badge-static" title="Seen by device monitoring; no DHCP lease">${esc(l.source)}</span>`
+        ? `<span class="badge badge-static" title="${l.online ? "Seen by device monitoring; no DHCP lease" : esc(`Offline — no DHCP lease; last seen ${formatDateTime(l.last_seen)}`)}">${esc(l.source)}</span>`
         : l.static
         ? `<span class="badge badge-static">Static</span>`
         : `<span class="badge">${esc(TYPE_LABEL[l.type] || "Unknown")}</span>`;
       let actions;
       if (l.inventory) {
         actions = `<span class="badge ${l.online ? "badge-ok" : "badge-static"}">${l.online ? "Online" : "Offline"}</span>`;
+        if (!l.online && state.role === "admin" && l.dev) {
+          actions += ` ${actBtn("delete", `Forget ${l.hostname || l.ip || l.mac}`, `data-dev-id="${esc(l.dev.id)}" data-name="${esc(l.hostname || l.ip || l.mac || "")}"`, "forget-btn act-danger")}`;
+        }
       } else if (l.static) {
         actions = `<span class="badge badge-static">${l.online === false ? "Offline" : "Static"}</span>`;
       } else if (state.role !== "admin") {
@@ -16086,6 +16091,19 @@
     });
 
     els.body.addEventListener("click", async (e) => {
+      const fb = e.target.closest(".forget-btn");
+      if (fb) {
+        if (!(await (window.twConfirm || window.confirm)(`Forget ${fb.dataset.name}?\n\nDevice monitoring removes this offline device with its traffic and address history. If it connects again, it shows up as a new device.`))) return;
+        fb.disabled = true;
+        try {
+          await postJSON(`/api/devices/${encodeURIComponent(fb.dataset.devId)}/forget`, {});
+          await refresh();
+        } catch (err) {
+          showBanner(true, "Forget device: " + err.message);
+          fb.disabled = false;
+        }
+        return;
+      }
       const btn = e.target.closest(".ban-btn, .unban-btn");
       if (!btn) return;
       const banning = btn.classList.contains("ban-btn");
