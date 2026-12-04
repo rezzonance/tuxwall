@@ -19142,6 +19142,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._send(400, {"ok": False, "error": str(exc)})
 
+        elif path == "/api/incidents/silence":
+            try:
+                self._send(*silence_incident(body, identity))
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
+
         elif path == "/api/alerts/config":
             try:
                 self._send(200, save_alert_config(body))
@@ -23966,6 +23972,7 @@ def build_incidents(limit=120):
     # [RESOLVED] push, not shown: the bell is unreachable while they last
     items = [i for i in items if not i.get("push_only")]
     items.sort(key=lambda i: i.get("last_seen", 0), reverse=True)
+    items = _alert_silence_annotate(items)
     active = [i for i in items if i.get("status") == "active"]
     unack = [i for i in active if not i.get("acknowledged")]
     return {
@@ -23973,6 +23980,9 @@ def build_incidents(limit=120):
         "incidents": items[:limit],
         "active": len(active),
         "unacknowledged": len(unack),
+        # 3.4.3: silenced alerts are greyed in the bell and left out of its badge
+        "silenced": len([i for i in active if i.get("silenced")]),
+        "attention": len([i for i in unack if not i.get("silenced")]),
         "critical": len([i for i in active if i.get("severity") == "critical"]),
         "warning": len([i for i in active if i.get("severity") == "warning"]),
         "checked_at": int(time.time()),
@@ -24248,6 +24258,88 @@ def _alert_gate(incident, transition, mode=None):
     return None
 
 
+_ALERT_SILENCE_LOCK = threading.Lock()
+
+
+def _alert_silences():
+    if _at is None:
+        return {}
+    with _ALERT_SILENCE_LOCK:
+        return _at.load_silences()
+
+
+def _alert_silence_annotate(items, now=None):
+    """Incident records (copies) with "silenced" on the active silenced ones."""
+    sil = _alert_silences()
+    if not sil:
+        return items
+    now = now or time.time()
+    out = []
+    for i in items:
+        e = _at.silence_for(sil, i, now) if i.get("status") == "active" else None
+        out.append(dict(i, silenced=_at.silence_view(e)) if e else i)
+    return out
+
+
+def _alert_silence_pass(now, active, transitions):
+    """The incident check: which (id, transition) are silenced, then drop the
+    silences that ended (timed ones past their end, "until resolved" ones
+    whose incident is no longer active)."""
+    out = set()
+    if _at is None:
+        return out
+    try:
+        with _ALERT_SILENCE_LOCK:
+            sil = _at.load_silences()
+            if not sil:
+                return out
+            for inc, tr in transitions:
+                if _at.silence_for(sil, inc, now):
+                    out.add((inc.get("id"), tr))
+            if _at.prune_silences(sil, now, active):
+                _at.save_silences(sil)
+    except Exception as exc:
+        print("[incidents] silences: %r" % (exc,), flush=True)
+    return out
+
+
+def silence_incident(body, identity):
+    """POST /api/incidents/silence {id, duration: 1h|8h|24h|resolved|cancel}
+    (admin): no push for the open alert's key while silenced."""
+    if _at is None:
+        return 503, {"ok": False, "error": "alert_types module unavailable"}
+    body = body if isinstance(body, dict) else {}
+    iid = str(body.get("id") or "")
+    duration = str(body.get("duration") or "")
+    if not iid:
+        raise ValueError("id is required")
+    if duration != "cancel" and duration not in _at.SILENCE_DURATIONS:
+        raise ValueError("duration must be 1h, 8h, 24h, resolved or cancel")
+    with _INCIDENT_LOCK:
+        inc = next((i for i in _load_incidents() if i.get("id") == iid and i.get("status") == "active"), None)
+        active = {i.get("key"): i.get("id") for i in _load_incidents() if i.get("status") == "active"}
+    if inc is None:
+        return 200, {"ok": False, "error": "Alert not found or no longer open"}
+    now = time.time()
+    user = (identity or {}).get("username") or "?"
+    with _ALERT_SILENCE_LOCK:
+        sil = _at.load_silences()
+        _at.prune_silences(sil, now, active)
+        if duration == "cancel":
+            e = sil.pop(str(inc.get("key")), None)
+            if e is None:
+                return 200, {"ok": False, "error": "This alert is not silenced"}
+        else:
+            e = _at.add_silence(sil, inc, duration, user, now)
+        _at.save_silences(sil)
+    if duration == "cancel":
+        print("[alerts] audit: %s unsilenced %s (incident %s)" % (user, inc.get("key"), iid), flush=True)
+        return 200, {"ok": True, "silenced": None}
+    print("[alerts] audit: %s silenced %s for %s (incident %s)"
+          % (user, inc.get("key"), _at.SILENCE_LABELS[duration], iid), flush=True)
+    return 200, {"ok": True, "silenced": _at.silence_view(e)}
+
+
 def _notify_async(incident, transition, force=False, priority=None, gate=None):
     """Push one transition. gate: the caller's _alert_gate result ("" =
     checked, push); None = look it up here."""
@@ -24288,10 +24380,13 @@ def build_alert_history(query, identity):
         try:
             _reg, index = _alert_registry()
             modes, cfg = _alert_type_modes(), _load_alert_config()
+            sil, now = _alert_silences(), time.time()
             for r in out["items"]:
                 t = index.get(r["key"])
                 r["alert_type"] = {"id": t["id"], "title": t["title"],
                                    "mode": _at.mode_of(t, modes, cfg)} if t else None
+                e = _at.silence_for(sil, r, now) if r["status"] == "open" else None
+                r["silenced"] = _at.silence_view(e)
         except Exception as exc:
             print("[incidents] alert types: %r" % (exc,), flush=True)
     return 200, out
@@ -25269,10 +25364,15 @@ def _reconcile_incidents(desired):
                 changed = True
         if changed:
             _incident_write_json(INCIDENTS_FILE, {"items": _trim_incidents(items)})
+        active_now = {i.get("key"): i.get("id") for i in items if i.get("status") == "active"}
+    silenced = _alert_silence_pass(now, active_now, [(i, "opened") for i in opened] +
+                                   [(i, "resolved") for i in resolved])
     for inc in opened:
-        _notify_async(inc, "opened", gate=_alert_gate(inc, "opened", modes.get(inc["key"], "push")) or "")
+        _notify_async(inc, "opened", gate=_alert_gate(inc, "opened", modes.get(inc["key"], "push"))
+                      or ("silenced" if (inc["id"], "opened") in silenced else ""))
     for inc in resolved:
-        _notify_async(inc, "resolved", gate=_alert_gate(inc, "resolved", mode_of(inc.get("key"))) or "")
+        _notify_async(inc, "resolved", gate=_alert_gate(inc, "resolved", mode_of(inc.get("key")))
+                      or ("silenced" if (inc.get("id"), "resolved") in silenced else ""))
     return opened, resolved
 
 

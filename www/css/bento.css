@@ -3096,6 +3096,9 @@ body.light-theme .card-topglow::before { opacity: .26; }
 .incident-item[data-sev="info"] .incident-dot { background: var(--accent); }
 .incident-item.is-resolved { opacity: .68; }
 .incident-item.is-resolved .incident-dot { background: var(--green); }
+/* 3.4.3: a silenced alert - greyed, out of the badge, no push */
+.incident-item.is-silenced { opacity: .62; }
+.incident-item.is-silenced .incident-dot { background: var(--muted); box-shadow: none; }
 .incident-item-copy { flex: 1 1 auto; min-width: 0; }
 .incident-item-title {
   color: var(--text);
@@ -4187,7 +4190,9 @@ body.light-theme .is-allowed .fw-legend-pct { color: #18762b; }
 #sys-alerts tr.trip-hist-details > td { padding: 4px 14px 14px; background: color-mix(in srgb, var(--accent) 6%, transparent); white-space: normal; }
 #sys-alerts .sys-alert-detail > .incident-item-detail { margin: 0 0 10px; font-size: 12.5px; color: var(--text); white-space: pre-line; }
 #sys-alerts .sys-alert-detail > .dev-guide { margin: 0 0 10px; }
-#sys-alerts .sys-alert-acts { display: flex; gap: 8px; margin-top: 10px; }
+#sys-alerts .sys-alert-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+#sys-alerts .sys-alert-silence { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#sys-alerts .sys-alert-silence > .muted { font-size: 12px; margin-right: 2px; }
 #sys-alerts td.trip-hist-empty { text-align: center; padding: 32px 14px; }
 #sys-alerts td.trip-hist-empty strong { display: block; font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
 #sys-alerts td.trip-hist-empty .muted { font-size: 12.5px; }

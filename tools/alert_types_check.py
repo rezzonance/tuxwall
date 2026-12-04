@@ -20,7 +20,11 @@
   Dashboard only -> listed without a push;
 - HTTP (loopback harness): GET /api/incidents/types 401 / viewer read-only /
   admin; POST /api/alerts/types viewer 403, foreign Origin 403, admin saves,
-  invalid -> 400.
+  invalid -> 400;
+- silence: 1 h / 8 h / 24 h / until resolved; no push while silenced (opened,
+  resolved, re-opened inside the time), expiry, "until resolved" ends with
+  the incident (its resolve not pushed), bell annotation + badge count,
+  history row, 0600 bounded state, POST /api/incidents/silence roles + CSRF.
 
     python3 tools/alert_types_check.py
 """
@@ -365,12 +369,165 @@ def t_api():
         h.close()
 
 
+def t_silence_pure():
+    sil = {}
+    inc = {"id": "i1", "key": "disk:root"}
+    e = T.add_silence(sil, inc, "1h", "boss", 1000.0)
+    check(e["until"] == 4600.0 and T.silence_for(sil, inc, 4599) and not T.silence_for(sil, inc, 4600),
+          "1 h silence: active until its end")
+    check(T.silence_for(sil, {"id": "other", "key": "disk:root"}, 2000), "timed silence covers a re-opened alert")
+    check(T.prune_silences(sil, 4600) == 1 and not sil, "expired silence pruned")
+    for d, secs in (("8h", 28800), ("24h", 86400)):
+        check(T.add_silence({}, inc, d, "", 0.0)["until"] == secs, "%s silence" % d)
+    T.add_silence(sil, inc, "resolved", "boss", 1000.0)
+    check(T.silence_for(sil, inc, 10 ** 9) and not T.silence_for(sil, {"id": "i2", "key": "disk:root"}, 1001),
+          "until resolved: only that incident, no time limit")
+    check(T.prune_silences(sil, 10 ** 9) == 0, "until resolved: kept without an active map")
+    check(T.prune_silences(sil, 1001, {"disk:root": "i1"}) == 0 and sil, "kept while its incident is active")
+    check(T.prune_silences(sil, 1001, {}) == 1 and not sil, "dropped once its incident is gone")
+    for bad in ("2h", "", None):
+        try:
+            T.add_silence({}, inc, bad, "", 0)
+            check(False, "bad duration %r refused" % bad)
+        except ValueError:
+            check(True, "bad duration %r refused" % bad)
+    v = T.silence_view(T.add_silence({}, inc, "8h", "boss", 0.0))
+    check(v == {"duration": "8h", "label": "8 hours", "until": 28800, "by": "boss", "at": 0.0}, "silence view")
+
+
+def t_silence_api():
+    import api_harness
+    h = api_harness.Harness()
+    try:
+        A = h.mod
+        s = h.scratch
+        A.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
+        A.INCIDENTS_FILE = os.path.join(s, "incidents.json")
+        AH.LOG_FILE = os.path.join(s, "alert-log.json")
+        T.SILENCE_FILE = os.path.join(s, "alert-silences.json")
+        with open(A.ALERT_CONFIG_FILE, "w") as f:
+            json.dump(OLD_ALERTS, f)
+        A._plugin_ids = lambda: []
+        A._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
+        dispatched = []
+        A._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []
+
+        def results(key):
+            return [(e["transition"], e["result"]) for e in AH.load_log() if e.get("key") == key]
+
+        def settle(n_before, n=1):
+            deadline = time.time() + 5
+            while time.time() < deadline and len(AH.load_log()) < n_before + n:
+                time.sleep(0.02)
+
+        def run(desired, n=0):
+            before = len(AH.load_log())
+            out = A._reconcile_incidents(dict(desired))
+            settle(before, n)
+            return out
+
+        disk = {"disk:root": ("critical", "Disk", "99 %")}
+        lan = {"lan:eth9": ("critical", "LAN missing", "gone")}
+        run(dict(disk, **lan), 2)
+        inc_disk = next(i for i in A._load_incidents() if i["key"] == "disk:root")
+        inc_lan = next(i for i in A._load_incidents() if i["key"] == "lan:eth9" and i["status"] == "active")
+        check(results("disk:root") == [("opened", "sent")], "fixture: disk alert opened + pushed")
+
+        code, r = A.silence_incident({"id": inc_disk["id"], "duration": "1h"}, {"username": "boss"})
+        check(code == 200 and r["ok"] and r["silenced"]["duration"] == "1h", "silence 1 h")
+        check(oct(os.stat(T.SILENCE_FILE).st_mode & 0o777) == "0o600", "silence file 0600")
+        b = A.build_incidents()
+        row = next(i for i in b["incidents"] if i["key"] == "disk:root")
+        check(row.get("silenced", {}).get("duration") == "1h" and b["silenced"] == 1
+              and b["attention"] == b["unacknowledged"] - 1, "bell: silenced flag, left out of the badge (%r)" %
+              {k: b[k] for k in ("silenced", "attention", "unacknowledged")})
+        code, hist = A.build_alert_history({}, {"username": "boss", "role": "admin"})
+        hr = next(x for x in hist["items"] if x["id"] == inc_disk["id"])
+        check((hr.get("silenced") or {}).get("label") == "1 hour", "history row carries the silence")
+
+        # resolves while silenced -> no push; re-opens inside the hour -> no push
+        dispatched.clear()
+        run(lan, 1)
+        run(dict(disk, **lan), 1)
+        check(not [d for d in dispatched if d[0] == "disk:root"]
+              and results("disk:root")[-2:] == [("resolved", "silenced"), ("opened", "silenced")],
+              "silenced: resolve and re-open not pushed (%r)" % results("disk:root"))
+        check(AH.PUSH_LABELS["silenced"] == "Silenced", "push label Silenced")
+        # expiry: the silence ends by itself
+        sil = T.load_silences()
+        sil["disk:root"]["until"] = time.time() - 1
+        T.save_silences(sil)
+        run(lan, 1)
+        check(("disk:root", "resolved") in dispatched and "disk:root" not in T.load_silences(),
+              "after the silence ends: pushed again, entry pruned")
+        b = A.build_incidents()
+        check(not [i for i in b["incidents"] if i.get("silenced")], "expired silence no longer greys the bell")
+
+        # until resolved: covers this incident only; its resolve is not pushed; then over
+        code, r = A.silence_incident({"id": inc_lan["id"], "duration": "resolved"}, {"username": "boss"})
+        check(r["ok"] and r["silenced"]["until"] is None, "silence until resolved")
+        dispatched.clear()
+        run({}, 1)
+        check(("lan:eth9", "resolved") not in dispatched and results("lan:eth9")[-1] == ("resolved", "silenced")
+              and "lan:eth9" not in T.load_silences(), "until resolved: resolve not pushed, silence over")
+        run(lan, 1)
+        check(("lan:eth9", "opened") in dispatched, "the next occurrence is pushed again")
+
+        # refusals
+        inc_lan = next(i for i in A._load_incidents() if i["key"] == "lan:eth9" and i["status"] == "active")
+        code, r = A.silence_incident({"id": "nope", "duration": "1h"}, {"username": "boss"})
+        check(code == 200 and not r["ok"], "unknown / closed alert refused")
+        code, r = A.silence_incident({"id": inc_lan["id"], "duration": "cancel"}, {"username": "boss"})
+        check(not r["ok"], "cancel without a silence refused")
+        for bad in ({"id": inc_lan["id"], "duration": "2h"}, {"duration": "1h"}):
+            try:
+                A.silence_incident(bad, {"username": "boss"})
+                check(False, "bad request refused %r" % bad)
+            except ValueError:
+                check(True, "bad request refused %r" % bad)
+        A.silence_incident({"id": inc_lan["id"], "duration": "24h"}, {"username": "boss"})
+        code, r = A.silence_incident({"id": inc_lan["id"], "duration": "cancel"}, {"username": "boss"})
+        check(r["ok"] and "lan:eth9" not in T.load_silences(), "unsilence")
+
+        # bounded state
+        big = {}
+        for n in range(T.SILENCE_MAX + 30):
+            T.add_silence(big, {"id": "x%d" % n, "key": "k:%d" % n}, "24h", "", 1000.0 + n)
+        T.save_silences(big)
+        kept = T.load_silences()
+        check(len(kept) == T.SILENCE_MAX and "k:%d" % (T.SILENCE_MAX + 29) in kept and "k:0" not in kept,
+              "silences bounded (newest kept)")
+        T.save_silences({})
+
+        # HTTP
+        r = h.request("POST", "/api/incidents/silence", role="viewer", origin=h.SAME,
+                      body={"id": inc_lan["id"], "duration": "1h"})
+        check(r.status == 403, "viewer cannot silence (%s)" % r.status)
+        r = h.request("POST", "/api/incidents/silence", role="admin", origin="https://evil.example",
+                      body={"id": inc_lan["id"], "duration": "1h"})
+        check(r.status == 403 and not T.load_silences(), "foreign Origin refused (%s)" % r.status)
+        r = h.request("POST", "/api/incidents/silence", role="admin", origin=h.SAME,
+                      body={"id": inc_lan["id"], "duration": "8h"})
+        check(r.status == 200 and r.json["ok"] and "lan:eth9" in T.load_silences(), "admin silences over HTTP")
+        r = h.request("POST", "/api/incidents/silence", role="admin", origin=h.SAME,
+                      body={"id": inc_lan["id"], "duration": "forever"})
+        check(r.status == 400, "bad duration -> 400")
+        r = h.request("GET", "/api/incidents", role="viewer")
+        row = next((i for i in (r.json or {}).get("incidents", []) if i["key"] == "lan:eth9"), {})
+        check(r.status == 200 and row.get("silenced", {}).get("duration") == "8h", "viewer's bell shows the silence")
+    finally:
+        T.SILENCE_FILE = "/var/lib/tuxwall/alert-silences.json"
+        h.close()
+
+
 def main():
     t_registry()
     t_core_keys_covered()
     t_index()
     t_modes()
     t_api()
+    t_silence_pure()
+    t_silence_api()
     print("alert_types_check: %d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0
 

@@ -28,10 +28,21 @@ and a dynamic suffix ("plugin:openwrt:flapping-client" covers
 prefix. The longest match wins. A plugin key no declared type covers is the
 plugin's "Other" type; a core key no type covers is "Other core alerts".
 
+Silence: an admin silences one open alert for 1 h / 8 h / 24 h or until it
+resolves. While silenced its key is not pushed (opened, resolved, re-opened
+within the time - a flapping alert stays quiet), the bell greys it out and
+leaves it out of the badge, and the push log records "silenced". Timed
+silences end by themselves; an "until resolved" one ends with the incident
+(its resolve is not pushed either). Bounded state file
+/var/lib/tuxwall/alert-silences.json (0600).
+
 Pure stdlib; tools/alert_types_check.py runs it on fixtures.
 """
 
+import json
+import os
 import re
+import tempfile
 
 MODES = ("push", "dashboard", "off")
 MODE_LABELS = {"push": "Push + dashboard", "dashboard": "Dashboard only", "off": "Off"}
@@ -422,3 +433,98 @@ def view(registry, modes, cfg=None):
             groups.append({"id": r["source"], "label": r["source_label"]})
     return {"types": rows, "groups": groups, "modes": [{"id": m, "label": MODE_LABELS[m]} for m in MODES],
             "min_severity": cfg.get("min_severity", "warning")}
+
+
+# ── Silence (3.4.3) ─────────────────────────────────────────────────────────
+SILENCE_FILE = "/var/lib/tuxwall/alert-silences.json"
+SILENCE_MAX = 200
+SILENCE_DURATIONS = {"1h": 3600, "8h": 8 * 3600, "24h": 86400, "resolved": None}
+SILENCE_LABELS = {"1h": "1 hour", "8h": "8 hours", "24h": "24 hours", "resolved": "until resolved"}
+
+
+def load_silences(path=None):
+    """-> {incident key: entry}; entry: key, duration, until (epoch or None
+    = until resolved), incident (its id), by, at."""
+    try:
+        with open(path or SILENCE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    items = data.get("items") if isinstance(data, dict) else None
+    out = {}
+    for e in items if isinstance(items, list) else []:
+        if not isinstance(e, dict) or not isinstance(e.get("key"), str) or e.get("duration") not in SILENCE_DURATIONS:
+            continue
+        until = e.get("until")
+        if until is not None and not isinstance(until, (int, float)):
+            continue
+        out[e["key"][:200]] = {"key": e["key"][:200], "duration": e["duration"], "until": until,
+                               "incident": str(e.get("incident") or "")[:64], "by": str(e.get("by") or "")[:64],
+                               "at": e.get("at") if isinstance(e.get("at"), (int, float)) else 0}
+    return out
+
+
+def save_silences(silences, path=None):
+    """Atomic, 0600; the newest SILENCE_MAX entries. The caller serialises writers."""
+    path = path or SILENCE_FILE
+    items = sorted(silences.values(), key=lambda e: e.get("at") or 0)[-SILENCE_MAX:]
+    d = os.path.dirname(path) or "."
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".alert-silences.", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"items": items}, f, separators=(",", ":"))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def silence_for(silences, inc, now):
+    """The silence that applies to an incident record now, or None. An
+    "until resolved" silence covers only the incident it was set on."""
+    e = (silences or {}).get(str((inc or {}).get("key") or ""))
+    if not e:
+        return None
+    if e["until"] is None:
+        return e if e.get("incident") and e["incident"] == str((inc or {}).get("id") or "") else None
+    return e if e["until"] > now else None
+
+
+def prune_silences(silences, now, active=None):
+    """Drop ended silences: timed ones past their end, "until resolved" ones
+    whose incident is no longer active (active: {key: incident id}; None =
+    leave those alone). -> number dropped (silences changed in place)."""
+    gone = []
+    for key, e in silences.items():
+        if e["until"] is not None:
+            if e["until"] <= now:
+                gone.append(key)
+        elif active is not None and active.get(key) != e.get("incident"):
+            gone.append(key)
+    for key in gone:
+        silences.pop(key, None)
+    return len(gone)
+
+
+def add_silence(silences, inc, duration, by, now):
+    """Silence an open incident record. Raises ValueError."""
+    if duration not in SILENCE_DURATIONS:
+        raise ValueError("duration must be 1h, 8h, 24h or resolved")
+    key = str((inc or {}).get("key") or "")
+    if not key:
+        raise ValueError("incident has no key")
+    secs = SILENCE_DURATIONS[duration]
+    e = {"key": key[:200], "duration": duration, "until": (now + secs) if secs else None,
+         "incident": str(inc.get("id") or "")[:64], "by": str(by or "")[:64], "at": now}
+    silences[e["key"]] = e
+    return e
+
+
+def silence_view(e):
+    return {"duration": e["duration"], "label": SILENCE_LABELS[e["duration"]], "until": e["until"],
+            "by": e.get("by") or "", "at": e.get("at") or 0} if e else None

@@ -500,6 +500,22 @@ def main():
     m = re.search(r"function atypeRow\(t, admin\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and '!admin || t.fixed ? " disabled" : ""' in m.group(1), "mode select disabled for viewers")
     check("settings.hidden = false;" in dash, "the Alert settings button is shown to viewers too")
+
+    # 3.4.3 silence: from an open row of System > Alerts (admin); greyed in the bell, out of its badge
+    m = re.search(r"function alertDetails\(r\) \{(.*?)\n  \}", dash, re.S)
+    ad = m.group(1) if m else ""
+    check('r.status === "open" && !r.push_only' in ad and all('["%s", ' % v in ad for v in ("1h", "8h", "24h", "resolved"))
+          and 'data-alert-silence="cancel"' in ad and "isAdminUser()" in ad,
+          "open alert rows: Silence 1 h / 8 h / 24 h / Until resolved, Unsilence (admins)")
+    check('postJSON("/api/incidents/silence"' in dash and '"/api/incidents/silence"' in api,
+          "silence POSTs /api/incidents/silence (routed)")
+    m = re.search(r"function incidentItemHtml\(inc\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and '" is-silenced"' in m.group(1) and "silencedText(inc.silenced)" in m.group(1),
+          "bell: silenced alerts greyed with their end")
+    m = re.search(r"function renderIncidents\(d\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and "d.attention" in m.group(1) and "String(attention)" in m.group(1),
+          "bell badge counts unacknowledged alerts that are not silenced")
+    check(".incident-item.is-silenced" in read(os.path.join(CSS_DIR, "bento.css")), "CSS for silenced alerts")
     check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
           "Alerts page reads GET /api/incidents/history (routed)")
     check("els.incidentSettings.hidden" not in dash, "the bell's All alerts button is shown to viewers too")

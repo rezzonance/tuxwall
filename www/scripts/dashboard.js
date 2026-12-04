@@ -16384,6 +16384,15 @@
 
   const INCIDENT_SEV_LABEL = { critical: "Critical", warning: "Warning", info: "Info" };
 
+  // "silenced for 1 hour (until 14:05)" / "silenced until resolved"
+  function silencedText(sv) {
+    if (!sv) return "";
+    if (sv.until == null) return "silenced until resolved";
+    const t = new Date(sv.until * 1000);
+    const sameDay = new Date().toDateString() === t.toDateString();
+    return "silenced until " + (sameDay ? t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : formatDateTime(sv.until));
+  }
+
   function isAdminUser() {
     return state.role === "admin" || state.isOwner;
   }
@@ -16407,12 +16416,12 @@
     }
     const meta = resolved
       ? `Resolved ${formatRelative(inc.resolved_at || inc.last_seen)}`
-      : `${INCIDENT_SEV_LABEL[sev] || "Info"} · ${formatRelative(inc.last_seen)}${inc.acknowledged ? " · acknowledged" : ""}`;
+      : `${INCIDENT_SEV_LABEL[sev] || "Info"} · ${formatRelative(inc.last_seen)}${inc.acknowledged ? " · acknowledged" : ""}${inc.silenced ? " · " + silencedText(inc.silenced) : ""}`;
     // service health incidents carry short steps (same look as the device "What to do")
     const steps = !resolved && Array.isArray(inc.steps) && inc.steps.length
       ? `<div class="dev-guide incident-item-guide"><p class="dev-guide-h"><b>What to do</b></p><ol>${inc.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></div>`
       : "";
-    return `<div class="incident-item${resolved ? " is-resolved" : ""}" data-sev="${esc(sev)}" data-id="${esc(inc.id)}">
+    return `<div class="incident-item${resolved ? " is-resolved" : ""}${!resolved && inc.silenced ? " is-silenced" : ""}" data-sev="${esc(sev)}" data-id="${esc(inc.id)}">
       <span class="incident-dot" aria-hidden="true"></span>
       <div class="incident-item-copy">
         <div class="incident-item-title">${esc(inc.title || "Incident")}</div>
@@ -16430,10 +16439,12 @@
     const active = items.filter((i) => i.status === "active");
     const resolved = items.filter((i) => i.status !== "active").slice(0, 12);
     const unack = d.unacknowledged || 0;
+    // 3.4.3: silenced alerts stay listed (greyed) but leave the badge
+    const attention = typeof d.attention === "number" ? d.attention : unack;
 
     if (els.incidentBadge) {
-      els.incidentBadge.textContent = unack > 99 ? "99+" : String(unack);
-      els.incidentBadge.hidden = unack === 0;
+      els.incidentBadge.textContent = attention > 99 ? "99+" : String(attention);
+      els.incidentBadge.hidden = attention === 0;
     }
     if (els.incidentSummary) {
       els.incidentSummary.textContent = active.length
@@ -16645,6 +16656,7 @@
     if (p.opened) add(r.kind === "notification" ? "Push" : "Push when opened", (p.opened.label || p.opened.result) + (p.opened.failed && p.opened.failed.length ? " (failed: " + p.opened.failed.join(", ") + ")" : p.opened.channels && p.opened.channels.length ? " (" + p.opened.channels.join(", ") + ")" : ""));
     if (p.resolved) add("Push when resolved", (p.resolved.label || p.resolved.result) + (p.resolved.failed && p.resolved.failed.length ? " (failed: " + p.resolved.failed.join(", ") + ")" : ""));
     if (r.push_only && r.kind !== "notification") add("Shown in the bell", "no - sent as a push only (the dashboard is unreachable while it lasts)");
+    if (r.silenced) add("Silenced", silencedText(r.silenced).replace(/^silenced /, "") + (r.silenced.by ? " · by " + r.silenced.by : ""));
     if (r.alert_type) add("Alert type", r.alert_type.title + " · " + (ATYPE_MODE_LABEL[r.alert_type.mode] || r.alert_type.mode));
     add("Check", r.key);
     const steps = (r.steps || []).length
@@ -16654,6 +16666,15 @@
     if (isAdminUser() && r.kind === "incident") {
       if (r.status === "open" && !r.acknowledged) acts = `<button type="button" class="btn btn-sm" data-alert-ack="${esc(r.id)}">Acknowledge</button>`;
       else if (r.status === "resolved") acts = `<button type="button" class="btn btn-sm btn-ghost" data-alert-dismiss="${esc(r.id)}">Remove from history</button>`;
+      // 3.4.3: silence an open alert (no push while silenced, greyed in the bell)
+      if (r.status === "open" && !r.push_only) {
+        acts += r.silenced
+          ? `<button type="button" class="btn btn-sm btn-ghost" data-alert-silence="cancel" data-id="${esc(r.id)}">Unsilence</button>`
+          : `<span class="sys-alert-silence" role="group" aria-label="Silence this alert"><span class="muted">Silence</span>` +
+            [["1h", "1 h"], ["8h", "8 h"], ["24h", "24 h"], ["resolved", "Until resolved"]].map(([v, l]) =>
+              `<button type="button" class="btn btn-sm btn-ghost" data-alert-silence="${v}" data-id="${esc(r.id)}" title="${esc(v === "resolved" ? "No push until this alert resolves (its resolve is not pushed either)" : "No push for this alert for " + l)}">${esc(l)}</button>`).join("") +
+            `</span>`;
+      }
     }
     return `<div class="sys-alert-detail"><p class="incident-item-detail">${esc(r.detail || "No further detail.")}</p>${steps}` +
       `<dl class="trip-dl">${kv.join("")}</dl>${acts ? `<div class="sys-alert-acts">${acts}</div>` : ""}</div>`;
@@ -16670,7 +16691,7 @@
         ? (r.acknowledged ? "Open · acknowledged" : "Open")
         : (ALERT_STATUS_LABEL[r.status] || r.status);
       return `<tr class="trip-hist-row sys-alert-row${open ? " is-open" : ""}" data-id="${esc(r.id)}" data-sev="${esc(r.severity)}" data-status="${esc(r.status)}">
-        <td class="sys-alert-title"><div class="incident-item${r.status === "resolved" ? " is-resolved" : ""}" data-sev="${esc(r.severity)}"><span class="incident-dot" aria-hidden="true"></span><div class="incident-item-copy"><div class="incident-item-title">${esc(r.title)}</div><div class="incident-item-meta">${esc(sevLabel)} · ${esc(st)}${r.occurrences > 1 ? ` · ${r.occurrences}× in history` : ""}</div></div></div></td>
+        <td class="sys-alert-title"><div class="incident-item${r.status === "resolved" ? " is-resolved" : ""}${r.silenced ? " is-silenced" : ""}" data-sev="${esc(r.severity)}"><span class="incident-dot" aria-hidden="true"></span><div class="incident-item-copy"><div class="incident-item-title">${esc(r.title)}</div><div class="incident-item-meta">${esc(sevLabel)} · ${esc(st)}${r.silenced ? " · " + esc(silencedText(r.silenced)) : ""}${r.occurrences > 1 ? ` · ${r.occurrences}× in history` : ""}</div></div></div></td>
         <td class="sys-alert-src">${esc(r.source_label)}</td>
         <td class="trip-hist-time"><span class="mono">${esc(formatDateTime(r.opened_at))}</span><span class="trip-age">${esc(formatRelative(r.opened_at))}</span></td>
         <td class="sys-alert-dur">${r.kind === "notification" ? '<span class="muted">—</span>' : esc(alertDuration(r.duration)) + (r.status === "open" ? ' <span class="muted">so far</span>' : "")}</td>
@@ -16779,6 +16800,19 @@
       }
     });
     body.addEventListener("click", async (ev) => {
+      const sil = ev.target.closest("[data-alert-silence]");
+      if (sil) {
+        sil.disabled = true;
+        try {
+          const r = await postJSON("/api/incidents/silence", { id: sil.dataset.id, duration: sil.dataset.alertSilence });
+          if (!r.ok) throw new Error(r.error || "Not saved");
+          await Promise.all([refreshIncidents(), refreshAlertsPage()]);
+        } catch (err) {
+          sil.disabled = false;
+          showBanner(true, "Silence: " + err.message);
+        }
+        return;
+      }
       const act = ev.target.closest("[data-alert-ack], [data-alert-dismiss]");
       if (act) {
         const dismiss = act.hasAttribute("data-alert-dismiss");
