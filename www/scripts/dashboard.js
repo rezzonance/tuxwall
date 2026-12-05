@@ -11194,12 +11194,14 @@
     const bar = document.getElementById("bw-top-bar");
     const sumEl = document.getElementById("bw-top-summary");
     const more = document.getElementById("bw-top-more");
+    const foot = document.getElementById("bw-top-foot");
     const d = bwT.data && bwT.key === bwT.range + "/" + bwT.dir ? bwT.data : null;
     const f = TWChart.fmt;
     const empty = (msg) => {
       list.innerHTML = `<li class="bw-top-empty empty empty-sm">${esc(msg)}</li>`;
       bar.innerHTML = ""; bar.hidden = true;
       more.hidden = true;
+      foot.hidden = !sumEl.textContent.trim();
       list.classList.remove("bw-top-all");
       bwTopTip(null);
     };
@@ -11264,8 +11266,10 @@
       setTimeout(() => list.classList.remove("bw-top-enter"), 900);
     }
     if (bwT.all) list.scrollTop = scroll;
+    foot.hidden = false;
     more.hidden = devs.length <= BWT_TOP;
-    more.textContent = bwT.all ? "Show top 10" : `Show all (${devs.length})`;
+    more.querySelector(".tw-more-label").textContent = bwT.all ? "Show fewer" : "Show all";
+    more.querySelector(".tw-more-count").textContent = bwT.all ? "" : `(${devs.length})`;
     more.setAttribute("aria-expanded", bwT.all ? "true" : "false");
     // keep focus / tooltip on the same device across refreshes
     const again = (k) => k && list.querySelector(`.bw-top-row[data-key="${CSS.escape(k)}"]`);

@@ -688,14 +688,15 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
 .bw-top-card { position: relative; }
 .bw-top-head { flex-wrap: wrap; }
 .bw-top-ctrls { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
-.bw-top-meta { display: flex; align-items: center; gap: 8px; margin: -4px 14px 6px; min-height: 26px; }
-.bw-top-meta .twc-strip { margin: 0; flex: 1 1 auto; min-width: 0; }
-.bw-top-more { flex: none; margin-left: auto; }
-.bw-top-bar { display: flex; gap: 2px; height: 8px; margin: 0 14px 6px; border-radius: 999px; overflow: hidden;
+.bw-top-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 14px; }
+.bw-top-foot[hidden] { display: none; }
+.bw-top-foot .twc-strip { margin: 0; flex: 1 1 auto; min-width: 0; }
+.bw-top-foot .tw-more-btn { flex: none; margin-left: auto; justify-content: center; }
+.bw-top-bar { display: flex; gap: 2px; height: 8px; margin: -2px 14px 6px; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--text) 6%, transparent); }
 .bw-top-seg { flex: 1 1 0; min-width: 3px; background: var(--c); }
 .bw-top-seg-o { background: color-mix(in srgb, var(--muted) 45%, transparent); }
-.bw-top-list { list-style: none; margin: 0 8px 8px; padding: 0 6px; display: flex; flex-direction: column; gap: 1px;
+.bw-top-list { list-style: none; margin: 0 8px 2px; padding: 0 6px; display: flex; flex-direction: column; gap: 1px;
   max-height: calc(10 * 27px - 1px); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .bw-top-list > li { margin: 0; padding: 0; }
 .bw-top-row { display: grid; grid-template-columns: 22px 22px minmax(150px, 1.4fr) minmax(60px, 1fr) 128px 64px;
@@ -853,8 +854,11 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   .bw-chips .twc-chip[aria-pressed="false"] .twc-chip-x { display: none; }
   .bw-top-ctrls { margin-left: 0; width: 100%; }
   .bw-top-ctrls .twc-range { display: flex; flex: 1 1 100%; }
-  .bw-top-meta, .bw-top-bar { margin-left: 10px; margin-right: 10px; }
-  .bw-top-list { margin: 0 2px 8px; padding: 0 6px; }
+  .bw-top-bar { margin-left: 10px; margin-right: 10px; }
+  .bw-top-foot { padding: 4px 10px; }
+  .bw-top-foot .tw-more-btn { min-width: 0; }
+  .bw-top-foot .tw-more-chevron { display: none; }
+  .bw-top-list { margin: 0 2px 2px; padding: 0 6px; }
   .bw-top-row, .bw-top-now-on .bw-top-row { grid-template-columns: 18px 22px minmax(0, 1fr) auto; gap: 8px; padding: 0 6px; }
   .bw-top-share, .bw-top-spark { display: none; }
   .bw-top-amt .muted { width: 38px; }

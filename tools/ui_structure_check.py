@@ -238,6 +238,14 @@ def top_checks(t, html, dash):
     for hid in ("bw-top-list", "bw-top-bar", "bw-top-summary", "bw-top-more", "bw-top-tip"):
         check(hid in ids, "index.html: #%s" % hid)
     check(ids.get("bw-top-list") is not None and ids["bw-top-list"].tag == "ol", "#bw-top-list is an ordered list")
+    foot = ids.get("bw-top-foot")
+    in_foot = {n.attrs.get("id") for n in (foot.walk() if foot else [])}
+    more = ids.get("bw-top-more")
+    check(foot is not None and "show-more-bar" in foot.cls() and {"bw-top-summary", "bw-top-more"} <= in_foot
+          and more is not None and "tw-more-btn" in more.cls() and more.attrs.get("aria-controls") == "bw-top-list"
+          and pane.index('id="bw-top-list"') < pane.index('id="bw-top-foot"'),
+          "Top Downloaders: summary + Show all in the shared .show-more-bar under the list")
+    check('"Show fewer" : "Show all"' in dash and "`(${devs.length})`" in dash, "dashboard.js: Show all (N) / Show fewer")
     check("/api/bandwidth/top?range=" in dash and "function bwTopRender()" in dash and "bwTopRefresh(false);" in dash,
           "dashboard.js: the pane uses the new renderer (GET /api/bandwidth/top)")
     check("TWChart.math.shares(" in dash and "TWChart.math.spark(" in dash, "dashboard.js: share bar + sparklines from TWChart.math")
