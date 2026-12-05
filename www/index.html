@@ -3636,8 +3636,9 @@
               <h2>Encryption</h2>
               <span class="muted">Passphrase for downloads and USB copies</span>
             </div>
-            <div class="bk-form" id="bk-enc">
+            <form class="bk-form" id="bk-enc" data-nosubmit>
               <p class="bk-enc-status" id="bk-enc-status" aria-live="polite">Loading…</p>
+              <input type="text" id="bk-enc-user" class="bk-sr" autocomplete="username" value="TuxWall backup passphrase" readonly aria-hidden="true" tabindex="-1">
               <div class="bk-fields">
                 <label class="fw-field"><span>New passphrase</span>
                   <input type="password" id="bk-enc-pw" autocomplete="new-password" placeholder="10+ characters" maxlength="512"></label>
@@ -3645,7 +3646,7 @@
                   <input type="password" id="bk-enc-pw2" autocomplete="new-password" maxlength="512"></label>
               </div>
               <p class="bk-text bk-note">Stored root-only in <code>/etc/tuxwall/backup-passphrase</code> and never put in a backup. Archives on this router stay unencrypted (root-only) so browsing and restoring keep working. Decrypt elsewhere with <code>gpg -d file.tar.gz.gpg &gt; file.tar.gz</code>.</p>
-            </div>
+            </form>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-hint">Never shown again — keep it in your password manager</span>
               <span class="toolbar-spacer"></span>
@@ -3663,7 +3664,7 @@
             <h2>Upload a backup</h2>
             <span class="muted">Examine a .tar.gz (or encrypted .tar.gz.gpg) from another computer</span>
           </div>
-          <div class="bk-upload" id="bk-sys-drop">
+          <form class="bk-upload" id="bk-sys-drop" data-nosubmit>
             <div class="bk-upload-row">
               <label class="fw-field bk-file-field"><span>Backup file</span>
                 <input type="file" id="bk-sys-file" accept=".tar.gz,.gz,.gpg,.pgp,application/gzip"></label>
@@ -3672,7 +3673,7 @@
               <button class="btn btn-sm btn-primary" id="bk-sys-upload" type="button" disabled>Upload &amp; examine</button>
             </div>
             <p class="muted bk-file-hint" id="bk-sys-file-hint">Choose a .tar.gz — or drop one here.</p>
-          </div>
+          </form>
         </div>
 
         <div class="card bk-card" id="bk-browse-card">
@@ -3960,6 +3961,7 @@
         </div>
         <form id="totp-disable-row" data-nosubmit hidden>
           <label class="login-label" for="totp-disable-pass">Current password</label>
+          <input type="text" id="totp-disable-user" class="bk-sr" autocomplete="username" readonly aria-hidden="true" tabindex="-1">
           <input type="password" id="totp-disable-pass" class="login-input" autocomplete="current-password">
           <label class="login-label" for="totp-disable-code">6-digit code</label>
           <input type="text" id="totp-disable-code" class="login-input" inputmode="numeric" maxlength="6" autocomplete="one-time-code" spellcheck="false">
@@ -4276,7 +4278,7 @@
 <script src="/scripts/https-settings.js?v=202611280850"></script>
 <script src="/scripts/devices.js?v=202612041800"></script>
 <script src="/scripts/suricata-suppress.js?v=202611280850"></script>
-<script src="/scripts/dashboard.js?v=202612041826"></script>
+<script src="/scripts/dashboard.js?v=202612042054"></script>
 <script src="/scripts/enhance.js?v=202612042006"></script>
 <script src="/scripts/netmap.js?v=202611280850"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>

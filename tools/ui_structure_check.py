@@ -578,6 +578,40 @@ def main():
             check("#view-vlans" not in css and ".ni-vlans" not in css and ".if-lockbar" not in css,
                   "%s: no CSS for the removed page / lock bar" % name)
 
+    # 3.4.4 Chrome DOM notes ("Password field is not contained in a form",
+    # "Password forms should have (optionally hidden) username fields"):
+    # every password field sits in exactly one form - data-nosubmit (the
+    # buttons are JS-driven; enhance.js prevents the submit) except the login
+    # form - and a form with a current-/new-password field has a text field
+    # before it (a visually hidden, read-only autocomplete="username" one
+    # where the form has none).
+    pws = [n for n in t.root.walk() if n.tag == "input" and n.attrs.get("type") == "password"]
+    check(len(pws) >= 10, "index.html: password fields found (%d)" % len(pws))
+    for n in pws:
+        forms = [a for a in n.ancestors() if a.tag == "form"]
+        check(len(forms) == 1, "index.html: password #%s inside exactly one <form> (%d)" % (n.attrs.get("id"), len(forms)))
+        if not forms:
+            continue
+        f = forms[0]
+        if f.attrs.get("id") != "login-form":
+            check("data-nosubmit" in f.attrs, "index.html: form of #%s is data-nosubmit" % n.attrs.get("id"))
+        if n.attrs.get("autocomplete") in ("current-password", "new-password"):
+            before = [x for x in f.walk() if x.tag == "input" and x.order < n.order
+                      and x.attrs.get("type", "text") == "text"]
+            check(before, "index.html: password form of #%s has a username field before it" % n.attrs.get("id"))
+    for fid, uid in (("bk-enc", "bk-enc-user"), ("totp-disable-row", "totp-disable-user")):
+        u = ids.get(uid)
+        check(u is not None and ids.get(fid) in u.ancestors() and u.attrs.get("autocomplete") == "username"
+              and "bk-sr" in u.cls() and "readonly" in u.attrs and u.attrs.get("aria-hidden") == "true"
+              and u.attrs.get("tabindex") == "-1", "index.html: #%s hidden username field #%s" % (fid, uid))
+    for fid in ("bk-enc", "bk-sys-drop"):
+        check(fid in ids and ids[fid].tag == "form", "index.html: #%s is a form" % fid)
+    check(re.search(r"(?m)^\.bk-sr \{", read(os.path.join(CSS_DIR, "polish.css"))),
+          "polish.css: .bk-sr is a global visually-hidden class")
+    check('els.totpDisableUser.value = state.username || ""' in dash, "dashboard.js: TOTP hidden username = signed-in user")
+    enh_js = read(os.path.join(ROOT, "www", "scripts", "enhance.js"))
+    check('matches("form[data-nosubmit]")) ev.preventDefault()' in enh_js, "enhance.js: data-nosubmit forms never submit")
+
     # cache-busters
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):

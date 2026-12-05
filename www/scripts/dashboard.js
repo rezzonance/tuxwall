@@ -545,6 +545,7 @@
     totpConfirmBtn: document.getElementById("totp-confirm-btn"),
     totpCancelBtn: document.getElementById("totp-cancel-btn"),
     totpDisableRow: document.getElementById("totp-disable-row"),
+    totpDisableUser: document.getElementById("totp-disable-user"),
     totpDisablePass: document.getElementById("totp-disable-pass"),
     totpDisableCode: document.getElementById("totp-disable-code"),
     totpDisableBtn: document.getElementById("totp-disable-btn"),
@@ -17153,6 +17154,7 @@
     els.totpStartBtn.hidden = on;
     els.totpEnroll.hidden = true;
     els.totpDisableRow.hidden = !on;
+    if (els.totpDisableUser) els.totpDisableUser.value = state.username || "";
     els.totpCode.value = "";
     els.totpDisablePass.value = "";
     els.totpDisableCode.value = "";
