@@ -2019,8 +2019,9 @@ PY
     # Ookla's speedtest CLI is optional, proprietary and under Ookla's own
     # licence: TuxWall never downloads it (3.5.0; earlier versions fetched it
     # here). An administrator installs it by hand, and the dashboard asks an
-    # admin to accept Ookla's terms once before its first test.
-    if command -v speedtest >/dev/null 2>&1; then
+    # admin to accept Ookla's terms once before its first test. (dpkg's PATH
+    # may lack /usr/local/bin, where install-speedtest.sh puts it.)
+    if command -v speedtest >/dev/null 2>&1 || [[ -x /usr/local/bin/speedtest ]]; then
       echo "   built-in test ready; Ookla's speedtest is installed too (optional - accept its licence once in Traffic Shaping)"
     else
       echo "   built-in test ready (nothing to install)"

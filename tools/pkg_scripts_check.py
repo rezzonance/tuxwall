@@ -897,7 +897,7 @@ def t_ookla_optin():
     try:
         fakebin(d, {"curl": FAKE})
         script = ('step() { echo "STEP $*"; }\nui_tip() { echo "TIP $*"; }\nui_skip() { echo "SKIP $*"; }\n'
-                  + step + "\n")
+                  + step.replace("/usr/local/bin/speedtest", d + "/no-such-speedtest") + "\n")
         rc, calls, out, err = bash_run(d, script, path_extra=False)
         check(rc == 0 and calls == [] and "TIP Optional: Ookla" in out and "built-in test ready" in out,
               "step 17 without speedtest: tip only, nothing run (%s)" % out.strip())
@@ -905,6 +905,12 @@ def t_ookla_optin():
         rc, calls, out, err = bash_run(d, script, path_extra=False)
         check(rc == 0 and calls == [] and "accept its licence once" in out and "TIP" not in out,
               "step 17 with speedtest: a note, the binary is not run (%s)" % calls)
+        os.unlink(d + "/fbin/speedtest")
+        open(d + "/no-such-speedtest", "w").close()
+        os.chmod(d + "/no-such-speedtest", 0o755)
+        rc, calls, out, err = bash_run(d, script, path_extra=False)
+        check(rc == 0 and calls == [] and "accept its licence once" in out,
+              "step 17: /usr/local/bin/speedtest found even when dpkg's PATH lacks /usr/local/bin")
     finally:
         shutil.rmtree(d, ignore_errors=True)
     inst = open(os.path.join(ROOT_DIR, "tuxwall-install.sh")).read()
