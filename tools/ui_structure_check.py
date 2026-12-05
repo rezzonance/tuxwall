@@ -47,6 +47,24 @@ Session 2 (A4/A5/A8/B):
 3.4.2 the old VLANs page and nav item are gone (#vlans -> #interfaces/vlans),
   no Interfaces apply-lock UI; legacy inter-VLAN rules removable on
   Interfaces > VLANs.
+UI consistency pass (Dec 2026), so drift can't come back:
+- every checkbox (index.html and JS-built markup) is a tw-check (selection)
+  or tw-toggle (on/off setting) or sits in a switch wrapper (fw-switch,
+  tw-switch, toggle, mapfx-toggle); every <select> has tw-select; selects
+  and checkboxes are built as markup, not createElement;
+- every .modal is the dialog family: hidden, one direct .modal-box with one
+  size class (modal-s|m|l), role + aria-modal + aria-labelledby, a
+  .modal-close button first; in .modal-actions the primary / destructive
+  button is the last one; no legacy vlan-modal / wg- / fw-modal-actions;
+  JS-built .modal-box carry a size class too. Not dialogs (NOT_MODALS):
+  the AI terminal overlay, command palette, bell popover, assistant drawer,
+  firewall rule editor panel, map callouts;
+- no native prompt/confirm/alert (or twConfirm || confirm fallbacks) in
+  www/scripts (vendored leaflet/qrcode excluded; plugins ship their own
+  pages and are not checked here); enhance.js defines twConfirm, twPrompt,
+  twAlert;
+- a muted paragraph of 160+ characters in index.html is an explanatory
+  note and must be a .bl-note (or .vl-info); exemptions in NOTE_EXEMPT.
 
     python3 tools/ui_structure_check.py
 """
@@ -133,6 +151,117 @@ class Tree(HTMLParser):
             n = n.parent
         if n is not None and n.parent is not None:
             self.cur = n.parent
+
+
+
+# ---------------------------------------------------------------------------
+# UI consistency guard rails (Dec 2026): one control style, one dialog family,
+# no native prompt/confirm/alert, explanatory notes in the note component.
+# ---------------------------------------------------------------------------
+SWITCH_WRAPS = {"fw-switch", "tw-switch", "toggle", "mapfx-toggle"}   # input hidden, drawn by the wrapper
+SWITCH_WRAP_RE = re.compile(r'class="(?:fw-switch|tw-switch|toggle|mapfx-toggle)\b')
+VENDORED_JS = {"leaflet.js", "qrcode.js"}
+# dialog-like UI that is deliberately not a .modal (reason)
+NOT_MODALS = {
+    "oc-modal": "AI page terminal overlay: lives inside the terminal pane in the terminal palette",
+    "tw-pal": "command palette (search box, not a dialog with actions)",
+    "incident-panel": "bell popover anchored to the top bar",
+    "aip": "assistant side drawer, non-modal",
+    "fwp-edpanel": "firewall rule editor side panel, non-modal",
+    "leaflet-popup": "map callouts",
+}
+# loose long muted paragraphs that are not notes (reason)
+NOTE_EXEMPT = {
+    "wg-unconfigured": "set-up state of the WireGuard page (body text of an empty card)",
+    "plugins-intro": "card header strip next to the plugins path chip",
+}
+LEGACY_DIALOG = ("vlan-modal", "wg-modal-actions", "fw-modal-actions")
+
+
+def consistency_checks(t, html):
+    nodes = list(t.root.walk())
+    # controls
+    for n in nodes:
+        if n.tag == "input" and n.attrs.get("type") == "checkbox":
+            wrapped = any(SWITCH_WRAPS & set(a.cls()) for a in n.ancestors())
+            check(wrapped or {"tw-check", "tw-toggle"} & set(n.cls()),
+                  "index.html: checkbox #%s uses tw-check / tw-toggle or a switch wrapper" % n.attrs.get("id", "?"))
+        if n.tag == "select":
+            check("tw-select" in n.cls(), "index.html: select #%s has class tw-select" % n.attrs.get("id", "?"))
+    # dialogs
+    modals = [n for n in nodes if "modal" in n.cls()]
+    check(len(modals) >= 16, "index.html: dialogs found (%d)" % len(modals))
+    for m in modals:
+        mid = m.attrs.get("id", "?")
+        check("hidden" in m.attrs, "dialog #%s starts hidden" % mid)
+        boxes = [c for c in m.children if "modal-box" in c.cls()]
+        check(len(boxes) == 1, "dialog #%s: one direct .modal-box" % mid)
+        if not boxes:
+            continue
+        b = boxes[0]
+        check(len({"modal-s", "modal-m", "modal-l"} & set(b.cls())) == 1, "dialog #%s: one size class modal-s|m|l" % mid)
+        check(b.attrs.get("role") in ("dialog", "alertdialog") and b.attrs.get("aria-modal") == "true"
+              and b.attrs.get("aria-labelledby"), "dialog #%s: role, aria-modal, aria-labelledby" % mid)
+        x = [c for c in b.children if "modal-close" in c.cls()]
+        check(len(x) == 1 and x[0].tag == "button" and x[0].attrs.get("type") == "button" and x[0].attrs.get("aria-label"),
+              "dialog #%s: one .modal-close button (type=button, aria-label) first in the box" % mid)
+        check(b.children and "modal-close" in b.children[0].cls(), "dialog #%s: close button first" % mid)
+        for acts in [n for n in b.walk() if "modal-actions" in n.cls()]:
+            btns = [c for c in acts.children if c.tag == "button"]
+            strong = [i for i, c in enumerate(btns) if {"btn-primary", "btn-danger"} & set(c.cls())]
+            check(not strong or strong == [len(btns) - 1],
+                  "dialog #%s: the primary / destructive action is the last (right-most) button" % mid)
+    for legacy in LEGACY_DIALOG:
+        check(legacy not in html, "index.html: no legacy %s markup" % legacy)
+    # notes: a long loose muted paragraph is an explanatory note -> bl-note
+    for m in re.finditer(r'<p\b([^>]*)>(.*?)</p>', html, re.S):
+        attrs, text = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        cls = (re.search(r'class="([^"]*)"', attrs) or [None, ""])[1].split()
+        if "muted" not in cls or len(text) < 160 or {"bl-note", "sec-note", "vl-info"} & set(cls):
+            continue
+        head = html[:m.start()]
+        exempt = [k for k in NOTE_EXEMPT if head.rfind('id="%s"' % k) > head.rfind("</section>") or
+                  head.rfind('class="%s"' % k) > head.rfind("</div>", 0, head.rfind('class="%s"' % k) + 1) and
+                  head.rfind('class="%s"' % k) > len(head) - 400]
+        check(exempt, "index.html: long muted paragraph is a note -> bl-note: %r" % text[:60])
+
+    # scripts: same rules where the markup is built in JS
+    sdir = os.path.join(ROOT, "www", "scripts")
+    for f in sorted(os.listdir(sdir)):
+        if not f.endswith(".js") or f in VENDORED_JS:
+            continue
+        src = read(os.path.join(sdir, f))
+        for m in re.finditer(r"<select\b[^>]*>", src):
+            check("tw-select" in m.group(0), "%s: built <select> has class tw-select: %s" % (f, m.group(0)[:60]))
+        for m in re.finditer(r'<input\b[^>]*type="checkbox"[^>]*>', src):
+            tag = m.group(0)
+            wrapped = SWITCH_WRAP_RE.search(src[max(0, m.start() - 160):m.start()])
+            check("tw-check" in tag or "tw-toggle" in tag or wrapped,
+                  "%s: built checkbox uses tw-check / tw-toggle or a switch wrapper: %s" % (f, tag[:70]))
+        check('createElement("select")' not in src and "type = \"checkbox\"" not in src,
+              "%s: selects/checkboxes are built as markup (so this check sees their classes)" % f)
+        code = "\n".join(ln for ln in src.split("\n") if not ln.lstrip().startswith(("//", "*", "/*")))
+        for m in re.finditer(r"(?<![\w.$])(?:window\.)?(prompt|confirm|alert)\((?!s\))", code):
+            check(False, "%s: native %s() - use twPrompt / twConfirm / twAlert" % (f, m.group(1)))
+        check("twConfirm ||" not in src and "window.confirm" not in src and "window.prompt" not in src,
+              "%s: no native confirm/prompt fallback" % f)
+        for m in re.finditer(r'class="modal-box([^"]*)"|"modal-box([^"]*)"', src):
+            c = (m.group(1) or m.group(2) or "").split()
+            check(len({"modal-s", "modal-m", "modal-l"} & set(c)) == 1, "%s: built .modal-box has a size class" % f)
+        for legacy in LEGACY_DIALOG:
+            check(legacy not in src, "%s: no legacy %s markup" % (f, legacy))
+        for m in re.finditer(r'<div class="modal-actions[^"]*">(.*?)</div>', src, re.S):
+            btns = re.findall(r'<button\b[^>]*class="([^"]*)"', m.group(1))
+            strong = [i for i, c in enumerate(btns) if re.search(r"\bbtn-(primary|danger)\b", c)]
+            check(not strong or strong == [len(btns) - 1], "%s: primary / destructive action last in .modal-actions" % f)
+    enh = read(os.path.join(sdir, "enhance.js"))
+    for api in ("window.twConfirm = ", "window.twPrompt = ", "window.twAlert = twAlert", "window.alert = twAlert"):
+        check(api in enh, "enhance.js defines %s" % api.strip())
+    css = "".join(read(os.path.join(CSS_DIR, c)) for c in sorted(os.listdir(CSS_DIR)) if c.endswith(".css"))
+    for sel in ("input.tw-check", "input.tw-toggle", "select.tw-select", ".modal-box.modal-s", ".modal-box.modal-m",
+                ".modal-box.modal-l", ".modal-actions", ".bl-note.bl-note-sm", ".empty.empty-sm"):
+        check(sel in css, "css: %s is defined" % sel)
+    check(".vlan-modal" not in css, "css: no legacy .vlan-modal rules")
 
 
 def main():
@@ -616,6 +745,8 @@ def main():
     for asset in ("/scripts/devices.js", "/scripts/dashboard.js", "/css/polish.css", "/scripts/suricata-suppress.js",
                   "/scripts/community-settings.js", "/scripts/enhance.js"):
         check(re.search(re.escape(asset) + r"\?v=\d{12}\"", html), "index.html: %s has a ?v= cache-buster" % asset)
+
+    consistency_checks(t, html)
 
     print("ui_structure_check: %d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0
