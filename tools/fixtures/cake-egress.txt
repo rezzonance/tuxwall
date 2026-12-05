@@ -1,0 +1,34 @@
+qdisc cake 800b: root refcnt 5 bandwidth 271Mbit diffserv3 dual-srchost nat nowash ack-filter split-gso rtt 100ms noatm overhead 18 mpu 64 
+ Sent 29866054987 bytes 119514249 pkt (dropped 129473, overlimits 42722946 requeues 47509) 
+ backlog 0b 0p requeues 47509
+ memory used: 752Kb of 13550000b
+ capacity estimate: 271Mbit
+ min/max network layer size:           28 /    1500
+ min/max overhead-adjusted size:       64 /    1518
+ average network hdr offset:           14
+
+                   Bulk  Best Effort        Voice
+  thresh      16937Kbit      271Mbit    67750Kbit
+  target            5ms          5ms          5ms
+  interval        100ms        100ms        100ms
+  pk_delay          6us        146us         11us
+  av_delay          1us         12us          1us
+  sp_delay          1us          0us          0us
+  backlog            0b           0b           0b
+  pkts            35061    119488978       119683
+  bytes        11086282  29846517859     18753522
+  way_inds           34      8344935           31
+  way_miss         1387      4322395         1529
+  way_cols            0            2            0
+  drops               0           28            0
+  marks               0            0            0
+  ack_drop            0       129445            0
+  sp_flows            1            1            1
+  bk_flows            0            1            0
+  un_flows            0            0            0
+  max_len          1514        68832         1700
+  quantum           516         1514         1514
+
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+ Sent 316199932606 bytes 257226988 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0

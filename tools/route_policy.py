@@ -88,6 +88,9 @@ VIEWER_OK = {
     "GET /api/wireguard": "VPN peers (public keys/addresses only; configs are an admin POST)",
     "GET /api/sqm": "SQM / bufferbloat settings view",
     "GET /api/sqm/speedtest/status": "speed-test progress (starting one is admin)",
+    "GET /api/sqm/history": "Bandwidth > Traffic Shaping charts: CAKE counters per tin, WAN throughput, latency "
+                            "(no addresses; 3.5.0)",
+    "GET /api/sqm/tests": "bufferbloat test history + suggested limits (applying them is the admin POST /api/sqm; 3.5.0)",
     # firewall (read-only views)
     "GET /api/firewall": "firewall rule list",
     "GET /api/firewall/interfaces": "firewall interface list",

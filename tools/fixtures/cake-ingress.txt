@@ -1,0 +1,31 @@
+qdisc cake 800c: root refcnt 2 bandwidth 2155Mbit diffserv3 dual-dsthost nat nowash no-ack-filter split-gso rtt 100ms noatm overhead 18 mpu 64 
+ Sent 318701043065 bytes 256500184 pkt (dropped 726804, overlimits 137748257 requeues 0) 
+ backlog 0b 0p requeues 0
+ memory used: 15506240b of 15140Kb
+ capacity estimate: 2155Mbit
+ min/max network layer size:           46 /    1500
+ min/max overhead-adjusted size:       64 /    1518
+ average network hdr offset:           14
+
+                   Bulk  Best Effort        Voice
+  thresh     134687Kbit     2155Mbit   538750Kbit
+  target            5ms          5ms          5ms
+  interval        100ms        100ms        100ms
+  pk_delay          0us       1.45ms         44us
+  av_delay          0us       1.17ms          2us
+  sp_delay          0us          0us          0us
+  backlog            0b           0b           0b
+  pkts                0    257213008        13980
+  bytes               0 319800260460       849978
+  way_inds            0     21922327            0
+  way_miss            0      4776206            8
+  way_cols            0            0            0
+  drops               0       726804            0
+  marks               0            0            0
+  ack_drop            0            0            0
+  sp_flows            0            3            1
+  bk_flows            0            1            0
+  un_flows            0            0            0
+  max_len             0         9084          134
+  quantum          1514         1514         1514
+

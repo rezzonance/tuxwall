@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Bandwidth > Traffic Shaping back end (3.5.0), www/includes/api_server.py,
+in the loopback harness (tools/api_harness.py: fail-closed sandbox, no writes
+outside a temp dir):
+
+  python3 tools/sqm_stats_check.py
+
+CAKE parser: `tc -s -j qdisc` and the text output (sanitised shapes of a live
+router: tools/fixtures/cake-{egress,ingress}.{json,txt}), both directions,
+JSON == text, a one-tin qdisc, JSON without per-tin data (-> text), no table,
+SQM off / no tc / bad device names. Collector: baselines, interval deltas,
+re-created qdiscs and counter resets (never a delta), one side shaped,
+shaping off (no rows), WAN throughput (and the CAKE fallback), latency join.
+1 min buckets, rollover, bounds, the 1 h / 24 h views, persistence (atomic,
+0600, size on a busy day, restart round trip) and corrupt / foreign /
+oversized files ignored. Bufferbloat: ping parser, phase windows (progress,
+throughput, time), median / p95 / loss, grades at every threshold, the speed
+test's own latency as the fallback. The guided test end to end with FAKE
+ping / speedtest / tc / bash binaries in a temp dir (never the real ones:
+the start + lock are unchanged, shaping is restored, each run is stored in a
+bounded 0600 history). Suggested limits. Endpoints: 401 without a session,
+viewer-readable, range validated; route_policy.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+REAL_KILL = os.kill          # the sandbox blocks os.kill; the fake binaries' PIDs may be signalled
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.dont_write_bytecode = True
+import api_harness  # noqa: E402
+
+PASS = FAIL = 0
+
+
+def check(cond, name):
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+    else:
+        FAIL += 1
+        print("FAIL:", name)
+
+
+H = api_harness.Harness(name="api_server_sqm_stats")
+M = H.mod
+TMP = H.scratch
+FIX = os.path.join(ROOT, "tools", "fixtures")
+check(M.SQM_STATS_FILE == os.path.join(TMP, "sqm-stats.json") and M.SQM_TESTS_FILE == os.path.join(TMP, "sqm-tests.json"),
+      "harness: state files in the scratch dir")
+
+
+def fixture(name):
+    with open(os.path.join(FIX, name)) as f:
+        return f.read()
+
+
+# ── parser ─────────────────────────────────────────────────────────────────
+snaps = {}
+for side, opts_want in (("egress", {"bandwidth": 271_000_000, "flowmode": "dual-srchost", "ack_filter": "enabled"}),
+                        ("ingress", {"bandwidth": 2_155_000_000, "flowmode": "dual-dsthost", "ack_filter": "disabled"})):
+    arr = json.loads(fixture("cake-%s.json" % side))
+    j = M.sqm_cake_from_json(next(q for q in arr if q.get("kind") == "cake"))
+    t = M.sqm_cake_from_text(fixture("cake-%s.txt" % side))
+    snaps[side] = j
+    check(j and t and j["options"] == t["options"], "%s: JSON options == text options" % side)
+    o = j["options"]
+    check(all(o[k] == v for k, v in opts_want.items()) and o["diffserv"] == "diffserv3" and o["nat"] and not o["wash"]
+          and o["split_gso"] and o["rtt_us"] == 100000 and o["atm"] == "noatm" and o["overhead"] == 18 and o["mpu"] == 64,
+          "%s: options %s" % (side, o))
+    check([x["name"] for x in j["tins"]] == ["Bulk", "Best Effort", "Voice"] == [x["name"] for x in t["tins"]],
+          "%s: three named tins (JSON: by diffserv mode, text: table header)" % side)
+    exact = ("bytes", "pkts", "drops", "marks", "ack", "backlog", "flows")
+    check(all(a[k] == b[k] for a, b in zip(j["tins"], t["tins"]) for k in exact),
+          "%s: per-tin counters identical in JSON and text" % side)
+    check(all(abs(a[k] - b[k]) <= max(10, a[k] * 0.01) for a, b in zip(j["tins"], t["tins"]) for k in ("av_us", "pk_us", "thresh")),
+          "%s: delays / thresholds equal within the text rounding" % side)
+    check(j["handle"] == t["handle"] and j["handle"].endswith(":") and j["bytes"] == t["bytes"] and j["drops"] == t["drops"],
+          "%s: handle + totals" % side)
+check(snaps["egress"]["tins"][1]["ack"] > 0 and snaps["ingress"]["tins"][1]["drops"] > 0,
+      "fixtures: ACK-filter drops on egress, drops on ingress")
+
+one = {"kind": "cake", "handle": "1:", "root": True, "options": {"bandwidth": 0, "diffserv": "besteffort"},
+       "tins": [{"sent_bytes": 5, "sent_packets": 1, "drops": 0, "ecn_mark": 2, "ack_drops": 0, "avg_delay_us": 3,
+                 "peak_delay_us": 9, "backlog_bytes": 0, "sparse_flows": 1, "bulk_flows": 0, "unresponsive_flows": 0}]}
+s1 = M.sqm_cake_from_json(one)
+check(s1["options"]["bandwidth"] is None and [x["name"] for x in s1["tins"]] == ["Best Effort"] and s1["tins"][0]["marks"] == 2,
+      "one-tin besteffort, unlimited bandwidth")
+s4 = M.sqm_cake_from_json(dict(one, options={"diffserv": "diffserv8"}, tins=one["tins"] * 8))
+check([x["name"] for x in s4["tins"]] == ["Tin %d" % i for i in range(8)], "diffserv8: generic tin names")
+check(M.sqm_cake_from_json(dict(one, tins=None))["tins"] is None, "JSON without per-tin data -> tins None (text fallback)")
+check(M.sqm_cake_from_json({"kind": "fq_codel"}) is None and M.sqm_cake_from_json("x") is None, "not CAKE -> None")
+check(M.sqm_cake_from_text("qdisc fq_codel 0: root refcnt 2 limit 10240p\n Sent 1 bytes 1 pkt (dropped 0, overlimits 0)") is None,
+      "text: no CAKE -> None")
+bare = M.sqm_cake_from_text("qdisc cake 8001: root refcnt 2 bandwidth unlimited besteffort triple-isolate nonat wash "
+                            "ack-filter-aggressive no-split-gso rtt 20ms raw\n Sent 10 bytes 2 pkt (dropped 1, overlimits 0)")
+check(bare and bare["tins"] == [] and bare["drops"] == 1 and bare["options"]["ack_filter"] == "aggressive"
+      and bare["options"]["raw"] and bare["options"]["rtt_us"] == 20000 and bare["options"]["flowmode"] == "triple-isolate"
+      and bare["options"]["wash"] and not bare["options"]["split_gso"], "text: header only (no table) %s" % bare)
+ing_txt = fixture("cake-ingress.txt").replace("                   Bulk  Best Effort        Voice", "  x")
+check([x["name"] for x in M.sqm_cake_from_text(ing_txt)["tins"]] == ["Bulk", "Best Effort", "Voice"],
+      "text: unreadable header -> names by diffserv mode")
+check(M._sqm_unit("16937Kbit", M._SQM_RATE_UNITS) == 16_937_000 and M._sqm_unit("2.25ms", M._SQM_TIME_UNITS) == 2250
+      and M._sqm_unit("12Kb", M._SQM_SIZE_UNITS) == 12288 and M._sqm_unit("bogus", M._SQM_TIME_UNITS) == 0
+      and M._sqm_unit("5parsecs", M._SQM_TIME_UNITS) == 0, "units")
+
+# sqm_read_cake: which tc output it takes
+real_tc = M._sqm_tc
+calls = []
+
+
+def fake_tc(outputs):
+    def run(args, timeout=5):
+        calls.append(" ".join(args))
+        return outputs.get("json" if "-j" in args else "text")
+    return run
+
+
+try:
+    M._sqm_tc = fake_tc({"json": fixture("cake-egress.json"), "text": "x"})
+    r = M.sqm_read_cake("enp5s0")
+    check(r and r["options"]["bandwidth"] == 271_000_000 and calls == ["-s -j qdisc show dev enp5s0"], "read: JSON only")
+    calls.clear()
+    nojs = json.loads(fixture("cake-egress.json"))
+    for q in nojs:
+        q.pop("tins", None)
+    M._sqm_tc = fake_tc({"json": json.dumps(nojs), "text": fixture("cake-egress.txt")})
+    r = M.sqm_read_cake("enp5s0")
+    check(r and len(r["tins"]) == 3 and len(calls) == 2, "read: CAKE JSON without tins -> text parser")
+    M._sqm_tc = fake_tc({"json": "not json", "text": fixture("cake-ingress.txt")})
+    check(M.sqm_read_cake("ifb4wan")["options"]["bandwidth"] == 2_155_000_000, "read: no JSON support -> text parser")
+    M._sqm_tc = fake_tc({"json": '[{"kind":"fq_codel","handle":"0:","root":true}]', "text": fixture("cake-egress.txt")})
+    check(M.sqm_read_cake("eth0") is None, "read: SQM off (no CAKE root) -> None")
+    M._sqm_tc = fake_tc({"json": None, "text": None})
+    check(M.sqm_read_cake("eth0") is None, "read: tc fails / device gone -> None")
+    calls.clear()
+    check(M.sqm_read_cake("eth0; rm -rf /") is None and M.sqm_read_cake("") is None and not calls,
+          "read: bad device names never reach tc")
+finally:
+    M._sqm_tc = real_tc
+r = H.request("GET", "/api/status")      # (warm the harness; unrelated)
+
+
+# ── collector: deltas, resets, states ──────────────────────────────────────
+def snap(handle="800b:", n=3, scale=1, delays=(10, 400, 20), **over):
+    tins = []
+    for k in range(n):
+        t = {"name": "T%d" % k, "bytes": 1000 * (k + 1) * scale, "pkts": 10 * (k + 1) * scale, "drops": 1 * scale,
+             "marks": 2 * scale, "ack": 3 * scale, "av_us": delays[k % 3], "pk_us": delays[k % 3] * 3,
+             "sp_us": 0, "backlog": 100, "flows": 2, "thresh": 1}
+        t.update(over)
+        tins.append(t)
+    return {"handle": handle, "options": {"bandwidth": 100_000_000}, "bytes": 0, "packets": 0, "drops": 0,
+            "overlimits": 0, "backlog": 0, "tins": tins}
+
+
+T0 = 1796497200.0                      # an hour boundary
+P = M.SQM_STATS_FILE
+
+
+def fresh():
+    if os.path.exists(P):
+        os.unlink(P)
+    return M.SqmStats(path=P)
+
+
+st = fresh()
+LAT = {"ts": T0, "avg_ms": 12.5, "max_ms": 30.0, "loss_pct": 0.0, "jitter_ms": 1.25}
+check(st.tick(T0, {"down": snap(), "up": snap()}, (0, 0), LAT) is None and st.meta["state"] == "on",
+      "tick: first reading is a baseline")
+row = st.tick(T0 + 10, {"down": snap(scale=3), "up": snap(scale=2)}, (12_500_000, 1_250_000), dict(LAT, ts=T0 + 9))
+check(row and row[0] == T0 and row[1] == 10 and row[2] == 10_000_000 and row[3] == 1_000_000,
+      "tick: row start/duration + WAN throughput from the byte counters %s" % (row[:4],))
+dn, up = row[8], row[9]
+check(dn[0] == [2000, 4000, 6000] and dn[1] == [20, 40, 60] and dn[2] == 6 and dn[3] == 12 and dn[4] == 18,
+      "tick: per-tin bytes / packets, drops / marks / ACK drops summed over tins %s" % (dn,))
+check(dn[5] == [10, 400, 20] and dn[6] == [30, 1200, 60] and dn[7] == 300 and dn[8] == 6, "tick: delays, backlog, flows")
+check(up[0] == [1000, 2000, 3000], "tick: upload side independent")
+check(row[4] == 12.5 and row[5] == 30.0 and row[6] == 1.25 and row[7] == 0.0, "tick: latency sample joined")
+row = st.tick(T0 + 20, {"down": snap(scale=4), "up": snap(scale=3)}, (12_500_000, 1_250_000), dict(LAT, ts=T0 - 30))
+check(row[4] is None and row[2] == 0, "tick: a stale latency sample is not joined; idle WAN -> 0")
+row = st.tick(T0 + 30, {"down": snap(handle="800c:", scale=1), "up": snap(scale=4)}, None, None)
+check(row and row[8] is None and row[9] is not None, "tick: new handle (qdisc re-created) -> no delta for that side")
+check(row[3] == int(round(sum(snap(scale=4)["tins"][k]["bytes"] - snap(scale=3)["tins"][k]["bytes"] for k in range(3)) * 8 / 10)),
+      "tick: without WAN counters the throughput is what went through the shapers")
+row = st.tick(T0 + 40, {"down": snap(handle="800c:", scale=0), "up": snap(scale=5)}, None, None)
+check(row[8] is None, "tick: a counter going down -> new baseline, never a negative delta")
+row = st.tick(T0 + 50, {"down": snap(handle="800c:", n=4, scale=1), "up": snap(scale=6)}, None, None)
+check(row[8] is None, "tick: tin count changed -> new baseline")
+row = st.tick(T0 + 60, {"down": None, "up": snap(scale=7)}, None, None)
+check(row and row[8] is None and st.meta["state"] == "partial" and "down" not in st.meta["cake"], "tick: one side shaped -> partial")
+n_live = len(st.live)
+check(st.tick(T0 + 70, {"down": None, "up": None}, None, None) is None and st.meta["state"] == "off" and len(st.live) == n_live,
+      "tick: shaping off -> no row")
+check(st.tick(T0 + 80, {"down": snap(), "up": snap()}, None, None) is None, "tick: shaping back -> baseline first")
+check(st.tick(T0 + 200, {"down": snap(scale=2), "up": snap(scale=2)}, None, None) is None, "tick: a gap > 30 s -> baseline")
+lat_lost = dict(LAT, ts=T0 + 209, loss_pct=100.0, avg_ms=0.0, max_ms=0.0)
+row = st.tick(T0 + 210, {"down": snap(scale=3), "up": snap(scale=3)}, None, lat_lost)
+check(row[4] is None and row[7] == 100.0, "tick: a sample with 100 % loss -> no latency, loss kept")
+
+# ── buckets / bounds / views ───────────────────────────────────────────────
+st = fresh()
+k = 0
+st.tick(T0, {"down": snap(scale=0), "up": snap(scale=0)}, (0, 0), None)
+for i in range(1, 26 * 360 + 1):
+    st.tick(T0 + i * 10, {"down": snap(scale=i), "up": snap(scale=i)}, (i * 125_000, i * 12_500),
+            dict(LAT, ts=T0 + i * 10, avg_ms=10.0 + (i % 6)))
+check(len(st.live) == M.SQM_STATS_LIVE_N, "memory: 1 h of 10 s rows (%d)" % len(st.live))
+check(len(st.mins) <= M.SQM_STATS_MIN_N + 1 and min(st.mins) >= T0 + 26 * 3600 - 60 * (M.SQM_STATS_MIN_N + 1),
+      "memory: 24 h of 1 min rows (%d)" % len(st.mins))
+m = st.mins[T0 + 3 * 3600]
+check(m[0] == T0 + 3 * 3600 and m[1] == 60 and m[8][0] == [6 * 1000, 6 * 2000, 6 * 3000] and m[8][2] == 18,
+      "minute: bytes / drops summed over its six 10 s rows %s" % (m[8][:3],))
+check(m[2] == 100_000 and m[4] == round(sum(10.0 + ((360 + j) % 6) for j in range(0, 6)) / 6, 1), "minute: rates + latency averaged")
+check(m[8][6] == [30, 1200, 60] and m[8][7] == 300, "minute: peak delay / backlog = maximum")
+now = T0 + 26 * 3600 + 5
+v = st.view("live", now=now)
+check(v["range"] == "live" and v["step"] == 10 and 59 <= len(v["points"]) <= 61 and v["state"] == "on", "view live: 10 min of 10 s rows")
+v = st.view("1h", now=now)
+check(355 <= len(v["points"]) <= 361 and v["points"][-1][0] <= now, "view 1h: 10 s rows")
+v = st.view("24h", now=now)
+check(v["step"] == 300 and 287 <= len(v["points"]) <= 289 and all(p[1] == 300 for p in v["points"]), "view 24h: 5 min buckets")
+b = v["points"][100]
+check(b[8][0] == [30 * 1000, 30 * 2000, 30 * 3000], "view 24h: a 5 min bucket sums its 30 rows")
+check(st.view("bogus", now=now)["range"] == "live", "view: unknown range -> live")
+check(v["limits"]["down"] == 100_000_000 and v["tins"]["down"] == ["T0", "T1", "T2"], "view: limits from the CAKE bandwidth, tin names")
+v = st.view("24h", now=now, conf={"down_mbit": 5})
+check(v["limits"]["down"] == 100_000_000, "view: CAKE bandwidth wins over sqm.conf")
+
+# ── persistence ────────────────────────────────────────────────────────────
+st.save(now=now)
+mode = stat.S_IMODE(os.stat(P).st_mode)
+size = os.path.getsize(P)
+check(mode == 0o600, "save: 0600 (%o)" % mode)
+check(not [f for f in os.listdir(TMP) if f.startswith(".sqm-stats")], "save: atomic (no temp file left)")
+check(size <= M.SQM_STATS_FILE_MAX, "save: %d bytes for 24 h (<= %d)" % (size, M.SQM_STATS_FILE_MAX))
+real_time = M.time.time
+M.time.time = lambda: now + 30
+try:
+    st2 = M.SqmStats(path=P)
+finally:
+    M.time.time = real_time
+check(len(st2.mins) >= M.SQM_STATS_MIN_N - 1 and st2.meta["tins"]["down"] == ["T0", "T1", "T2"], "load: minutes + tin names back")
+a, b2 = st._minute_rows()[-10], st2.mins[st._minute_rows()[-10][0]]
+check(b2[8][0] == [-(-x // 1024) * 1024 for x in a[8][0]] and b2[8][2:5] == a[8][2:5] and b2[8][5:7] == a[8][5:7]
+      and b2[2] == a[2] // 1000 * 1000 and b2[8][1] is None, "load: values round-trip (KiB / kbit/s units)")
+v2 = st2.view("1h", now=now + 30)
+check(57 <= len(v2["points"]) <= 61 and all(p[1] == 60 for p in v2["points"]), "after a restart: 1h shows the persisted minutes")
+# busy day: every tin moving lots of bytes, delays in the ms -> still under the cap
+busy = fresh()
+busy.tick(T0, {"down": snap(scale=0), "up": snap(scale=0)}, (0, 0), None)
+big = 10 ** 9
+for i in range(1, 24 * 360 + 1):
+    s_ = snap(scale=i * big // 1000, delays=(12345, 54321, 9999))
+    busy.tick(T0 + i * 10, {"down": s_, "up": s_}, (i * 3 * 10 ** 9, i * 4 * 10 ** 8), dict(LAT, ts=T0 + i * 10, avg_ms=123.4))
+busy.save(now=T0 + 24 * 3600)
+check(os.path.getsize(P) <= M.SQM_STATS_FILE_MAX, "save: busy day %d bytes <= cap" % os.path.getsize(P))
+M.SQM_STATS_FILE_MAX, cap = 20_000, M.SQM_STATS_FILE_MAX
+busy.dirty = True
+busy.save(now=T0 + 24 * 3600)
+M.SQM_STATS_FILE_MAX = cap
+doc = json.load(open(P))
+check(os.path.getsize(P) <= 20_000 and doc["rows"] and doc["rows"][-1][0] == M.SQM_STATS_MIN_N - 1,
+      "save: over the cap -> the oldest minutes go first, the newest stay")
+for name, body in (("garbage", b"\x00\xffnot json"), ("foreign", b'{"v": 2, "step": 60}'), ("list", b"[1, 2]"),
+                   ("bad row", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {}, "rows": [[1, 2]]}).encode()),
+                   ("bad dir", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {},
+                                           "rows": [[1, 2, 3, None, None, None, None, [[1], 0], None]]}).encode()),
+                   ("bad tins", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {"sideways": []}, "rows": []}).encode()),
+                   ("negative", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {},
+                                            "rows": [[1, -5, 3, None, None, None, None, None, None]]}).encode()),
+                   ("oversized", b" " * (M.SQM_STATS_READ_MAX + 10))):
+    with open(P, "wb") as f:
+        f.write(body)
+    s3 = M.SqmStats(path=P)
+    check(not s3.mins and s3.load() is False, "load: %s file ignored" % name)
+old = {"v": 1, "step": 60, "base": 60, "tins": {}, "rows": [[0, 1, 1, None, None, None, None, None, None]]}
+with open(P, "w") as f:
+    json.dump(old, f)
+check(not M.SqmStats(path=P).mins, "load: rows older than 24 h dropped")
+os.unlink(P)
+check(M.SqmStats(path=P).load() is False, "load: missing file is fine")
+src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
+check("start_sqm_stats()" in src.split("def main():")[1], "main starts the collector")
+check("_SQM_STATS.save()" in src.split("def _self_restart")[1].split("\ndef ")[0], "reload saves the history first")
+loop = src.split("def _sqm_stats_loop")[1].split("\ndef ")[0]
+check("last_err > 3600" in loop and "SQM_STATS_SAVE_EVERY" in loop, "loop: errors rate-limited, saves every 2 min")
+
+# ── bufferbloat maths ──────────────────────────────────────────────────────
+for added, g in ((0, "A+"), (4.9, "A+"), (5, "A"), (29.9, "A"), (30, "B"), (59.9, "B"), (60, "C"), (199.9, "C"),
+                 (200, "D"), (399.9, "D"), (400, "F"), (5000, "F"), (None, None)):
+    check(M.sqm_grade(added) == g, "grade %s -> %s (got %s)" % (added, g, M.sqm_grade(added)))
+check(M.sqm_parse_ping_line("[1733412345.123456] 64 bytes from 192.0.2.1: icmp_seq=1 ttl=57 time=11.2 ms")
+      == (1733412345.123456, 11.2), "ping: reply line")
+check(M.sqm_parse_ping_line("[1733412346.5] no answer yet for icmp_seq=2") == (1733412346.5, None), "ping: -O lost line")
+check(M.sqm_parse_ping_line("[1.0] 64 bytes from x: icmp_seq=3 ttl=1 time<1 ms") == (1.0, 1.0), "ping: time<1")
+check(M.sqm_parse_ping_line("PING 192.0.2.1 56(84) bytes") is None and M.sqm_parse_ping_line(None) is None, "ping: other lines")
+ls = M._sqm_lat_stats([10, 11, 12, 13, 100, None])
+check(ls == {"n": 5, "median": 12, "p95": 82.6, "loss": 16.7}, "latency stats: median / p95 / loss %s" % ls)
+check(M._sqm_lat_stats([1, None])["median"] is None, "latency stats: < 3 replies -> no figure")
+marks = {"ping": [100, 101], "download": [102, 112], "upload": [113, 123]}
+w, how = M.sqm_bloat_windows(marks, None, (100, 125))
+check(how == "progress" and w == {"down": (102, 112), "up": (113, 123)}, "windows: from progress events %s" % w)
+rates = [(100 + i * 0.5, (8e8 if 104 <= 100 + i * 0.5 <= 112 else 1e5), (2e8 if 114 <= 100 + i * 0.5 <= 122 else 1e5))
+         for i in range(51)]
+w, how = M.sqm_bloat_windows({}, rates, (100, 125))
+check(how == "throughput" and abs(w["down"][0] - 103.5) < 0.01 and w["down"][1] == 112 and w["up"][1] == 122,
+      "windows: from WAN throughput %s" % w)
+w, how = M.sqm_bloat_windows({}, [], (100, 200))
+check(how == "time" and w == {"down": (115, 155), "up": (160, 200)}, "windows: fixed fractions as the last resort %s" % w)
+samples = [(90 + i * 0.25, 10.0 + (i % 3) * 0.5) for i in range(20)]          # idle 90..95
+samples += [(102 + i * 0.25, 40.0 + (i % 4)) for i in range(40)]              # download
+samples += [(113 + i * 0.25, 90.0 + (i % 5)) for i in range(40)]              # upload
+samples += [(114.1, None)]
+bb = M.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125))
+check(bb["idle"]["median"] == 10.5 and bb["down"]["median"] == 41.5 and bb["up"]["median"] == 92.0,
+      "bufferbloat: medians idle / down / up %s" % ({k: bb[k]["median"] for k in ("idle", "down", "up")},))
+check(bb["added_down"] == 31.0 and bb["added_up"] == 81.5 and bb["added_ms"] == 81.5 and bb["grade"] == "C"
+      and bb["method"] == "progress" and bb["up"]["loss"] == 2.4 and bb["shaped"] is False,
+      "bufferbloat: added latency of the worse direction -> grade C %s" % bb)
+ook = {"ping": {"latency": 9.87}, "download": {"latency": {"iqm": 15.3, "high": 40.0}}, "upload": {"latency": {"iqm": 12.0}}}
+bb = M.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), ook)
+check(bb["source"] == "speedtest" and bb["idle"]["median"] == 9.9 and bb["down"]["median"] == 15.3 and bb["added_ms"] == 5.4
+      and bb["grade"] == "A", "bufferbloat: no ping replies -> the speed test's own latency %s" % bb)
+bb = M.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), {})
+check(bb["grade"] is None and bb["added_ms"] is None, "bufferbloat: nothing measured -> no grade")
+
+# ── suggestion ─────────────────────────────────────────────────────────────
+
+
+def rec(t, d, u, grade="B"):
+    return {"t": t, "down": d, "up": u, "idle": {"median": 10.0, "p95": 12.0}, "dl": {"median": 50.0, "p95": 80.0},
+            "ul": {"median": 30.0, "p95": 40.0}, "added": 40.0, "grade": grade, "method": "progress", "shaped": False,
+            "limits": {"down": 2000, "up": 270}, "server": "Example ISP - Example City"}
+
+
+check(M.sqm_limit_suggestion([]) is None, "suggestion: no runs -> none")
+sg = M.sqm_limit_suggestion([rec(1, 2300.0, 300.0)], {"down_mbit": 2155, "up_mbit": 271})
+check(sg["runs"] == 1 and sg["down_mbit"] == 2139 and sg["up_mbit"] == 279 and sg["current_down"] == 2155,
+      "suggestion: one run -> 93 %% of it %s" % sg)
+sg = M.sqm_limit_suggestion([rec(1, 100.0, 10.0), rec(2, 2300.0, 300.0), rec(3, 2100.0, 290.0), rec(4, 2500.0, 310.0)])
+check(sg["runs"] == 3 and sg["measured_down"] == 2300.0 and sg["measured_up"] == 300.0 and sg["down_mbit"] == 2139
+      and sg["range_down"] == [2100.0, 2500.0] and sg["times"] == [2, 3, 4], "suggestion: median of the last 3 %s" % sg)
+sg = M.sqm_limit_suggestion([rec(1, 2000.0, 200.0), rec(2, 2200.0, 300.0)])
+check(sg["measured_down"] == 2100.0 and sg["up_mbit"] == 232, "suggestion: two runs -> their mean (median of 2)")
+sg = M.sqm_limit_suggestion([rec(1, 50000.0, 0.5)])
+check(sg["down_mbit"] == 10000 and sg["up_mbit"] == 1, "suggestion: clamped to what POST /api/sqm accepts (1..10000)")
+check(M.SQM_SUGGEST_FACTOR == 0.93 and 0.9 <= M.SQM_SUGGEST_FACTOR <= 0.95, "suggestion: factor in the 90-95 % band")
+
+# ── test history store ─────────────────────────────────────────────────────
+TP = M.SQM_TESTS_FILE
+store = M.SqmTests(path=TP)
+for i in range(55):
+    store.add(rec(1000 + i, 2000.0 + i, 280.0))
+check(len(store.list()) == 50 and store.list()[0]["t"] == 1005, "tests: bounded to the last 50")
+check(stat.S_IMODE(os.stat(TP).st_mode) == 0o600 and os.path.getsize(TP) < M.SQM_TESTS_READ_MAX, "tests: 0600, small")
+check(len(M.SqmTests(path=TP).list()) == 50, "tests: reload")
+bad = rec(1, 2000.0, 280.0)
+bad["grade"] = "Z"
+try:
+    store.add(bad)
+    check(False, "tests: invalid record rejected")
+except ValueError:
+    check(True, "tests: invalid record rejected")
+for body in (b"{", b'{"v": 1, "tests": [{"t": -1}]}', b'{"v": 9, "tests": []}'):
+    with open(TP, "wb") as f:
+        f.write(body)
+    check(M.SqmTests(path=TP).list() == [], "tests: corrupt file ignored %r" % body[:20])
+r1 = M.sqm_test_record(5000.4, 2310.55, 291.04, M.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125)),
+                       {"down_mbit": 2155, "up_mbit": 271}, {"server": {"name": "Example - City"}})
+check(M._sqm_test_valid(r1) and r1["t"] == 5000 and r1["down"] == 2310.6 and r1["grade"] == "C" and r1["limits"] == {"down": 2155, "up": 271}
+      and r1["idle"] == {"median": 10.5, "p95": 11.0} and r1["server"] == "Example - City", "tests: record from a run %s" % r1)
+os.unlink(TP)
+
+# ── guided test end to end (FAKE binaries only) ────────────────────────────
+STUB = os.path.join(TMP, "stub")
+os.makedirs(STUB)
+LOG = os.path.join(STUB, "calls.log")
+PHASE = os.path.join(STUB, "phase")
+PY = "#!" + sys.executable + "\n"
+fakes = {
+    "tc": PY + "import sys\nopen(%r, 'a').write('tc ' + ' '.join(sys.argv[1:]) + '\\n')\n" % LOG,
+    "bash": PY + "import sys\nopen(%r, 'a').write('bash ' + ' '.join(sys.argv[1:]) + '\\n')\n" % LOG,
+    "ping": PY + """import sys, time, os
+open(%r, 'a').write('ping ' + ' '.join(sys.argv[1:]) + '\\n')
+if os.environ.get('FAKE_PING_DEAD'): sys.exit(2)
+t0 = time.time(); seq = 0
+while time.time() - t0 < 30:
+    seq += 1
+    try: ph = open(%r).read().strip()
+    except OSError: ph = 'idle'
+    rtt = {'idle': 10.0, 'down': 45.0, 'up': 95.0}.get(ph, 10.0) + (seq %% 3) * 0.5
+    if seq %% 17 == 0: print('[%%.6f] no answer yet for icmp_seq=%%d' %% (time.time(), seq), flush=True)
+    else: print('[%%.6f] 64 bytes from 192.0.2.1: icmp_seq=%%d ttl=57 time=%%.1f ms' %% (time.time(), seq, rtt), flush=True)
+    time.sleep(0.05)
+""" % (LOG, PHASE),
+    "speedtest": PY + """import sys, time, json, os
+open(%r, 'a').write('speedtest ' + ' '.join(sys.argv[1:]) + '\\n')
+def ph(p): open(%r, 'w').write(p)
+def out(o): print(json.dumps(o), flush=True)
+if os.environ.get('FAKE_ST_FAIL'): print('[error] Configuration - Could not retrieve or read configuration', flush=True); sys.exit(1)
+prog = not os.environ.get('FAKE_ST_NOPROGRESS')
+out({'type': 'testStart', 'timestamp': 'x'})
+for i in range(3):
+    prog and out({'type': 'ping', 'ping': {'latency': 10.1, 'progress': i / 3}}); time.sleep(0.1)
+ph('down')
+for i in range(12):
+    prog and out({'type': 'download', 'download': {'bandwidth': 3e8, 'bytes': i, 'elapsed': i * 100, 'progress': i / 12}}); time.sleep(0.1)
+ph('up')
+for i in range(12):
+    prog and out({'type': 'upload', 'upload': {'bandwidth': 3.7e7, 'bytes': i, 'elapsed': i * 100, 'progress': i / 12}}); time.sleep(0.1)
+ph('idle')
+out({'type': 'result', 'ping': {'latency': 10.2, 'jitter': 0.4}, 'download': {'bandwidth': 300000000, 'latency': {'iqm': 44.0}},
+     'upload': {'bandwidth': 37500000, 'latency': {'iqm': 93.0}}, 'packetLoss': 0, 'server': {'name': 'Example - City'},
+     'isp': 'Example ISP', 'result': {'url': 'https://example.invalid/r/1'}})
+""" % (LOG, PHASE),
+}
+for name, body in fakes.items():
+    with open(os.path.join(STUB, name), "w") as f:
+        f.write(body)
+    os.chmod(os.path.join(STUB, name), 0o755)
+children = set()
+real_popen = api_harness._real["subprocess.Popen"]
+
+
+class StubPopen(real_popen):
+    """Only the fake binaries in STUB may run (resolved there, never via PATH)."""
+
+    def __init__(self, args, *a, **k):
+        exe = os.path.join(STUB, os.path.basename(args[0]))
+        if not os.path.isfile(exe) or os.path.basename(args[0]) != args[0]:
+            raise api_harness.SideEffectBlocked("subprocess")
+        super().__init__([exe] + list(args[1:]), *a, **k)
+        children.add(self.pid)
+
+
+def stub_kill(pid, sig):
+    if pid not in children:
+        raise api_harness.SideEffectBlocked("os.kill")
+    return REAL_KILL(pid, sig)
+
+
+saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE,
+         M._LATENCY)
+conf_path = os.path.join(TMP, "sqm.conf")
+with open(conf_path, "w") as f:
+    f.write("WAN=stubwan0\nUP_RATE=271mbit\nDOWN_RATE=2155mbit\n")
+
+
+def run_test(env=None, wait=25):
+    for k_, v_ in (env or {}).items():
+        os.environ[k_] = v_
+    try:
+        open(LOG, "w").close()
+        M.sqm_speedtest_start()
+        t_end = time.time() + wait
+        while time.time() < t_end and M.sqm_speedtest_status()["running"]:
+            time.sleep(0.1)
+        return M.sqm_speedtest_status(), open(LOG).read().splitlines()
+    finally:
+        for k_ in env or {}:
+            os.environ.pop(k_, None)
+
+
+try:
+    subprocess.Popen = StubPopen
+    subprocess.run = api_harness._real["subprocess.run"]
+    os.kill = stub_kill
+    subprocess._USE_POSIX_SPAWN = False                    # the sandbox blocks os.posix_spawn: fork_exec instead
+    api_harness._allowed_dirs.append("/dev/null")         # stderr=DEVNULL for the fake ping
+    os.environ["PATH"] = STUB
+    M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
+    M._SQM_TESTS = None
+    check(M.sqm_speedtest_available(), "e2e: the fake speedtest is found on PATH")
+    st_, log = run_test()
+    res = st_["result"] or {}
+    bb = res.get("bufferbloat") or {}
+    check(not st_["error"] and st_["stage"] == "Done" and res.get("down_mbps") == 2400.0 and res.get("up_mbps") == 300.0,
+          "e2e: speed test result unchanged in shape %s" % {k_: st_[k_] for k_ in ("error", "stage")})
+    check(res.get("suggestion", {}).get("down_suggested") == 2232, "e2e: the old suggestion still there")
+    check(bb.get("method") == "progress" and bb["idle"]["median"] and 9.5 <= bb["idle"]["median"] <= 11
+          and 44 <= (bb["down"]["median"] or 0) <= 46.5 and 94 <= (bb["up"]["median"] or 0) <= 96.5,
+          "e2e: idle / download / upload latency from the progress phases %s" % {k_: bb.get(k_) for k_ in ("idle", "down", "up", "method")})
+    check(bb.get("grade") == "C" and 80 <= bb.get("added_ms", 0) <= 87 and bb["idle"]["n"] >= 10, "e2e: grade C (+%s ms)" % bb.get("added_ms"))
+    order = [ln.split()[0] + " " + " ".join(ln.split()[1:4]) for ln in log]
+    i_ping = next(i for i, ln in enumerate(log) if ln.startswith("ping "))
+    i_del = next(i for i, ln in enumerate(log) if ln.startswith("tc qdisc del"))
+    i_st = next(i for i, ln in enumerate(log) if ln.startswith("speedtest "))
+    i_restore = max(i for i, ln in enumerate(log) if ln.startswith("bash "))
+    check(i_ping < i_del < i_st < i_restore and sum(ln.startswith("tc qdisc del") for ln in log) == 3,
+          "e2e: idle pings first, then shaping lifted, speed test, shaping restored %s" % order)
+    check(log[i_ping].split()[1:] == ["-n", "-D", "-O", "-i", "0.25", "-W", "2", "1.1.1.1"],
+          "e2e: ~4 pings/s to the latency monitor's target %s" % log[i_ping])
+    check(log[i_st].split()[1:] == ["--accept-license", "--accept-gdpr", "-f", "jsonl"], "e2e: speedtest with JSON-lines progress")
+    check(log[i_restore] == "bash /stub/tuxwall-sqm.sh", "e2e: restore runs the SQM script")
+    tests = M.get_sqm_tests().list()
+    check(len(tests) == 1 and tests[0]["grade"] == "C" and tests[0]["limits"] == {"down": 2155, "up": 271}
+          and tests[0]["down"] == 2400.0, "e2e: the run is stored with the limits in force")
+    check(stat.S_IMODE(os.stat(TP).st_mode) == 0o600, "e2e: sqm-tests.json is 0600")
+    time.sleep(0.3)
+    alive = []
+    for pid in children:
+        try:
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            if not done:
+                alive.append(pid)
+        except ChildProcessError:
+            pass
+    check(not alive, "e2e: the ping process is stopped (no leftovers) %s" % alive)
+    # lock unchanged: a second start while running is refused
+    M._sqm_test_job["running"] = True
+    try:
+        M.sqm_speedtest_start()
+        check(False, "e2e: start refused while running")
+    except ValueError as exc:
+        check("already running" in str(exc), "e2e: start refused while running (lock unchanged)")
+    finally:
+        M._sqm_test_job["running"] = False
+    st_, log = run_test({"FAKE_ST_NOPROGRESS": "1"})
+    bb = (st_["result"] or {}).get("bufferbloat") or {}
+    check(not st_["error"] and bb.get("method") == "time" and bb.get("grade") is not None,
+          "e2e: no progress events, no WAN counters -> time windows %s" % bb.get("method"))
+    st_, log = run_test({"FAKE_PING_DEAD": "1"})
+    bb = (st_["result"] or {}).get("bufferbloat") or {}
+    check(not st_["error"] and bb.get("source") == "speedtest" and bb["idle"]["median"] == 10.2 and bb["down"]["median"] == 44.0
+          and bb.get("grade") == "C", "e2e: ping unavailable -> the speed test's own latency %s" % bb)
+    n_tests = len(M.get_sqm_tests().list())
+    st_, log = run_test({"FAKE_ST_FAIL": "1"})
+    check(st_["error"] and "Could not retrieve" in st_["error"] and log and log[-1] == "bash /stub/tuxwall-sqm.sh",
+          "e2e: a failed speed test reports the error and restores shaping %s" % st_["error"])
+    check(len(M.get_sqm_tests().list()) == n_tests, "e2e: a failed run is not stored")
+    try:
+        M.sqm_run_speedtest(dict(os.environ), timeout=0.5)
+        check(False, "e2e: speed test timeout")
+    except RuntimeError as exc:
+        check("timed out" in str(exc), "e2e: speed test killed at the timeout")
+finally:
+    subprocess.Popen, subprocess.run, os.kill = saved[0], saved[1], saved[2]
+    if "/dev/null" in api_harness._allowed_dirs:
+        api_harness._allowed_dirs.remove("/dev/null")
+    if saved[3] is None:
+        os.environ.pop("PATH", None)
+    else:
+        os.environ["PATH"] = saved[3]
+    M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
+    for pid in children:
+        try:
+            REAL_KILL(pid, 9)
+        except OSError:
+            pass
+
+# ── endpoints ──────────────────────────────────────────────────────────────
+M._SQM_STATS = st
+for path in ("/api/sqm/history?range=24h", "/api/sqm/tests"):
+    r = H.request("GET", path)
+    check(r.status == 401, "endpoint %s: 401 without a session" % path)
+r = H.request("GET", "/api/sqm/history?range=1h", role="viewer")
+check(r.status == 200 and r.json.get("ok") and r.json["range"] == "1h" and isinstance(r.json["points"], list),
+      "endpoint history: viewer 200 (%s)" % r.status)
+r = H.request("GET", "/api/sqm/history?range=%3Bid", role="admin")
+check(r.status == 200 and r.json["range"] == "live", "endpoint history: range validated")
+M._SQM_TESTS = None
+r = H.request("GET", "/api/sqm/tests", role="viewer")
+check(r.status == 200 and r.json["ok"] and "suggestion" in r.json and r.json["max"] == 50
+      and r.json["grades"][0] == [5, "A+"] and r.json["grades"][-1] == [None, "F"], "endpoint tests: viewer 200 + grade table")
+r = H.request("POST", "/api/sqm/tests", role="admin", origin=H.SAME, body={})
+check(r.status in (404, 405), "endpoint tests: read-only (%s)" % r.status)
+import route_policy  # noqa: E402
+check("GET /api/sqm/history" in route_policy.VIEWER_OK and "GET /api/sqm/tests" in route_policy.VIEWER_OK,
+      "route_policy: viewer-readable")
+check("POST /api/sqm" not in route_policy.VIEWER_OK, "route_policy: applying limits stays admin")
+
+H.close()
+print("sqm_stats_check: %d passed, %d failed" % (PASS, FAIL))
+sys.exit(1 if FAIL else 0)

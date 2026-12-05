@@ -16093,11 +16093,21 @@ _sqm_test_lock = threading.Lock()
 
 
 def _sqm_test_worker():
+    pinger = None
     try:
         if not sqm_speedtest_available():
             raise RuntimeError(SQM_SPEEDTEST_HINT)
         conf = load_sqm_conf()
         wan, ifb = conf["wan"], conf.get("ifb", SQM_DEFAULTS["ifb"])
+        # Bufferbloat: ping the latency monitor's target ~4/s from here to the
+        # end of the speed test - SQM_BLOAT_IDLE s idle first (shaping still
+        # on, nothing loaded), then through the download and upload phases.
+        with _sqm_test_lock:
+            _sqm_test_job["stage"] = "Measuring idle latency (%d s)" % SQM_BLOAT_IDLE
+        pinger = SqmPinger(_LATENCY.target if _LATENCY is not None else LATENCY_TARGET, wan).start()
+        idle0 = time.time()
+        time.sleep(SQM_BLOAT_IDLE)
+        idle1 = time.time()
         with _sqm_test_lock:
             _sqm_test_job["stage"] = "Removing shaping for clean measurement"
         # Best-effort removal; ignore failures (already unshaped).
@@ -16113,12 +16123,13 @@ def _sqm_test_worker():
         # when HOME is unset, as under systemd — always provide one.
         _st_env = dict(os.environ)
         _st_env.setdefault("HOME", "/root")
-        proc = subprocess.run(
-            ["speedtest", "--accept-license", "--accept-gdpr", "-f", "json"],
-            capture_output=True, text=True, timeout=180, env=_st_env)
-        if proc.returncode != 0:
-            raise RuntimeError((proc.stderr or "speedtest failed").strip()[-300:])
-        data = json.loads(proc.stdout or "{}")
+        st0 = time.time()
+        rc, data, marks, text = sqm_run_speedtest(_st_env, timeout=180)
+        st1 = time.time()
+        samples, rates = pinger.stop()
+        if rc != 0:
+            raise RuntimeError((text or "speedtest failed").strip()[-300:])
+        data = data if isinstance(data, dict) else {}
         # Ookla CLI schema: top-level "download"/"upload" objects, each with
         # "bandwidth" in bytes/sec; "ping" has latency/jitter in ms.
         dl = (data.get("download") or {}).get("bandwidth")
@@ -16136,6 +16147,13 @@ def _sqm_test_worker():
             "suggestion": sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"]),
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
+        try:
+            bloat = sqm_bufferbloat(samples, (idle0, idle1), marks, rates, (st0, st1), data)
+            result["bufferbloat"] = bloat
+            if down_mbps and up_mbps:
+                get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data))
+        except Exception as exc:     # the grade is extra: never fail the speed test for it
+            print("[sqm-tests] bufferbloat summary failed: %r" % (exc,), flush=True)
         with _sqm_test_lock:
             _sqm_test_job["stage"] = "Restoring shaping"
             _sqm_test_job["result"] = result
@@ -16152,6 +16170,8 @@ def _sqm_test_worker():
         with _sqm_test_lock:
             _sqm_test_job["error"] = str(exc)
     finally:
+        if pinger is not None:
+            pinger.stop()
         with _sqm_test_lock:
             _sqm_test_job["running"] = False
             if not _sqm_test_job["error"]:
@@ -16173,6 +16193,902 @@ def sqm_speedtest_status():
                 "stage": _sqm_test_job["stage"],
                 "result": _sqm_test_job["result"],
                 "error": _sqm_test_job["error"]}
+
+
+# --- SQM statistics + bufferbloat tests (Bandwidth > Traffic Shaping, 3.5.0) ---
+# Every SQM_STATS_STEP s the CAKE counters of the WAN egress qdisc (upload) and
+# the IFB ingress qdisc (download) are read (`tc -s -j qdisc show dev X`; the
+# text output is parsed when this iproute2 has no CAKE JSON) and turned into
+# per-interval deltas: bytes + packets per tin, drops, ECN marks and ACK-filter
+# drops, with the current average / peak queue delay per tin, the backlog and
+# the flow count. Each row also carries the WAN throughput (/proc/net/dev, the
+# bandwidth monitor's reader) and the latency monitor's newest sample. 1 h of
+# 10 s rows in memory; 24 h of 1 min rows persisted (SQM_STATS_FILE, root 0600,
+# atomic, every 2 min and before a reload; a corrupt / foreign / oversized
+# file is ignored). Shaping off (no CAKE root qdisc on either side): nothing
+# is collected and nothing is logged. A qdisc re-created (Apply, a speed test,
+# a reboot: new handle, a counter lower, another tin count) starts a new
+# baseline - never a delta.
+#
+# Row (API and memory): [t, dur, rx_bps, tx_bps, lat_ms, lat_max_ms, jitter_ms,
+# loss_pct, DOWN, UP]; DOWN / UP = None (no CAKE / baseline) or [bytes per tin,
+# packets per tin (None in the 1 min store), drops, marks, ack_drops, avg delay
+# us per tin, peak delay us per tin, backlog bytes, flows].
+SQM_STATS_FILE = "/var/lib/tuxwall/sqm-stats.json"
+SQM_STATS_STEP = 10
+SQM_STATS_LIVE_N = 360             # 1 h of 10 s rows (memory only)
+SQM_STATS_MIN_N = 1440             # 24 h of 1 min rows (persisted)
+SQM_STATS_SAVE_EVERY = 120
+SQM_STATS_FILE_MAX = 300 * 1024    # never write more than this (oldest minutes go first) ...
+SQM_STATS_READ_MAX = 1 << 20       # ... or read more than this
+SQM_STATS_RANGES = {"live": (600, 10), "1h": (3600, 10), "24h": (86400, 300)}
+SQM_LAT_FRESH = 25                 # a latency sample joins rows up to this old (the monitor pings every ~14 s)
+SQM_DIRS = ("down", "up")
+SQM_TIN_NAMES = {
+    "besteffort": ["Best Effort"],
+    "diffserv3": ["Bulk", "Best Effort", "Voice"],
+    "diffserv4": ["Bulk", "Best Effort", "Video", "Voice"],
+}
+SQM_TIN_MAX = 8
+_SQM_RATE_UNITS = {"bit": 1, "kbit": 10 ** 3, "mbit": 10 ** 6, "gbit": 10 ** 9, "tbit": 10 ** 12}
+_SQM_TIME_UNITS = {"us": 1, "ms": 10 ** 3, "s": 10 ** 6}
+_SQM_SIZE_UNITS = {"b": 1, "kb": 1024, "mb": 1024 ** 2, "gb": 1024 ** 3}
+_SQM_TABLE_KEYS = ("thresh", "target", "interval", "pk_delay", "av_delay", "sp_delay", "backlog", "pkts",
+                   "bytes", "way_inds", "way_miss", "way_cols", "drops", "marks", "ack_drop", "sp_flows",
+                   "bk_flows", "un_flows", "max_len", "quantum")
+_SQM_FLOWMODES = ("flowblind", "srchost", "dsthost", "hosts", "flows", "dual-srchost", "dual-dsthost",
+                  "triple-isolate")
+_SQM_DIFFSERV = ("besteffort", "precedence", "diffserv3", "diffserv4", "diffserv8")
+
+
+def _sqm_uint(x):
+    if isinstance(x, bool):
+        return 0
+    try:
+        return max(0, int(x))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _sqm_unit(tok, units):
+    """"16937Kbit" / "2.25ms" / "12Kb" -> base units (int); 0 when unreadable."""
+    m = re.match(r"^(\d+(?:\.\d+)?)([A-Za-z]*)$", str(tok or ""))
+    if not m:
+        return 0
+    u = m.group(2).lower()
+    if u not in units:
+        return 0
+    return int(round(float(m.group(1)) * units[u]))
+
+
+def _sqm_tin_names(diffserv, n, given=None):
+    names = [str(x)[:24] for x in (given or [])] or list(SQM_TIN_NAMES.get(diffserv or "", []))
+    if len(names) != n:
+        names = ["Tin %d" % i for i in range(n)]
+    return names
+
+
+def _sqm_options():
+    return {"bandwidth": None, "diffserv": "", "flowmode": "", "nat": False, "wash": False, "ingress": False,
+            "ack_filter": "disabled", "split_gso": False, "rtt_us": None, "atm": "", "raw": False,
+            "overhead": None, "mpu": None}
+
+
+def sqm_cake_from_json(q):
+    """One qdisc object of `tc -s -j qdisc show` -> the normalised CAKE
+    snapshot (None if it is not CAKE). "tins" is None when this iproute2
+    prints no per-tin JSON (the caller then parses the text output)."""
+    if not isinstance(q, dict) or q.get("kind") != "cake":
+        return None
+    o = q.get("options") if isinstance(q.get("options"), dict) else {}
+    opts = _sqm_options()
+    bw = _sqm_uint(o.get("bandwidth")) * 8          # JSON: bytes per second; 0 = unlimited
+    opts.update({
+        "bandwidth": bw or None, "diffserv": str(o.get("diffserv") or "")[:16],
+        "flowmode": str(o.get("flowmode") or "")[:16], "nat": bool(o.get("nat")), "wash": bool(o.get("wash")),
+        "ingress": bool(o.get("ingress")), "ack_filter": str(o.get("ack-filter") or "disabled")[:16],
+        "split_gso": bool(o.get("split_gso")), "rtt_us": _sqm_uint(o.get("rtt")) or None,
+        "atm": str(o.get("atm") or "")[:8], "raw": bool(o.get("raw")),
+        "overhead": o.get("overhead") if isinstance(o.get("overhead"), int) and not isinstance(o.get("overhead"), bool) else None,
+        "mpu": _sqm_uint(o.get("mpu")) if o.get("mpu") is not None else None,
+    })
+    tins = None
+    if isinstance(q.get("tins"), list):
+        raw = [t for t in q["tins"] if isinstance(t, dict)][:SQM_TIN_MAX]
+        names = _sqm_tin_names(opts["diffserv"], len(raw))
+        tins = [{
+            "name": names[i], "bytes": _sqm_uint(t.get("sent_bytes")), "pkts": _sqm_uint(t.get("sent_packets")),
+            "drops": _sqm_uint(t.get("drops")), "marks": _sqm_uint(t.get("ecn_mark")),
+            "ack": _sqm_uint(t.get("ack_drops")), "av_us": _sqm_uint(t.get("avg_delay_us")),
+            "pk_us": _sqm_uint(t.get("peak_delay_us")), "sp_us": _sqm_uint(t.get("base_delay_us")),
+            "backlog": _sqm_uint(t.get("backlog_bytes")),
+            "flows": _sqm_uint(t.get("sparse_flows")) + _sqm_uint(t.get("bulk_flows")) + _sqm_uint(t.get("unresponsive_flows")),
+            "thresh": _sqm_uint(t.get("threshold_rate")) * 8,
+        } for i, t in enumerate(raw)]
+    return {"handle": str(q.get("handle") or ""), "options": opts, "bytes": _sqm_uint(q.get("bytes")),
+            "packets": _sqm_uint(q.get("packets")), "drops": _sqm_uint(q.get("drops")),
+            "overlimits": _sqm_uint(q.get("overlimits")), "backlog": _sqm_uint(q.get("backlog")), "tins": tins}
+
+
+def sqm_cake_from_text(text):
+    """`tc -s qdisc show dev X` -> the same shape as sqm_cake_from_json (the
+    first CAKE root qdisc), None without one."""
+    lines = str(text or "").splitlines()
+    start = next((i for i, ln in enumerate(lines) if re.match(r"^qdisc cake \S+ ", ln) and " root " in ln + " "), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("qdisc ")), len(lines))
+    block = lines[start:end]
+    toks = block[0].split()
+    opts = _sqm_options()
+    flags = {"nat": ("nat", True), "nonat": ("nat", False), "wash": ("wash", True), "nowash": ("wash", False),
+             "ingress": ("ingress", True), "ack-filter": ("ack_filter", "enabled"),
+             "ack-filter-aggressive": ("ack_filter", "aggressive"), "no-ack-filter": ("ack_filter", "disabled"),
+             "split-gso": ("split_gso", True), "no-split-gso": ("split_gso", False), "raw": ("raw", True),
+             "noatm": ("atm", "noatm"), "atm": ("atm", "atm"), "ptm": ("atm", "ptm")}
+    i = 3
+    while i < len(toks):
+        t = toks[i]
+        nxt = toks[i + 1] if i + 1 < len(toks) else ""
+        if t == "bandwidth":
+            opts["bandwidth"] = None if nxt == "unlimited" else (_sqm_unit(nxt, _SQM_RATE_UNITS) or None)
+            i += 2
+            continue
+        if t == "rtt":
+            opts["rtt_us"] = _sqm_unit(nxt, _SQM_TIME_UNITS) or None
+            i += 2
+            continue
+        if t in ("overhead", "mpu"):
+            try:
+                opts[t] = int(nxt)
+            except ValueError:
+                pass
+            i += 2
+            continue
+        if t in ("refcnt", "parent", "memlimit", "fwmark"):
+            i += 2
+            continue
+        if t in _SQM_DIFFSERV:
+            opts["diffserv"] = t
+        elif t in _SQM_FLOWMODES:
+            opts["flowmode"] = t
+        elif t in flags:
+            opts[flags[t][0]] = flags[t][1]
+        i += 1
+    body = "\n".join(block)
+    m = re.search(r"Sent (\d+) bytes (\d+) pkt \(dropped (\d+), overlimits (\d+)", body)
+    mb = re.search(r"(?m)^\s*backlog (\S+) \d+p", body)
+    snap = {"handle": toks[2] if len(toks) > 2 else "", "options": opts,
+            "bytes": int(m.group(1)) if m else 0, "packets": int(m.group(2)) if m else 0,
+            "drops": int(m.group(3)) if m else 0, "overlimits": int(m.group(4)) if m else 0,
+            "backlog": _sqm_unit(mb.group(1), _SQM_SIZE_UNITS) if mb else 0, "tins": []}
+    first = next((k for k, ln in enumerate(block) if k > 0 and ln.split()[:1] and ln.split()[0] in ("thresh", "target", "interval")
+                  and len(ln.split()) >= 2), None)
+    if first is None:
+        return snap
+    rows = {}
+    for ln in block[first:]:
+        p = ln.split()
+        if not p or p[0] not in _SQM_TABLE_KEYS:
+            break
+        rows[p[0]] = p[1:]
+    n = min(SQM_TIN_MAX, max((len(v) for v in rows.values()), default=0))
+    header = [x for x in re.split(r"\s{2,}", block[first - 1].strip()) if x]
+    names = _sqm_tin_names(opts["diffserv"], n, header if len(header) == n else None)
+
+    def col(key, k, units=None):
+        v = rows.get(key) or []
+        if k >= len(v):
+            return 0
+        return _sqm_unit(v[k], units) if units else _sqm_uint(v[k]) if v[k].isdigit() else 0
+    for k in range(n):
+        snap["tins"].append({
+            "name": names[k], "bytes": col("bytes", k), "pkts": col("pkts", k), "drops": col("drops", k),
+            "marks": col("marks", k), "ack": col("ack_drop", k), "av_us": col("av_delay", k, _SQM_TIME_UNITS),
+            "pk_us": col("pk_delay", k, _SQM_TIME_UNITS), "sp_us": col("sp_delay", k, _SQM_TIME_UNITS),
+            "backlog": col("backlog", k, _SQM_SIZE_UNITS),
+            "flows": col("sp_flows", k) + col("bk_flows", k) + col("un_flows", k),
+            "thresh": col("thresh", k, _SQM_RATE_UNITS)})
+    return snap
+
+
+def _sqm_tc(args, timeout=5):
+    try:
+        proc = subprocess.run(["tc"] + list(args), capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def sqm_read_cake(dev):
+    """The CAKE root qdisc of `dev` (normalised), None when absent / no tc."""
+    if not dev or not re.match(r"^[a-zA-Z0-9_.-]{1,16}$", dev):
+        return None
+    out = _sqm_tc(["-s", "-j", "qdisc", "show", "dev", dev])
+    if out is None:
+        return None
+    try:
+        arr = json.loads(out)
+    except ValueError:
+        arr = None
+    if isinstance(arr, list):
+        cake = next((q for q in arr if isinstance(q, dict) and q.get("kind") == "cake" and q.get("root")), None)
+        if cake is None:
+            return None
+        snap = sqm_cake_from_json(cake)
+        if snap is not None and snap["tins"] is not None:
+            return snap
+    txt = _sqm_tc(["-s", "qdisc", "show", "dev", dev])
+    return sqm_cake_from_text(txt) if txt else None
+
+
+def _sqm_dir_delta(prev, cur):
+    """Interval delta of one direction, None = new baseline (re-created qdisc)."""
+    if not prev or not cur or prev["handle"] != cur["handle"] or len(prev["tins"]) != len(cur["tins"]) or not cur["tins"]:
+        return None
+    b, p = [], []
+    drops = marks = ack = 0
+    for a, c in zip(prev["tins"], cur["tins"]):
+        if any(c[k] < a[k] for k in ("bytes", "pkts", "drops", "marks", "ack")):
+            return None
+        b.append(c["bytes"] - a["bytes"])
+        p.append(c["pkts"] - a["pkts"])
+        drops += c["drops"] - a["drops"]
+        marks += c["marks"] - a["marks"]
+        ack += c["ack"] - a["ack"]
+    return [b, p, drops, marks, ack, [t["av_us"] for t in cur["tins"]], [t["pk_us"] for t in cur["tins"]],
+            sum(t["backlog"] for t in cur["tins"]), sum(t["flows"] for t in cur["tins"])]
+
+
+def _sqm_mean(xs, nd=1):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), nd) if xs else None
+
+
+def sqm_aggregate(rows, t, dur):
+    """Rows -> one row starting at t: rates time-weighted, counts summed,
+    delays averaged (peak delay, backlog, flows: the maximum)."""
+    cover = sum(r[1] for r in rows) or 1
+    out = [t, dur, int(round(sum(r[2] * r[1] for r in rows) / cover)), int(round(sum(r[3] * r[1] for r in rows) / cover)),
+           _sqm_mean([r[4] for r in rows]), max((r[5] for r in rows if r[5] is not None), default=None),
+           _sqm_mean([r[6] for r in rows], 2), _sqm_mean([r[7] for r in rows]), None, None]
+    for j in (8, 9):
+        ds = [r[j] for r in rows if r[j]]
+        if not ds:
+            continue
+        n = len(ds[-1][0])
+        ds = [d for d in ds if len(d[0]) == n]
+        pk = [d[1] for d in ds if d[1] is not None]
+        out[j] = [[sum(d[0][k] for d in ds) for k in range(n)],
+                  [sum(x[k] for x in pk) for k in range(n)] if len(pk) == len(ds) else None,
+                  sum(d[2] for d in ds), sum(d[3] for d in ds), sum(d[4] for d in ds),
+                  [int(round(sum(d[5][k] for d in ds) / len(ds))) for k in range(n)],
+                  [max(d[6][k] for d in ds) for k in range(n)], max(d[7] for d in ds), max(d[8] for d in ds)]
+    return out
+
+
+def _sqm_num(x):
+    return x is None or (isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0)
+
+
+def _sqm_ints(v, n=None):
+    return isinstance(v, list) and len(v) <= SQM_TIN_MAX and (n is None or len(v) == n) and all(_bw_uint(x) for x in v)
+
+
+class SqmStats:
+    def __init__(self, path=None):
+        self.path = path or SQM_STATS_FILE
+        self.lock = threading.Lock()
+        self.live = deque(maxlen=SQM_STATS_LIVE_N)
+        self.mins = OrderedDict()      # minute start -> aggregated row
+        self.acc = None                # [minute start, [rows]] (the minute being filled)
+        self.prev = {}                 # direction -> last CAKE snapshot
+        self.wan_prev = None           # (t, rx, tx) byte counters
+        self.last_t = None
+        self.meta = {"state": "off", "at": 0, "cake": {}, "tins": {}, "wan": "", "ifb": ""}
+        self.dirty = False
+        self.load()
+
+    def tick(self, now, cakes, wan_counts=None, lat=None, wan="", ifb=""):
+        """One collection: cakes = {"down": snapshot|None, "up": snapshot|None},
+        wan_counts = (rx_bytes, tx_bytes) of the WAN interface, lat = the
+        latency monitor's newest sample. Returns the new row (None: baseline
+        or shaping off)."""
+        with self.lock:
+            on = [d for d in SQM_DIRS if cakes.get(d)]
+            self.meta = {"state": "on" if len(on) == 2 else "partial" if on else "off", "at": now, "wan": wan, "ifb": ifb,
+                         "cake": {d: cakes[d]["options"] for d in on},
+                         "tins": {d: [t["name"] for t in cakes[d]["tins"] or []] for d in on}}
+            dirs = {}
+            for d in SQM_DIRS:
+                dirs[d] = _sqm_dir_delta(self.prev.get(d), cakes.get(d))
+                self.prev[d] = cakes.get(d) if cakes.get(d) and cakes[d]["tins"] is not None else None
+            rates = None
+            if wan_counts and self.wan_prev and now > self.wan_prev[0] and wan_counts[0] >= self.wan_prev[1] \
+                    and wan_counts[1] >= self.wan_prev[2]:
+                dt = now - self.wan_prev[0]
+                rates = ((wan_counts[0] - self.wan_prev[1]) * 8 / dt, (wan_counts[1] - self.wan_prev[2]) * 8 / dt)
+            self.wan_prev = (now, wan_counts[0], wan_counts[1]) if wan_counts else None
+            if not on:
+                self.last_t = None
+                return None
+            if self.last_t is None or not (0 < now - self.last_t <= 3 * SQM_STATS_STEP):
+                self.last_t = now
+                return None
+            t0, dur = self.last_t, now - self.last_t
+            self.last_t = now
+            if rates is None:          # no /proc/net/dev counters: what went through the shapers
+                rates = tuple(sum(dirs[d][0]) * 8 / dur if dirs[d] else 0 for d in SQM_DIRS)
+            fresh = lat if lat and lat.get("ts") and now - lat["ts"] <= SQM_LAT_FRESH else None
+            row = [round(t0, 1), round(dur, 1), int(round(rates[0])), int(round(rates[1])),
+                   fresh and fresh.get("avg_ms"), fresh and fresh.get("max_ms"),
+                   fresh and fresh.get("jitter_ms"), fresh and fresh.get("loss_pct"), dirs["down"], dirs["up"]]
+            if fresh and fresh.get("loss_pct") == 100:
+                row[4] = row[5] = row[6] = None
+            self.live.append(row)
+            self._minute_add(row)
+            self.dirty = True
+            return row
+
+    def _minute_add(self, row):
+        k = int(row[0] // 60) * 60
+        if self.acc is not None and self.acc[0] != k:
+            self.mins[self.acc[0]] = sqm_aggregate(self.acc[1], self.acc[0], 60)
+            self.acc = None
+        if self.acc is None:
+            self.acc = [k, []]
+        self.acc[1].append(row)
+        self._prune_mins(row[0])
+
+    def _prune_mins(self, now):
+        cut = now - 60 * (SQM_STATS_MIN_N + 1)
+        for k in [k for k in self.mins if k < cut or k > now + 3600]:
+            del self.mins[k]
+        if len(self.mins) > SQM_STATS_MIN_N + 1:
+            for k in sorted(self.mins)[:len(self.mins) - SQM_STATS_MIN_N - 1]:
+                del self.mins[k]
+
+    def _minute_rows(self):
+        rows = [self.mins[k] for k in sorted(self.mins)]
+        if self.acc is not None and self.acc[1]:
+            rows.append(sqm_aggregate(self.acc[1], self.acc[0], 60))
+        return rows
+
+    def collect(self, now=None):
+        conf = load_sqm_conf()
+        wan, ifb = conf["wan"], conf.get("ifb", SQM_DEFAULTS["ifb"])
+        cakes = {"up": sqm_read_cake(wan), "down": sqm_read_cake(ifb)}
+        counts = BandwidthMonitor._read().get(wan)
+        lat = _LATENCY.latest() if _LATENCY is not None else None
+        return self.tick(time.time() if now is None else now, cakes,
+                         (counts["rx"], counts["tx"]) if counts else None, lat, wan, ifb)
+
+    # -- view --
+    def view(self, rng, now=None, conf=None):
+        rng = rng if rng in SQM_STATS_RANGES else "live"
+        span, step = SQM_STATS_RANGES[rng]
+        now = time.time() if now is None else now
+        start = now - span
+        with self.lock:
+            live = [r for r in self.live if r[0] + r[1] > start and r[0] <= now]
+            mins = self._minute_rows()
+            meta = dict(self.meta)
+            since = min([r[0] for r in mins[:1]] + [r[0] for r in list(self.live)[:1]], default=None)
+        if rng == "24h":
+            buckets = OrderedDict()
+            for r in mins:
+                if r[0] + 60 <= start or r[0] > now:
+                    continue
+                buckets.setdefault(int(r[0] // step) * step, []).append(r)
+            pts = [sqm_aggregate(rs, k, step) for k, rs in buckets.items()]
+        else:
+            pts = live
+            if rng == "1h":            # after a restart: the persisted minutes until the 10 s rows begin
+                first = live[0][0] if live else now
+                pts = [r for r in mins if r[0] + 60 > start and r[0] + 60 <= first] + live
+        conf = conf or {}
+        limits = {}
+        for d, key in (("down", "down_mbit"), ("up", "up_mbit")):
+            o = (meta.get("cake") or {}).get(d) or {}
+            limits[d] = o.get("bandwidth") or (conf.get(key) * 1000000 if conf.get(key) else None)
+        return {"ok": True, "range": rng, "span": span, "step": step, "now": now, "state": meta["state"],
+                "active": meta["state"] == "on", "collected_at": meta["at"] or None,
+                "wan": meta.get("wan") or conf.get("wan", ""), "ifb": meta.get("ifb") or conf.get("ifb", ""),
+                "limits": limits, "cake": meta.get("cake") or {}, "tins": meta.get("tins") or {},
+                "since": since, "points": pts}
+
+    # -- persistence --
+    def _doc(self, now):
+        with self.lock:
+            rows = self._minute_rows()
+            tins = dict(self.meta.get("tins") or {})
+        base = int(now // 60) * 60 - 60 * SQM_STATS_MIN_N
+        out = []
+        for r in rows:
+            if r[0] < base:
+                continue
+            row = [int((r[0] - base) // 60), int(round(r[2] / 1000)), int(round(r[3] / 1000)), r[4], r[5], r[6], r[7]]
+            for d in (r[8], r[9]):
+                row.append(None if not d else [[_bw_kib(x) for x in d[0]], d[2], d[3], d[4], d[5], d[6],
+                                               _bw_kib(d[7]), d[8]])
+            out.append(row)
+        return {"v": 1, "step": 60, "saved": int(now), "base": base, "tins": tins, "rows": out}
+
+    def load(self):
+        try:
+            with open(self.path, "rb") as f:
+                raw = f.read(SQM_STATS_READ_MAX + 1)
+            if len(raw) > SQM_STATS_READ_MAX:
+                raise ValueError("larger than %d bytes" % SQM_STATS_READ_MAX)
+            doc = json.loads(raw.decode("utf-8"))
+            if not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("step") != 60:
+                raise ValueError("unknown format")
+            base, rows_in, tins = doc.get("base"), doc.get("rows"), doc.get("tins")
+            if not (_bw_uint(base) and base % 60 == 0 and isinstance(rows_in, list) and isinstance(tins, dict)):
+                raise ValueError("bad header")
+            for d, names in tins.items():
+                if d not in SQM_DIRS or not (isinstance(names, list) and len(names) <= SQM_TIN_MAX
+                                             and all(isinstance(x, str) and len(x) <= 24 for x in names)):
+                    raise ValueError("bad tin names")
+            now = time.time()
+            mins = OrderedDict()
+            for row in rows_in:
+                if not (isinstance(row, list) and len(row) == 9 and _bw_uint(row[0]) and _bw_uint(row[1])
+                        and _bw_uint(row[2]) and all(_sqm_num(x) for x in row[3:7])):
+                    raise ValueError("bad row")
+                dirs = []
+                for d in row[7:9]:
+                    if d is None:
+                        dirs.append(None)
+                        continue
+                    if not (isinstance(d, list) and len(d) == 8 and _sqm_ints(d[0]) and _sqm_ints(d[4], len(d[0]))
+                            and _sqm_ints(d[5], len(d[0])) and all(_bw_uint(x) for x in (d[1], d[2], d[3], d[6], d[7]))):
+                        raise ValueError("bad direction")
+                    dirs.append([[x * 1024 for x in d[0]], None, d[1], d[2], d[3], d[4], d[5], d[6] * 1024, d[7]])
+                t = base + row[0] * 60
+                if not (now - 60 * (SQM_STATS_MIN_N + 1) <= t <= now + 60):
+                    continue
+                mins[t] = [t, 60, row[1] * 1000, row[2] * 1000, row[3], row[4], row[5], row[6], dirs[0], dirs[1]]
+            with self.lock:
+                self.mins = OrderedDict(sorted(mins.items()))
+                if tins and not self.meta["tins"]:
+                    self.meta["tins"] = tins
+            return True
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, TypeError, AttributeError, UnicodeDecodeError) as exc:
+            print("[sqm-stats] ignoring %s: %s" % (self.path, exc), flush=True)
+            return False
+
+    def save(self, now=None):
+        now = time.time() if now is None else now
+        doc = self._doc(now)
+        with self.lock:
+            self.dirty = False
+        data = json.dumps(doc, separators=(",", ":"))
+        while len(data) > SQM_STATS_FILE_MAX and doc["rows"]:
+            doc["rows"] = doc["rows"][max(1, len(doc["rows"]) // 20):]     # the oldest minutes go first
+            data = json.dumps(doc, separators=(",", ":"))
+        return _sqm_write_json(self.path, data, "sqm-stats", self)
+
+
+def _sqm_write_json(path, data, tag, owner=None):
+    """Atomic 0600 write (temp file in the same directory, then rename)."""
+    d = os.path.dirname(path) or "."
+    try:
+        os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", dir=d)
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return True
+    except OSError as exc:
+        print("[%s] save failed: %s" % (tag, exc), flush=True)
+        if owner is not None:
+            with owner.lock:
+                owner.dirty = True
+        return False
+
+
+_SQM_STATS = None
+_SQM_STATS_LOCK = threading.Lock()
+
+
+def get_sqm_stats():
+    global _SQM_STATS
+    with _SQM_STATS_LOCK:
+        if _SQM_STATS is None:
+            _SQM_STATS = SqmStats()
+        return _SQM_STATS
+
+
+def _sqm_stats_loop():
+    st = get_sqm_stats()
+    last_save = time.time()
+    last_err = 0.0
+    while True:
+        t0 = time.time()
+        try:
+            st.collect()
+        except Exception as exc:
+            if t0 - last_err > 3600:      # at most one line an hour
+                last_err = t0
+                print("[sqm-stats] collect failed: %r" % (exc,), flush=True)
+        try:
+            if st.dirty and time.time() - last_save >= SQM_STATS_SAVE_EVERY - 1:
+                st.save()
+                last_save = time.time()
+        except Exception as exc:
+            print("[sqm-stats] save failed: %r" % (exc,), flush=True)
+        time.sleep(max(1.0, SQM_STATS_STEP - (time.time() - t0)))
+
+
+def start_sqm_stats():
+    threading.Thread(target=_sqm_stats_loop, name="sqm-stats", daemon=True).start()
+
+
+def sqm_history(rng):
+    return get_sqm_stats().view(rng, conf=load_sqm_conf())
+
+
+# Bufferbloat test (around the guided speed test): latency to the latency
+# monitor's target ~4/s while idle (SQM_BLOAT_IDLE s before), then during the
+# download and the upload phase. Phases come from the speed test's progress
+# events (JSON lines, stamped on arrival); without them, from the WAN
+# throughput sampled next to the pings (the direction carrying >= half its
+# peak), and as the last resort from fixed fractions of the test's duration.
+# Grade on the latency the load ADDS: the worse direction's median loaded
+# latency minus the median idle latency, with the Waveform bufferbloat test's
+# thresholds: A+ < 5 ms, A < 30 ms, B < 60 ms, C < 200 ms, D < 400 ms, F >= 400 ms.
+# Without any ping replies the speed test's own latency figures are used
+# (idle ping, download / upload latency IQM: Ookla CLI 1.2+). Each finished
+# run is kept (last SQM_TESTS_MAX, SQM_TESTS_FILE, root 0600, atomic).
+SQM_TESTS_FILE = "/var/lib/tuxwall/sqm-tests.json"
+SQM_TESTS_MAX = 50
+SQM_TESTS_READ_MAX = 256 * 1024
+SQM_BLOAT_IDLE = 5
+SQM_BLOAT_INTERVAL = "0.25"
+SQM_BLOAT_MIN_SAMPLES = 3
+SQM_GRADES = ((5, "A+"), (30, "A"), (60, "B"), (200, "C"), (400, "D"))
+SQM_SUGGEST_FACTOR = 0.93          # shaping limit = 93 % of the measured speed (the 90-95 % band)
+SQM_SUGGEST_RUNS = 3
+_SQM_WINDOW_FRACTIONS = {"down": (0.15, 0.55), "up": (0.6, 1.0)}
+
+
+def sqm_grade(added_ms):
+    if added_ms is None:
+        return None
+    for limit, grade in SQM_GRADES:
+        if added_ms < limit:
+            return grade
+    return "F"
+
+
+class SqmPinger:
+    """`ping -n -D -O -i 0.25 <target>` in the background -> [(ts, rtt_ms | None)],
+    plus the WAN byte counters every 0.5 s -> [(ts, rx_bps, tx_bps)]."""
+
+    def __init__(self, target, wan=""):
+        self.target, self.wan = target, wan
+        self.samples, self.rates = [], []
+        self.proc = None
+        self.done = threading.Event()
+        self.threads = []
+
+    def start(self):
+        try:
+            self.proc = subprocess.Popen(["ping", "-n", "-D", "-O", "-i", SQM_BLOAT_INTERVAL, "-W", "2", self.target],
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            self.threads.append(threading.Thread(target=self._read, name="sqm-ping", daemon=True))
+        except OSError:
+            self.proc = None
+        if self.wan:
+            self.threads.append(threading.Thread(target=self._rates, name="sqm-rates", daemon=True))
+        for t in self.threads:
+            t.start()
+        return self
+
+    def _read(self):
+        for line in self.proc.stdout:
+            s = sqm_parse_ping_line(line)
+            if s is not None:
+                self.samples.append(s)
+            if len(self.samples) > 4000:
+                break
+
+    def _rates(self):
+        prev = None
+        while not self.done.is_set():
+            c = BandwidthMonitor._read().get(self.wan)
+            now = time.time()
+            if c and prev and now > prev[0] and c["rx"] >= prev[1] and c["tx"] >= prev[2]:
+                dt = now - prev[0]
+                self.rates.append((now, (c["rx"] - prev[1]) * 8 / dt, (c["tx"] - prev[2]) * 8 / dt))
+            prev = (now, c["rx"], c["tx"]) if c else None
+            if len(self.rates) > 2000:
+                break
+            self.done.wait(0.5)
+
+    def stop(self):
+        self.done.set()
+        p, self.proc = self.proc, None
+        if p is not None:
+            try:
+                p.terminate()
+                p.wait(timeout=3)
+            except Exception:
+                try:
+                    p.kill()
+                    p.wait(timeout=3)
+                except Exception:
+                    pass
+        for t in self.threads:
+            t.join(timeout=2)
+        return list(self.samples), list(self.rates)
+
+
+def sqm_parse_ping_line(line):
+    """`[1733412345.123456] 64 bytes from ...: icmp_seq=1 ttl=57 time=11.2 ms`
+    -> (ts, 11.2); "no answer yet for icmp_seq=N" -> (ts, None); else None."""
+    m = re.match(r"^\[(\d+(?:\.\d+)?)\]\s+(.*)$", str(line or "").strip())
+    if not m:
+        return None
+    rest = m.group(2)
+    mt = re.search(r"\btime[=<]\s*(\d+(?:\.\d+)?)\s*ms", rest)
+    if mt:
+        return (float(m.group(1)), float(mt.group(1)))
+    if "no answer yet" in rest:
+        return (float(m.group(1)), None)
+    return None
+
+
+def sqm_run_speedtest(env, timeout=180, cmd=None):
+    """Ookla CLI with JSON-lines output: progress events (ping / download /
+    upload) arrive while it runs and are stamped on arrival -> phase marks
+    {phase: [first, last]}; the "result" line is the document `-f json`
+    prints. Returns (returncode, result | None, marks, text of the non-JSON /
+    error lines)."""
+    proc = subprocess.Popen(cmd or ["speedtest", "--accept-license", "--accept-gdpr", "-f", "jsonl"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    killed = threading.Event()
+
+    def _kill():
+        killed.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    timer = threading.Timer(timeout, _kill)
+    timer.daemon = True
+    timer.start()
+    marks, objs, other = {}, [], []
+    try:
+        for line in proc.stdout:
+            now = time.time()
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                obj = None
+            if not isinstance(obj, dict):
+                other.append(line)
+                other[:] = other[-40:]
+                continue
+            typ = obj.get("type")
+            if typ in ("ping", "download", "upload"):
+                m = marks.setdefault(typ, [now, now])
+                m[1] = now
+            elif typ == "result" or (typ is None and "download" in obj):
+                objs.append(obj)
+            elif typ == "log" and str(obj.get("level", "")).lower() == "error":
+                other.append(str(obj.get("message") or ""))
+        rc = proc.wait()
+    finally:
+        timer.cancel()
+    if killed.is_set():
+        raise RuntimeError("speedtest timed out after %d s" % timeout)
+    result = objs[-1] if objs else None
+    if result is None and other:
+        try:
+            doc = json.loads("\n".join(other))
+            result = doc if isinstance(doc, dict) else None
+        except ValueError:
+            pass
+    return rc, result, marks, "\n".join(other)
+
+
+def _sqm_lat_stats(xs, total=None):
+    got = sorted(x for x in xs if x is not None)
+    total = len(xs) if total is None else total
+    if len(got) < SQM_BLOAT_MIN_SAMPLES:
+        return {"n": len(got), "median": None, "p95": None, "loss": None}
+
+    def pct(p):
+        r = p / 100.0 * (len(got) - 1)
+        lo, hi = int(r), min(len(got) - 1, int(r) + 1)
+        return got[lo] + (got[hi] - got[lo]) * (r - lo)
+    return {"n": len(got), "median": round(pct(50), 1), "p95": round(pct(95), 1),
+            "loss": round(100.0 * (total - len(got)) / total, 1) if total else None}
+
+
+def sqm_bloat_windows(marks, rates, st_win):
+    """Loaded windows {"down": (a, b), "up": (a, b)} and how they were found."""
+    if marks.get("download") or marks.get("upload"):
+        w = {}
+        if marks.get("download"):
+            w["down"] = (marks["download"][0], marks["download"][1])
+        if marks.get("upload"):
+            w["up"] = (marks["upload"][0], marks["upload"][1])
+        return w, "progress"
+    st0, st1 = st_win
+    inside = [r for r in rates or [] if st0 <= r[0] <= st1]
+    if inside:
+        w = {}
+        for d, k, o in (("down", 1, 2), ("up", 2, 1)):
+            peak = max(r[k] for r in inside)
+            hot = [r[0] for r in inside if peak > 0 and r[k] >= 0.5 * peak and r[k] > r[o]]
+            if len(hot) >= 2:
+                w[d] = (hot[0] - 0.5, hot[-1])
+        if w:
+            return w, "throughput"
+    span = st1 - st0
+    if span <= 0:
+        return {}, "none"
+    return {d: (st0 + a * span, st0 + b * span) for d, (a, b) in _SQM_WINDOW_FRACTIONS.items()}, "time"
+
+
+def sqm_bufferbloat(samples, idle_win, marks, rates, st_win, result=None):
+    """Idle / loaded latency (median, p95, loss), added latency and grade."""
+    samples = samples or []
+    idle = [s[1] for s in samples if idle_win[0] <= s[0] < idle_win[1]]
+    wins, method = sqm_bloat_windows(marks or {}, rates, st_win)
+    out = {"method": method, "idle": _sqm_lat_stats(idle), "source": "ping"}
+    for d in SQM_DIRS:
+        w = wins.get(d)
+        out[d] = _sqm_lat_stats([s[1] for s in samples if w and w[0] <= s[0] <= w[1]])
+    if out["idle"]["median"] is None and result:
+        # no ping replies (ping missing / ICMP filtered): the speed test's own latency
+        ping = result.get("ping") or {}
+        idle_ms = ping.get("latency") if isinstance(ping.get("latency"), (int, float)) else None
+        if idle_ms is not None:
+            out["source"] = "speedtest"
+            out["method"] = "speedtest"
+            out["idle"] = {"n": None, "median": round(idle_ms, 1), "p95": None, "loss": None}
+            for d, key in (("down", "download"), ("up", "upload")):
+                lat = ((result.get(key) or {}).get("latency") or {})
+                iqm = lat.get("iqm") if isinstance(lat.get("iqm"), (int, float)) else None
+                out[d] = {"n": None, "median": round(iqm, 1) if iqm is not None else None,
+                          "p95": round(lat["high"], 1) if isinstance(lat.get("high"), (int, float)) else None, "loss": None}
+    base = out["idle"]["median"]
+    for d in SQM_DIRS:
+        med = out[d]["median"]
+        out["added_" + d] = round(max(0.0, med - base), 1) if med is not None and base is not None else None
+    adds = [out["added_" + d] for d in SQM_DIRS if out["added_" + d] is not None]
+    out["added_ms"] = max(adds) if adds else None
+    out["grade"] = sqm_grade(out["added_ms"])
+    out["shaped"] = False          # the guided test lifts shaping for a clean speed reading
+    return out
+
+
+def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None):
+    b = bloat or {}
+
+    def lat(k):
+        x = b.get(k) or {}
+        return {"median": x.get("median"), "p95": x.get("p95")}
+    server = ((result or {}).get("server") or {}).get("name") if isinstance((result or {}).get("server"), dict) else None
+    return {"t": int(now), "down": round(float(down_mbps), 1), "up": round(float(up_mbps), 1),
+            "idle": lat("idle"), "dl": lat("down"), "ul": lat("up"), "added": b.get("added_ms"),
+            "grade": b.get("grade"), "method": b.get("method"), "shaped": False,
+            "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")},
+            "server": str(server)[:60] if server else ""}
+
+
+def _sqm_test_valid(t):
+    def lat_ok(x):
+        return isinstance(x, dict) and set(x) <= {"median", "p95"} and all(_sqm_num(v) for v in x.values())
+    lim = t.get("limits") if isinstance(t, dict) else None
+    return (isinstance(t, dict) and _bw_uint(t.get("t")) and all(isinstance(t.get(k), (int, float)) and not isinstance(t.get(k), bool)
+                                                                 and 0 < t[k] <= 100000 for k in ("down", "up"))
+            and all(lat_ok(t.get(k)) for k in ("idle", "dl", "ul")) and _sqm_num(t.get("added"))
+            and t.get("grade") in (None, "A+", "A", "B", "C", "D", "F") and isinstance(t.get("method"), (str, type(None)))
+            and isinstance(lim, dict) and all(v is None or _bw_uint(v) for v in lim.values())
+            and isinstance(t.get("server", ""), str) and len(t.get("server", "")) <= 60)
+
+
+class SqmTests:
+    def __init__(self, path=None):
+        self.path = path or SQM_TESTS_FILE
+        self.lock = threading.Lock()
+        self.tests = []
+        self.dirty = False
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.path, "rb") as f:
+                raw = f.read(SQM_TESTS_READ_MAX + 1)
+            if len(raw) > SQM_TESTS_READ_MAX:
+                raise ValueError("larger than %d bytes" % SQM_TESTS_READ_MAX)
+            doc = json.loads(raw.decode("utf-8"))
+            if not isinstance(doc, dict) or doc.get("v") != 1 or not isinstance(doc.get("tests"), list):
+                raise ValueError("unknown format")
+            tests = [t for t in doc["tests"] if _sqm_test_valid(t)]
+            if len(tests) != len(doc["tests"]):
+                raise ValueError("bad test record")
+            with self.lock:
+                self.tests = sorted(tests, key=lambda t: t["t"])[-SQM_TESTS_MAX:]
+            return True
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, TypeError, AttributeError, UnicodeDecodeError) as exc:
+            print("[sqm-tests] ignoring %s: %s" % (self.path, exc), flush=True)
+            return False
+
+    def add(self, rec):
+        if not _sqm_test_valid(rec):
+            raise ValueError("bad test record")
+        with self.lock:
+            self.tests = (self.tests + [rec])[-SQM_TESTS_MAX:]
+            data = json.dumps({"v": 1, "tests": self.tests}, separators=(",", ":"))
+            self.dirty = False
+        return _sqm_write_json(self.path, data, "sqm-tests", self)
+
+    def list(self):
+        with self.lock:
+            return [dict(t) for t in self.tests]
+
+
+_SQM_TESTS = None
+_SQM_TESTS_LOCK = threading.Lock()
+
+
+def get_sqm_tests():
+    global _SQM_TESTS
+    with _SQM_TESTS_LOCK:
+        if _SQM_TESTS is None:
+            _SQM_TESTS = SqmTests()
+        return _SQM_TESTS
+
+
+def sqm_limit_suggestion(tests, conf=None):
+    """Shaping limits from the measured speeds: SQM_SUGGEST_FACTOR x the
+    median of the last SQM_SUGGEST_RUNS runs (fewer runs: what there is)."""
+    runs = [t for t in tests or [] if t.get("down") and t.get("up")][-SQM_SUGGEST_RUNS:]
+    if not runs:
+        return None
+
+    def med(xs):
+        xs = sorted(xs)
+        n = len(xs)
+        return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2.0
+    md, mu = med([t["down"] for t in runs]), med([t["up"] for t in runs])
+    conf = conf or {}
+    return {"runs": len(runs), "times": [t["t"] for t in runs], "factor": SQM_SUGGEST_FACTOR,
+            "measured_down": round(md, 1), "measured_up": round(mu, 1),
+            "range_down": [min(t["down"] for t in runs), max(t["down"] for t in runs)],
+            "range_up": [min(t["up"] for t in runs), max(t["up"] for t in runs)],
+            "down_mbit": max(1, min(10000, int(md * SQM_SUGGEST_FACTOR))),
+            "up_mbit": max(1, min(10000, int(mu * SQM_SUGGEST_FACTOR))),
+            "current_down": conf.get("down_mbit"), "current_up": conf.get("up_mbit")}
+
+
+def sqm_tests_view():
+    conf = load_sqm_conf()
+    tests = get_sqm_tests().list()
+    return {"ok": True, "tests": tests, "max": SQM_TESTS_MAX, "suggestion": sqm_limit_suggestion(tests, conf),
+            "grades": [[lim, g] for lim, g in SQM_GRADES] + [[None, "F"]],
+            "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")}}
 
 
 def _system_backup_path(filename, sanitized=False):
@@ -19336,6 +20252,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": str(exc)})
         elif path == "/api/sqm/speedtest/status":
             self._send(200, sqm_speedtest_status())
+        elif path == "/api/sqm/history":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send(200, sqm_history((qs.get("range") or ["live"])[0]))
+        elif path == "/api/sqm/tests":
+            self._send(200, sqm_tests_view())
 
         elif path == "/api/dhcp/subnets":
             try:
@@ -26910,6 +27831,8 @@ def _self_restart(signum, frame):
         _SEC_HITS.save()
     if _CLIENT_USAGE is not None and _CLIENT_USAGE.dirty:
         _CLIENT_USAGE.save()
+    if _SQM_STATS is not None and _SQM_STATS.dirty:
+        _SQM_STATS.save()
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
@@ -26998,6 +27921,7 @@ def main():
     get_security_monitor()
     get_security_hits()           # Security > Hits over time history (10 s tick, saved every 2 min)
     start_bw_clients()            # Bandwidth > Top Downloaders per-device history (60 s sync, saved every 2 min)
+    start_sqm_stats()             # Bandwidth > Traffic Shaping CAKE statistics (10 s, saved every 2 min; idle when SQM is off)
     get_system_monitor()
     get_latency_monitor()
     get_insights_history()
