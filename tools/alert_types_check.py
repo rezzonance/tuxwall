@@ -76,8 +76,13 @@ def t_registry():
     for t in reg:
         if t["source"] not in groups:
             groups.append(t["source"])
-    check(groups == ["wan", "core", "services", "honeypot", "devices", "plugin:alpha", "plugin:zeta"],
+    check(groups == ["wan", "core", "services", "honeypot", "tripwire", "devices", "plugin:alpha", "plugin:zeta"],
           "grouped by source, plugins by name (%r)" % groups)
+    tw = [t for t in reg if t["source"] == "tripwire"]
+    check([t["id"] for t in tw] == ["tripwire-tripped", "tripwire-log-only", "tripwire-resolved",
+                                    "tripwire-recovery", "tripwire-enforce", "tripwire-watcher"]
+          and all(t["source_label"] == "Tripwire" and not t["can_off"] and t["default"] == "push" for t in tw),
+          "Tripwire group: its six pushes, default push, never Off (%r)" % [t["id"] for t in tw])
     core = [t["id"] for t in reg if t["source"] == "core"]
     check(core[-1] == "core-other", "Other core alerts is the last core row")
     check([t["id"] for t in reg if t["source"] == "plugin:alpha"] == ["plugin:alpha:check-error", "plugin:alpha:other"],
@@ -182,6 +187,19 @@ def t_modes():
     rows = {r["id"]: r for r in v["types"]}
     check(rows["memory"]["mode"] == "off" and rows["memory"]["customised"], "view: mode + customised")
     check(rows["device-new"]["below_min"] is False, "device alerts ignore the minimum severity")
+    check(rows["tripwire-resolved"]["below_min"] is False and rows["tripwire-resolved"]["can_off"] is False,
+          "tripwire pushes ignore the minimum severity (info resolved push not 'below')")
+    new_tw, done_tw = T.apply_changes({}, {"tripwire-log-only": "dashboard"}, reg)
+    check(new_tw == {"tripwire-log-only": "dashboard"} and done_tw == [("tripwire-log-only", "push", "dashboard")],
+          "tripwire type: Dashboard only can be stored")
+    for tid in ("tripwire-tripped", "tripwire-log-only", "tripwire-watcher"):
+        try:
+            T.apply_changes({}, {tid: "off"}, reg)
+            check(False, "%s cannot be switched off" % tid)
+        except ValueError:
+            check(True, "%s cannot be switched off" % tid)
+    check(T.mode_of(by["tripwire-tripped"], {"tripwire-tripped": "off"}) == "push",
+          "tripwire type: a stored off (hand edit) is ignored")
     check(rows["plugin:p:noisy"]["mode"] == "dashboard" and not rows["plugin:p:noisy"]["below_min"],
           "view: dashboard type is not 'below minimum'")
     v2 = T.view(T.compose([plugin("q", "Q", [{"type": "i", "title": "I", "severity": "info"}])]), {},

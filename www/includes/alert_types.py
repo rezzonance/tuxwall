@@ -16,6 +16,9 @@ its severities and a default MODE:
   off        not raised at all; an open incident of the type resolves
              silently (no push).
 
+The tripwire's own pushes are types too (group "Tripwire", Push + dashboard
+or Dashboard only, never Off); tuxwall-tripwire reads their mode itself.
+
 Every type that existed before 3.4.3 defaults to "push" - its behaviour
 until then (the minimum severity decided whether it reached the phone).
 The admin's choices live in /etc/tuxwall/alerts.json under "types"
@@ -53,9 +56,12 @@ SOURCE_LABELS = {
     "core": "Core",
     "services": "Service health",
     "honeypot": "Honeypot",
+    "tripwire": "Tripwire",
     "devices": "Device monitoring",
 }
-SOURCE_ORDER = ("wan", "core", "services", "honeypot", "devices")
+SOURCE_ORDER = ("wan", "core", "services", "honeypot", "tripwire", "devices")
+# sources that push on their own terms (no incident, no minimum severity)
+OWN_PUSH_SOURCES = ("devices", "tripwire")
 TYPE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9:._@-]{0,119}$")
 CONFIG_MAX = 1000          # stored type modes (alerts.json "types")
 
@@ -143,6 +149,30 @@ CORE_TYPES = (
     _t("canary-libs", ("canary:libs",), "Honeypot libraries with known vulnerabilities",
        "The weekly check found advisories for the canary's Python libraries.", "honeypot",
        ("warning", "critical")),
+)
+
+# The tripwire's own pushes (tuxwall-tripwire notify(), 3.4.3): it runs as
+# its own service and reads the mode of these ids from alerts.json "types"
+# itself; "Dashboard only" keeps the push off the phone (the event stays in
+# Security > Tripwire and the tripwire log). Safety alerts: never Off. The
+# minimum severity does not apply to them (as before).
+TRIPWIRE_TYPES = (
+    _t("tripwire-tripped", ("tripwire:tripped",), "Tripwire tripped",
+       "An intrusion-class event: the network is being contained (sent before the rules go on).", "tripwire",
+       ("critical",), can_off=False),
+    _t("tripwire-log-only", ("tripwire:log-only",), "Tripwire event (log only)",
+       "A trip-class event while the check is set to log only: recorded, network untouched.", "tripwire",
+       ("warning",), can_off=False),
+    _t("tripwire-resolved", ("tripwire:resolved",), "Tripwire resolved",
+       "The containment was lifted.", "tripwire", ("info",), can_off=False),
+    _t("tripwire-recovery", ("tripwire:recovery",), "Tripwire recovery window",
+       "A recovery window started or ended while tripped.", "tripwire", ("warning",), can_off=False),
+    _t("tripwire-enforce", ("tripwire:enforce",), "Tripwire containment re-applied",
+       "The tripwire restarted while tripped, or its rules were removed (firewall reload): re-applied.",
+       "tripwire", ("warning",), can_off=False),
+    _t("tripwire-watcher", ("tripwire:watcher",), "Tripwire watcher stopped",
+       "A tripwire watcher (Suricata or canary) died or stopped sending heartbeats; it is restarted.",
+       "tripwire", ("warning",), can_off=False),
 )
 
 # "<label> is not running" (service:<unit>), from core_services.incident_units()
@@ -294,7 +324,7 @@ def compose(plugins=(), units=None):
     [{"id", "name", "types": [declared]}] - the caller filters.
     -> [type dict] (with source_label)."""
     out = []
-    core = service_types(units) + list(CORE_TYPES)
+    core = service_types(units) + list(CORE_TYPES) + list(TRIPWIRE_TYPES)
     # grouped by source (stable: list order within a group), "Other core alerts" last in Core
     core.sort(key=lambda t: (SOURCE_ORDER.index(t["source"]), t["id"] == "core-other"))
     for t in core + list(DEVICE_TYPES):
@@ -424,7 +454,7 @@ def view(registry, modes, cfg=None):
             "can_off": bool(t.get("can_off", True)), "fixed": t.get("fixed") or "",
             "declared": bool(t.get("declared")),
             # a push type whose every severity is under the minimum: shown, never pushed
-            "below_min": (mode == "push" and t["source"] != "devices"
+            "below_min": (mode == "push" and t["source"] not in OWN_PUSH_SOURCES
                           and max(SEVERITY_RANK[s] for s in sev) < min_rank),
         })
     groups = []

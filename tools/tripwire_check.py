@@ -517,6 +517,83 @@ def test_notify():
         E._send, E.enforce = real_send, real_enf
 
 
+# ── alert types: Dashboard only holds the push (3.4.3) ──────────────────────
+def test_alert_types():
+    reset()
+    wrote = []
+
+    def alerts(data):
+        with open(E.ALERTS_CONF, "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+        wrote.append(1)
+    check(E.push_mode("tripwire-log-only") == "push", "no alerts.json -> push")
+    alerts("{not json")
+    check(E.push_mode("tripwire-log-only") == "push" and E.notify("T", "m", atype="tripwire-log-only")
+          and len(pushes()) == 1, "corrupt alerts.json -> push (the tripwire keeps working)")
+    alerts({"enabled": True, "types": {"tripwire-log-only": "dashboard", "tripwire-tripped": "off",
+                                       "tripwire-watcher": 7, "disk": "dashboard"}})
+    check(E.push_mode("tripwire-log-only") == "dashboard", "Dashboard only read from alerts.json types")
+    check(E.push_mode("tripwire-tripped") == "push", "off is never honoured for a tripwire type -> push")
+    check(E.push_mode("tripwire-watcher") == "push" and E.push_mode("disk") == "push" and E.push_mode(None) == "push",
+          "invalid value / not a tripwire type / no type -> push")
+    alerts({"types": []})
+    check(E.push_mode("tripwire-log-only") == "push", "types not an object -> push")
+    alerts({"types": {"tripwire-log-only": "dashboard"}})
+    n = len(pushes())
+    check(E.notify("T", "held", key="logonly:z", atype="tripwire-log-only") is False and len(pushes()) == n,
+          "Dashboard only: notify() pushes nothing")
+    check("PUSH-HELD tripwire-log-only (Dashboard only): T" in open(E.LOG).read(), "held push logged")
+    check(E.notify("TRIPPED", "x", priority="urgent", atype="tripwire-tripped") and len(pushes()) == n + 1,
+          "other tripwire types still push")
+    # an event in log-only mode: recorded (Security > Tripwire history), no push
+    write_cfg("log")
+    n = len(pushes())
+    d = E.handle_event(E.event_from_eve_line(eve_line()))
+    hist = E.history_query()
+    check(d["action"] == "log" and len(pushes()) == n and hist.get("total", len(hist.get("items") or [])) >= 1,
+          "log-only event with Dashboard only: in the event history, no push (%r)" % (sorted(hist),))
+    alerts({"types": {}})
+    E.handle_event(E.event_from_eve_line(eve_line(src="203.0.113.10")))
+    check(len(pushes()) == n + 1 and pushes()[-1]["title"].startswith("TRIPWIRE log-only"),
+          "back to Push + dashboard: the next event pushes")
+    # a summary of held-back events follows the type's mode too
+    old = E.NOTIFY_WINDOW_S
+    E.NOTIFY_WINDOW_S = 0.3
+    try:
+        E.notify("W", "1", key="health:x", atype="tripwire-watcher")
+        E.notify("W", "2", key="health:x", atype="tripwire-watcher")
+        alerts({"types": {"tripwire-watcher": "dashboard"}})
+        n = len(pushes())
+        time.sleep(0.4)
+        E.flush_notify()
+        check(len(pushes()) == n and "PUSH-HELD tripwire-watcher (Dashboard only): W (+1)" in open(E.LOG).read(),
+              "summary of a Dashboard-only type held too")
+    finally:
+        E.NOTIFY_WINDOW_S = old
+    # every push names its type; the ids are the registry's
+    src = open(ENGINE).read()
+    sites = [i + 1 for i in range(len(src)) if src.startswith(" notify(", i) and not src.startswith("def", i - 3)]
+    check(len(sites) == 8, "notify call sites found (%d)" % len(sites))
+    for i in sites:
+        depth, end = 0, len(src)
+        for j in range(i, min(len(src), i + 800)):
+            if src[j] == "(":
+                depth += 1
+            elif src[j] == ")":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        call = src[i:end]
+        check(len([t for t in E.ALERT_TYPES if 'atype="%s"' % t in call]) == 1,
+              "notify call names its alert type: %s" % call.strip()[:60])
+    sys.path.insert(0, os.path.join(HERE, "..", "www", "includes"))
+    import alert_types
+    check(tuple(t["id"] for t in alert_types.TRIPWIRE_TYPES) == E.ALERT_TYPES
+          and all(not t["can_off"] and t["source"] == "tripwire" for t in alert_types.TRIPWIRE_TYPES),
+          "tripwire alert type ids == the registry's Tripwire group (never Off)")
+
+
 # ── state lock + atomic writes ──────────────────────────────────────────────
 def test_state():
     reset()
@@ -1710,7 +1787,7 @@ def test_recovery_daemon():
 
 def main():
     try:
-        for t in (test_eval, test_absorb_scope, test_rules, test_notify, test_state, test_mode_resolve,
+        for t in (test_eval, test_absorb_scope, test_rules, test_notify, test_alert_types, test_state, test_mode_resolve,
                   test_config, test_exclusions, test_threshold, test_test_path,
                   test_history, test_eve_tail, test_kernel, test_daemon, test_recovery,
                   test_egress, test_dns_restrict, test_dns_client, test_recovery_daemon):

@@ -1192,10 +1192,32 @@ def notify_window(cfg=None):
     return float((cfg.get("notify") or {}).get("window_minutes") or 10) * 60
 
 
-def notify(title, message, key=None, priority="default", window=None):
+# Alert types (3.4.3): System > Alerts > Alert types lists every tripwire push
+# (group "Tripwire", www/includes/alert_types.py TRIPWIRE_TYPES) with "Push +
+# dashboard" or "Dashboard only" - never Off. The choice lives in alerts.json
+# "types" {type id: mode}; "dashboard" holds the push (the event stays in
+# Security > Tripwire and the log), anything else - no entry, a missing or
+# unreadable alerts.json, an invalid or "off" value - pushes as before.
+ALERT_TYPES = ("tripwire-tripped", "tripwire-log-only", "tripwire-resolved", "tripwire-recovery",
+               "tripwire-enforce", "tripwire-watcher")
+
+
+def push_mode(atype):
+    """"dashboard" or "push" for one tripwire alert type."""
+    if atype not in ALERT_TYPES:
+        return "push"
+    types = read_json(ALERTS_CONF, {}).get("types")
+    return "dashboard" if isinstance(types, dict) and types.get(atype) == "dashboard" else "push"
+
+
+def notify(title, message, key=None, priority="default", window=None, atype=None):
     """Push now, unless `key` already pushed within the window (default
     NOTIFY_WINDOW_S): then the event is only counted and summarised later
-    (flush_notify)."""
+    (flush_notify). atype: the alert type (ALERT_TYPES); "Dashboard only"
+    -> no push, one log line."""
+    if push_mode(atype) == "dashboard":
+        log("PUSH-HELD %s (Dashboard only): %s" % (atype, title))
+        return False
     if key:
         now = time.time()
         win = float(window if window is not None else NOTIFY_WINDOW_S)
@@ -1209,6 +1231,8 @@ def notify(title, message, key=None, priority="default", window=None):
                 return None
             extra = int(slot.get("suppressed") or 0)
             slot.update({"last": now, "suppressed": 0, "title": title, "window": win})
+            if atype:
+                slot["atype"] = atype
             return extra
         extra = update_state(gate)
         if extra is None:
@@ -1228,10 +1252,13 @@ def flush_notify():
             n = int(slot.get("suppressed") or 0)
             win = float(slot.get("window") or NOTIFY_WINDOW_S)
             if n and now - float(slot.get("last") or 0) >= win:
-                due.append((key, n, slot.get("title") or key, win))
+                due.append((key, n, slot.get("title") or key, win, slot.get("atype")))
                 slot.update({"last": now, "suppressed": 0})
         return due
-    for key, n, title, win in update_state(take):
+    for key, n, title, win, atype in update_state(take):
+        if push_mode(atype) == "dashboard":
+            log("PUSH-HELD %s (Dashboard only): %s (+%d)" % (atype, title, n))
+            continue
         _send("%s (+%d)" % (title, n),
               "%d more similar event(s) in the last %d minutes. See Security > "
               "Tripwire (event history)." % (n, int(win // 60) or 1))
@@ -1559,7 +1586,8 @@ def handle_event(event, cfg=None, dry=False, windows=None):
                "Trip-class event (%s). From %s to %s - NOT contained, network "
                "untouched. Event #%d." % (rec["reason"], rec["src"], rec["dst"] or "?",
                                           rec.get("n") or 0),
-               key="logonly:%s" % event.get("check"), window=notify_window(cfg))
+               key="logonly:%s" % event.get("check"), window=notify_window(cfg),
+               atype="tripwire-log-only")
     elif action == "block":
         trip(event.get("reason") or "trip", cls=event.get("class") or "?",
              sig=event.get("sig") or "", src=event.get("src") or "",
@@ -1858,7 +1886,8 @@ def trip(reason, cls="manual", sig="", src="", dst="", mode=None, check="manual"
             notify("TRIPWIRE TRIPPED (%s)" % mode.upper(),
                    "Intrusion-class event: %s (%s). From %s to %s. WAN being "
                    "contained now - will NOT auto-restore. Resolve after "
-                   "investigation." % (reason, cls, src, dst or "?"), priority="urgent")
+                   "investigation." % (reason, cls, src, dst or "?"), priority="urgent",
+                   atype="tripwire-tripped")
         # NO conntrack flush: the DROPs at position 1 sever forwarding
         # anyway, and flushing UNTRACKS the canary's live sessions - their
         # next retransmission then classifies as NEW and false-trips the
@@ -1909,7 +1938,7 @@ def resolve(by="admin", via="cli", client="", checklist=None, note=None):
           note=note or None, from_recovery=in_recovery or None)
     notify("Tripwire resolved",
            "WAN containment lifted by %s via %s. Total containment: %.0f minutes."
-           % (by, via, minutes))
+           % (by, via, minutes), atype="tripwire-resolved")
     print("resolved: containment lifted after %.0f minutes" % minutes)
     return True
 
@@ -2640,7 +2669,8 @@ def recovery_start(minutes=REC_DEFAULT_MIN, by="admin", via="cli", client="", pr
            "the router may now also reach: %s. Back to the tripped policy at %s unless "
            "extended."
            % (by, minutes, ", ".join(names) or "nothing on the internet",
-              time.strftime("%H:%M", time.localtime(rec["expires"]))), priority="high")
+              time.strftime("%H:%M", time.localtime(rec["expires"]))), priority="high",
+           atype="tripwire-recovery")
     return recovery_status()
 
 
@@ -2701,7 +2731,7 @@ def recovery_end(how="ended", by="admin", via="cli", client="", notify_user=True
         notify("Tripwire recovery over", "%s. Back to the tripped policy: the router may "
                "only reach DNS, time and the push server again; the LAN stays contained "
                "until resolved."
-               % words.get(how, how), priority="high")
+               % words.get(how, how), priority="high", atype="tripwire-recovery")
     return True
 
 
@@ -3155,7 +3185,8 @@ def run_daemon():
         _egress_step(force=True)
         notify("Tripwire still active after restart",
                "The tripwire service restarted while tripped; WAN containment "
-               "(%s) has been re-applied." % st.get("mode"), priority="high")
+               "(%s) has been re-applied." % st.get("mode"), priority="high",
+               atype="tripwire-enforce")
     _recovery_step(refresh=False, at_start=True)
 
     watchers = {"suricata": Watcher("suricata", tail_eve, handle_event),
@@ -3191,7 +3222,7 @@ def run_daemon():
                            "The %s watcher is %s (%s). The tripwire is restarting it; "
                            "check Security > Tripwire." % (name, s["state"],
                                                           s["error"] or "no heartbeat"),
-                           key="health:%s" % name, priority="high")
+                           key="health:%s" % name, priority="high", atype="tripwire-watcher")
                 if s["state"] == "dead":
                     w.start()
             elif reported.pop(name, None):
@@ -3211,7 +3242,7 @@ def run_daemon():
                     notify("Tripwire re-enforced",
                            "Lockdown rules were removed while tripped (ufw reload?); "
                            "containment has been re-applied.", key="reenforce",
-                           priority="high")
+                           priority="high", atype="tripwire-enforce")
             _recovery_step()
             _egress_step()
             flush_notify()
