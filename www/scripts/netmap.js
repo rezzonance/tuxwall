@@ -740,8 +740,10 @@
     var sum = tl.root.querySelector(".tl-summary");
     var ips = {};
     all.forEach(function (e) { if (e.ip) ips[e.ip] = 1; });
-    sum.innerHTML = "<b>" + all.length + "</b> events · <b>" + Object.keys(ips).length + "</b> sources · " + esc(tlWinLabel()) +
-      (tl.loadedAt ? ' · <span class="muted">updated ' + rel(tl.loadedAt / 1000) + "</span>" : "");
+    // the window itself is on the Time control next to it (named here only when it is a From-to window)
+    sum.innerHTML = "<b>" + all.length + "</b> events · <b>" + Object.keys(ips).length + "</b> sources" +
+      (tlCustom() ? " · " + esc(tlWinLabel()) : "") +
+      (tl.loadedAt ? '<span class="tl-upd"> · <span class="muted">updated ' + rel(tl.loadedAt / 1000) + "</span></span>" : "");
     syncTime();
     var partial = tl.partial ? '<p class="muted bl-note bl-note-sm tl-partial">' + esc(tl.partial) + "</p>" : "";
     if (!list.length) {

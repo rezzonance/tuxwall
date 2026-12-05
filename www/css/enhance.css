@@ -916,3 +916,10 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   .sqm-t-dl { grid-template-columns: auto 1fr auto 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { .twc-chip { transition: none; } }
+
+/* --- Traffic Shaping: Ookla's terms dialog (3.5.0) ------------------------- */
+#sqm-ookla-modal .modal-body { gap: 12px; }
+#sqm-ookla-modal .modal-body p { margin: 0; line-height: 1.55; }
+#sqm-ookla-modal .sqm-ookla-links a { color: var(--accent); font-weight: 600; text-underline-offset: 2px; }
+#sqm-ookla-modal .sqm-ookla-check { font-weight: 600; }
+#sqm-ookla-modal .bl-note { margin: 0; }
