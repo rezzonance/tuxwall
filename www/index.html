@@ -2712,7 +2712,11 @@
             <span class="muted sqm-unit">Mbps</span>
             <button id="sqm-apply" class="btn btn-primary" type="button">Apply</button>
             <span class="toolbar-spacer"></span>
-            <button id="sqm-test" class="btn" type="button" title="Measures idle latency for 5 s, briefly removes shaping, runs Ookla speedtest while pinging (bufferbloat grade), then restores shaping">Run speedtest</button>
+            <div class="seg-btns twc-range sqm-mode" id="sqm-mode" role="radiogroup" aria-label="Speed test kind">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-mode="line" title="Line speed (shaping off): shaping is lifted for about a minute, so the test measures the line itself - the speeds the suggested limits come from, and the line's own bufferbloat grade"><span class="sqm-long">Line speed</span><span class="sqm-short">Line</span></button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="shaped" title="Bufferbloat with shaping on: CAKE stays in place, so speeds come out close to the limits and the grade shows what shaping achieves"><span class="sqm-long">With shaping</span><span class="sqm-short">Shaped</span></button>
+            </div>
+            <button id="sqm-test" class="btn" type="button" title="Measures idle latency for 5 s, then runs a speed test while pinging (bufferbloat grade). Line speed lifts shaping for the test and restores it; With shaping keeps CAKE in place">Run speedtest</button>
             <span class="muted" id="sqm-hint"></span>
           </div>
           <div class="sqm-bar">

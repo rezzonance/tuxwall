@@ -7759,6 +7759,7 @@
     dir: localStorage.getItem("tw.sqm.dir") === "up" ? "up" : "down",
     status: null, cache: {}, busy: {}, tests: null, testsAt: 0, testsBusy: false, charts: null, timer: 0,
     hidden: new Set(), v: {},
+    mode: "line",          // speed test kind: "line" (shaping lifted, the default) | "shaped" (CAKE stays on)
   };
 
   function sqmVisible() {
@@ -7774,6 +7775,12 @@
     if (!g) return '<span class="sqm-g sqm-g-none">—</span>';
     const grp = sqmGradeGroup(g);
     return `<span class="sqm-g${big ? " sqm-g-big" : ""}" style="--c:var(${grp ? grp.color : "--muted"})">${esc(g)}</span>`;
+  }
+  // a run with shaping on vs the line itself (shaping lifted)
+  function sqmKindHTML(t) {
+    return t && t.shaped
+      ? '<span class="sqm-kind sqm-kind-shaped" title="Measured with shaping on (CAKE in place)">Shaped</span>'
+      : '<span class="sqm-kind" title="Line speed: measured with shaping lifted">Line</span>';
   }
 
   // CAKE options in plain words, the tc spelling in the tooltip
@@ -7828,6 +7835,13 @@
       } else if (!state.sqmTestRunning) {
         els.sqmTest.disabled = false;
       }
+      const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
+      if (shapedBtn) {
+        shapedBtn.disabled = st !== "on";
+        shapedBtn.title = st === "on" ? shapedBtn.dataset.title || shapedBtn.title
+          : "Bufferbloat with shaping on: needs shaping on both sides - apply limits first";
+        if (st !== "on" && sqm.mode === "shaped") { sqm.mode = "line"; sqmChrome(); }
+      }
     } catch (err) {
       els.sqmStatus.textContent = "Error";
       els.sqmStatusNote.textContent = err.message;
@@ -7874,6 +7888,9 @@
       try { localStorage.setItem("tw.sqm.dir", d); } catch (_) { }
       sqmChrome(); sqmRender();
     });
+    const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
+    if (shapedBtn) shapedBtn.dataset.title = shapedBtn.title;
+    sqmSeg("sqm-mode", "mode", () => sqm.mode, (m) => { sqm.mode = m; sqmChrome(); });
     sqmChrome();
   }
 
@@ -7882,12 +7899,13 @@
     if (!seg) return;
     seg.addEventListener("click", (e) => {
       const b = e.target.closest(`.seg-btn[data-${attr}]`);
-      if (b && b.dataset[attr] !== get()) set(b.dataset[attr]);
+      if (b && !b.disabled && b.dataset[attr] !== get()) set(b.dataset[attr]);
     });
     seg.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-      const ids = [...seg.querySelectorAll(`.seg-btn[data-${attr}]`)].map((b) => b.dataset[attr]);
-      const i = (ids.indexOf(get()) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      const ids = [...seg.querySelectorAll(`.seg-btn[data-${attr}]`)].filter((b) => !b.disabled).map((b) => b.dataset[attr]);
+      if (!ids.length) return;
+      const i = (Math.max(0, ids.indexOf(get())) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
       e.preventDefault();
       set(ids[i]);
       seg.querySelector(`[data-${attr}="${ids[i]}"]`).focus();
@@ -7912,6 +7930,7 @@
     seg("sqm-view", "view", sqm.view);
     seg("sqm-range", "range", sqm.range);
     seg("sqm-dir", "dir", sqm.dir);
+    seg("sqm-mode", "mode", sqm.mode);
     document.querySelectorAll("#sqm-card .sqm-panel").forEach((p) => { p.hidden = p.dataset.panel !== sqm.view; });
     const dir = document.getElementById("sqm-dir"), rng = document.getElementById("sqm-range");
     if (dir) dir.hidden = sqm.view !== "queues";
@@ -8131,34 +8150,37 @@
     const tests = d.tests || [];
     const lastT = tests[tests.length - 1];
     if (!lastT) {
-      run.innerHTML = `<p class="muted sqm-t-empty">No bufferbloat tests yet. <b>Run speedtest</b> measures latency for 5 s at rest, then while the line is full in each direction, and grades the delay the load adds.</p>`;
+      run.innerHTML = `<p class="muted sqm-t-empty">No bufferbloat tests yet. <b>Run speedtest</b> measures latency for 5 s at rest, then while the line is full in each direction, and grades the delay the load adds. <b>Line speed</b> lifts shaping and grades the line itself; <b>With shaping</b> keeps CAKE on and grades what shaping achieves.</p>`;
     } else {
       const lat = (x) => (x && x.median != null ? `${esc(sqmMs(x.median))}${x.p95 != null ? ` <span class="muted">p95 ${esc(sqmMs(x.p95))}</span>` : ""}` : "—");
       const add = (x) => (x && x.median != null && lastT.idle && lastT.idle.median != null ? ` <span class="muted">(+${esc(sqmMs(Math.max(0, x.median - lastT.idle.median)))})</span>` : "");
       run.innerHTML = `<div class="sqm-t-grade">${sqmGradeHTML(lastT.grade, true)}<div><b>Bufferbloat ${esc(lastT.grade || "—")}</b>` +
-        `${lastT.added != null ? ` · +${esc(sqmMs(lastT.added))} under load` : ""}<br><span class="muted" title="The guided test lifts shaping for a clean speed reading, so this grades the line itself; the Is shaping working? chart shows latency under load with shaping on.">${esc(sqmWhen(lastT.t))} · measured without shaping</span></div></div>` +
+        `${lastT.added != null ? ` · +${esc(sqmMs(lastT.added))} under load` : ""}<br><span class="muted" title="${lastT.shaped ? "Measured with CAKE in place: this grades what shaping achieves" : "The line-speed test lifts shaping for a clean speed reading, so this grades the line itself; run it With shaping to grade what CAKE achieves"}">${esc(sqmWhen(lastT.t))} · ${lastT.shaped ? "with shaping on" : "measured without shaping"}</span></div></div>` +
+        sqmCompareHTML(tests) +
         `<dl class="sqm-t-dl"><dt>At rest</dt><dd>${lat(lastT.idle)}</dd><dt>↓ Loaded</dt><dd>${lat(lastT.dl)}${add(lastT.dl)}</dd>` +
         `<dt>↑ Loaded</dt><dd>${lat(lastT.ul)}${add(lastT.ul)}</dd><dt>Speed</dt><dd>↓ ${esc(sqmMbps(lastT.down))} · ↑ ${esc(sqmMbps(lastT.up))}</dd></dl>`;
     }
     const sg = d.suggestion;
     if (!sg) {
-      sugEl.innerHTML = "";
+      sugEl.innerHTML = tests.length && tests.every((t) => t.shaped)
+        ? '<p class="muted">Suggested limits come from <b>Line speed</b> tests only - a test with shaping on measures the limits themselves.</p>' : "";
     } else {
       const near = sg.current_down && sg.current_up && Math.abs(sg.down_mbit - sg.current_down) / sg.current_down < 0.02 && Math.abs(sg.up_mbit - sg.current_up) / sg.current_up < 0.02;
       const basis = sg.runs > 1 ? `the median of the last ${sg.runs} tests (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))}; range ↓ ${esc(formatNumber(Math.round(sg.range_down[0])))}–${esc(formatNumber(Math.round(sg.range_down[1])))})`
         : `the latest test (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))})`;
+      const lineOnly = tests.some((t) => t.shaped) ? " (line-speed tests only)" : "";
       const admin = isAdminUser();
       sugEl.innerHTML = `<div class="sqm-t-sugh"><span>Suggested limits ↓ <b>${esc(formatNumber(sg.down_mbit))}</b> ↑ <b>${esc(formatNumber(sg.up_mbit))}</b> Mbps</span>` +
         (admin && !near ? `<button type="button" class="btn btn-sm btn-primary" id="sqm-sug-apply">Apply</button>` : "") + `</div>` +
-        `<p class="muted">${Math.round(sg.factor * 100)} % of ${basis}: CAKE has to be the slowest link to keep the queue in the router, 5–10 % under the line speed. ` +
+        `<p class="muted">${Math.round(sg.factor * 100)} % of ${basis}${lineOnly}: CAKE has to be the slowest link to keep the queue in the router, 5–10 % under the line speed. ` +
         `${near ? "Your limits already match." : `Now ↓ ${esc(formatNumber(sg.current_down || 0))} ↑ ${esc(formatNumber(sg.current_up || 0))} Mbps.`}${admin ? "" : " Administrators can apply them."}</p>`;
       const btn = document.getElementById("sqm-sug-apply");
       if (btn) btn.addEventListener("click", () => sqmApplySuggestion(sg));
     }
-    if (sub) sub.textContent = tests.length ? `last ${tests.length} of ${d.max}` : "";
+    if (sub) sub.textContent = tests.length ? `last ${tests.length} of ${d.max}${tests.some((t) => t.shaped) ? " · ○ with shaping on" : ""}` : "";
     const rev = tests.slice().reverse();
-    list.innerHTML = rev.map((t) => `<li class="sqm-t-row" title="${esc(`${sqmWhen(t.t)} · grade ${t.grade || "—"} · ${t.server || "speedtest"} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
-      `${sqmGradeHTML(t.grade)}<span class="muted">${esc(sqmWhen(t.t))}</span><b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b>` +
+    list.innerHTML = rev.map((t) => `<li class="sqm-t-row${t.shaped ? " sqm-t-shaped" : ""}" title="${esc(`${sqmWhen(t.t)} · ${t.shaped ? "with shaping on" : "line speed (shaping off)"} · grade ${t.grade || "—"} · ${t.server || "speedtest"} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
+      `${sqmGradeHTML(t.grade)}<span class="muted">${sqmKindHTML(t)}${esc(sqmWhen(t.t))}</span><b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b>` +
       `<span class="sqm-t-speed">↓ ${esc(formatNumber(Math.round(t.down)))} ↑ ${esc(formatNumber(Math.round(t.up)))}</span></li>`).join("") ||
       `<li class="sqm-t-row muted">The history fills as tests run.</li>`;
     const n = tests.length;
@@ -8166,17 +8188,27 @@
       x0: 0, x1: Math.max(n, 12), step: 1, t: tests.map((_, i) => i),
       keys: SQM_GRADE_GROUPS.map((g) => ({ id: g.id, label: g.label, color: g.color })),
       values: tests.map((t) => SQM_GRADE_GROUPS.map((g) => (g.grades.includes(t.grade) ? Math.max(0.5, t.added || 0) : 0))),
+      rings: tests.map((t, i) => (t.shaped ? i : -1)).filter((i) => i >= 0),
     };
     sqm.v.tests = tests;
     sqm.charts.tests.setData(n ? view : null);
+  }
+
+  // "Line: D → With shaping: A+" from the newest run of each kind
+  function sqmCompareHTML(tests) {
+    const line = tests.filter((t) => !t.shaped).pop(), shaped = tests.filter((t) => t.shaped).pop();
+    if (!line || !shaped) return "";
+    return `<p class="sqm-t-cmp" title="Newest line-speed test (${esc(sqmWhen(line.t))}) vs newest test with shaping on (${esc(sqmWhen(shaped.t))})">` +
+      `Line: ${sqmGradeHTML(line.grade)} <span class="sqm-t-cmp-to">→</span> With shaping: ${sqmGradeHTML(shaped.grade)}</p>`;
   }
 
   function sqmTestTip(i, plain) {
     const t = (sqm.v.tests || [])[i];
     if (!t) return "";
     const lat = (x) => (x && x.median != null ? sqmMs(x.median) : "—");
-    if (plain) return `${sqmWhen(t.t)}: grade ${t.grade || "none"}, ${t.added != null ? "+" + sqmMs(t.added) : "no latency figure"}, download ${sqmMbps(t.down)}, upload ${sqmMbps(t.up)}`;
-    return `<div class="twc-tip-h">${esc(sqmWhen(t.t))}</div><div class="twc-tip-total">${sqmGradeHTML(t.grade)} <b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b></div>` +
+    const kind = t.shaped ? "with shaping on" : "line speed, shaping off";
+    if (plain) return `${sqmWhen(t.t)}, ${kind}: grade ${t.grade || "none"}, ${t.added != null ? "+" + sqmMs(t.added) : "no latency figure"}, download ${sqmMbps(t.down)}, upload ${sqmMbps(t.up)}`;
+    return `<div class="twc-tip-h">${esc(sqmWhen(t.t))} · ${esc(kind)}</div><div class="twc-tip-total">${sqmGradeHTML(t.grade)} <b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b></div>` +
       `<div class="twc-tip-row"><i></i>at rest<b>${esc(lat(t.idle))}</b></div><div class="twc-tip-row"><i></i>↓ loaded<b>${esc(lat(t.dl))}</b></div>` +
       `<div class="twc-tip-row"><i></i>↑ loaded<b>${esc(lat(t.ul))}</b></div><div class="twc-tip-row"><i></i>speed<b>↓ ${esc(sqmMbps(t.down))}</b><b>↑ ${esc(sqmMbps(t.up))}</b></div>`;
   }
@@ -8252,7 +8284,7 @@
           els.sqmTestStage.textContent = "No result.";
           return;
         }
-        els.sqmTestStage.textContent = `Done — via ${r.server || "speedtest"} at ${r.measured_at || ""}`;
+        els.sqmTestStage.textContent = `Done${r.shaped ? " (with shaping on)" : ""} — via ${r.server || "speedtest"} at ${r.measured_at || ""}`;
         const sug = r.suggestion || {};
         const bb = r.bufferbloat || {};
         const warns = (sug.warnings || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
@@ -8274,14 +8306,18 @@
       }
     };
     els.sqmTest.addEventListener("click", async () => {
-      if (!(await window.twConfirm("Run speedtest? Latency is measured for 5 s first, then shaping is briefly removed for a clean measurement (~1 min) and restored automatically."))) return;
+      const shaped = sqm.mode === "shaped";
+      const msg = shaped
+        ? "Run a bufferbloat test with shaping on? Latency is measured for 5 s first, then while the speed test fills the line through CAKE (~1 min). Shaping stays in place, so the speeds come out close to your limits."
+        : "Run speedtest? Latency is measured for 5 s first, then shaping is briefly removed for a clean measurement (~1 min) and restored automatically.";
+      if (!(await window.twConfirm(msg))) return;
       els.sqmTest.disabled = true;
       if (sqm.view !== "tests") sqmSetView("tests");
       els.sqmTestBox.hidden = false;
       els.sqmTestResult.innerHTML = "";
       els.sqmTestStage.textContent = "Starting…";
       try {
-        await postJSON("/api/sqm/speedtest/start", {});
+        await postJSON("/api/sqm/speedtest/start", shaped ? { shaped: true } : {});
         state.sqmTestRunning = true;
         pollTimer = setTimeout(pollTest, 3000);
       } catch (err) {

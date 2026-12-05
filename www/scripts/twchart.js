@@ -23,7 +23,8 @@
                       overlay: { t, dur, v: [values | null], color, format(v) } -> a line on its own
                                right-hand axis (0 at the bottom of the plot), e.g. latency in ms }
      stack:         { x0, x1, step, t: [bucket start s], keys: [{ id, label, color }],
-                      values: [[per-key counts] per bucket], spikes: [bucket index] }
+                      values: [[per-key counts] per bucket], spikes: [bucket index],
+                    rings: [bucket index] (a hollow marker above the bar: a run of another kind) }
    Options: { kind, label, yFormat(v), tip(i) -> HTML (caller escapes),
               describe(i) -> text, onClick(i, keyId), clickable(i), empty, xLabels: false (no time axis) } */
 (function (root, factory) {
@@ -573,7 +574,7 @@
       xLabels(ctx, T, g, x0, x1);
       const slotW = Math.max(1, X(x0 + d.step) - X(x0));
       const bw = Math.max(1, slotW > 6 ? slotW * 0.74 : slotW - 0.5);
-      const spikes = new Set(d.spikes || []);
+      const spikes = new Set(d.spikes || []), rings = new Set(d.rings || []);
       for (let i = 0; i < d.t.length; i++) {
         const xc = X(d.t[i] + d.step / 2), xl = xc - bw / 2;
         if (spikes.has(i)) {
@@ -598,6 +599,11 @@
           const yt = Y(S.totals[i]) - 5;
           ctx.fillStyle = T.red;
           ctx.beginPath(); ctx.moveTo(xc, yt); ctx.lineTo(xc - 4.5, yt - 7); ctx.lineTo(xc + 4.5, yt - 7); ctx.closePath(); ctx.fill();
+        }
+        if (rings.has(i) && st.grow === 1) {
+          const r = Math.max(2.5, Math.min(4, bw / 3));
+          ctx.strokeStyle = T.text; ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(xc, Math.max(g.t - 8 + r, Y(S.totals[i]) - 4 - r), r, 0, Math.PI * 2); ctx.stroke();
         }
       }
     }

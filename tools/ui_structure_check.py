@@ -269,7 +269,7 @@ def shaping_checks(t, html, dash):
         check(old not in pane and old not in sqm_css and "class=\"" + old not in dash and old + "\"" not in dash,
               "old Traffic Shaping tiles / pulsing dot gone: %s" % old)
     for seg, attr, want in (("sqm-view", "data-view", ["shaping", "queues", "tests"]), ("sqm-range", "data-range", ["live", "1h", "24h"]),
-                            ("sqm-dir", "data-dir", ["down", "up"])):
+                            ("sqm-dir", "data-dir", ["down", "up"]), ("sqm-mode", "data-mode", ["line", "shaped"])):
         node = ids.get(seg)
         got = [n.attrs.get(attr) for n in (node.walk() if node else []) if n.attrs.get(attr)]
         check(node is not None and "seg-btns" in node.cls() and node.attrs.get("role") == "radiogroup" and got == want,
@@ -292,7 +292,13 @@ def shaping_checks(t, html, dash):
           "dashboard.js: suggested limits: admin only, twConfirm, the existing POST /api/sqm")
     m = re.search(r"function sqmLoop\(\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and "if (!sqmVisible()) { clearInterval(sqm.timer)" in m.group(1), "dashboard.js: the 10 s chart poll stops when the pane is left")
+    check('mode: "line",' in dash and 'postJSON("/api/sqm/speedtest/start", shaped ? { shaped: true } : {})' in dash
+          and "shapedBtn.disabled = st !== \"on\"" in dash,
+          "dashboard.js: speed test kind - Line speed by default (body {} as before), With shaping only while shaping is on")
+    check("rings: tests.map(" in dash and "function sqmCompareHTML(" in dash and "function sqmKindHTML(" in dash,
+          "dashboard.js: shaped runs marked in the list + chart, Line -> With shaping grade comparison")
     tw = read(os.path.join(ROOT, "www", "scripts", "twchart.js"))
+    check("d.rings" in tw, "twchart.js: ring markers on stacked bars")
     check("function drawOverlay(" in tw and "if (!s.line)" in tw and "opts.xLabels === false" in tw and "bucket" in tw,
           "twchart.js: right-hand axis overlay, line series, no-time-axis option, re-bucketing")
 

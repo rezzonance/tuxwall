@@ -18,8 +18,11 @@ throughput, time), median / p95 / loss, grades at every threshold, the speed
 test's own latency as the fallback. The guided test end to end with FAKE
 ping / speedtest / tc / bash binaries in a temp dir (never the real ones:
 the start + lock are unchanged, shaping is restored, each run is stored in a
-bounded 0600 history). Suggested limits. Endpoints: 401 without a session,
-viewer-readable, range validated; route_policy.
+bounded 0600 history); the test with shaping on ({"shaped": true}: no tc
+del / replace / add and no SQM script, refused while shaping is off, stored
+with shaped: true). Suggested limits (line-speed runs only). Endpoints: 401
+without a session, viewer-readable, range validated; the start body strictly
+validated (admin + CSRF as before, one test at a time); route_policy.
 """
 import json
 import os
@@ -352,6 +355,10 @@ check(sg["measured_down"] == 2100.0 and sg["up_mbit"] == 232, "suggestion: two r
 sg = M.sqm_limit_suggestion([rec(1, 50000.0, 0.5)])
 check(sg["down_mbit"] == 10000 and sg["up_mbit"] == 1, "suggestion: clamped to what POST /api/sqm accepts (1..10000)")
 check(M.SQM_SUGGEST_FACTOR == 0.93 and 0.9 <= M.SQM_SUGGEST_FACTOR <= 0.95, "suggestion: factor in the 90-95 % band")
+sh = [dict(rec(i, 400.0 + i, 40.0), shaped=True) for i in (5, 6, 7)]
+sg = M.sqm_limit_suggestion([rec(1, 2300.0, 300.0), rec(2, 2100.0, 290.0)] + sh)
+check(sg["runs"] == 2 and sg["times"] == [1, 2] and sg["measured_down"] == 2200.0, "suggestion: runs with shaping on are ignored %s" % sg)
+check(M.sqm_limit_suggestion(sh) is None, "suggestion: only shaped runs -> none")
 
 # ── test history store ─────────────────────────────────────────────────────
 TP = M.SQM_TESTS_FILE
@@ -368,6 +375,9 @@ try:
     check(False, "tests: invalid record rejected")
 except ValueError:
     check(True, "tests: invalid record rejected")
+bad = dict(rec(1, 2000.0, 280.0), shaped="yes")
+check(not M._sqm_test_valid(bad) and M._sqm_test_valid(dict(bad, shaped=True)) and M._sqm_test_valid({k: v for k, v in bad.items() if k != "shaped"}),
+      "tests: shaped must be a bool (old records without it load)")
 for body in (b"{", b'{"v": 1, "tests": [{"t": -1}]}', b'{"v": 9, "tests": []}'):
     with open(TP, "wb") as f:
         f.write(body)
@@ -385,7 +395,12 @@ LOG = os.path.join(STUB, "calls.log")
 PHASE = os.path.join(STUB, "phase")
 PY = "#!" + sys.executable + "\n"
 fakes = {
-    "tc": PY + "import sys\nopen(%r, 'a').write('tc ' + ' '.join(sys.argv[1:]) + '\\n')\n" % LOG,
+    "tc": PY + """import sys, os
+open(%r, 'a').write('tc ' + ' '.join(sys.argv[1:]) + '\\n')
+if os.environ.get('FAKE_TC_CAKE') and sys.argv[1:4] == ['-s', 'qdisc', 'show']:
+    print('qdisc cake 8001: dev stubwan0 root refcnt 2 bandwidth 271Mbit diffserv3\\n Sent 1 bytes 1 pkt (dropped 0, overlimits 0 requeues 0)')
+    print('qdisc cake 8002: dev ifb4wan root refcnt 2 bandwidth 2155Mbit diffserv3\\n Sent 1 bytes 1 pkt (dropped 0, overlimits 0 requeues 0)')
+""" % LOG,
     "bash": PY + "import sys\nopen(%r, 'a').write('bash ' + ' '.join(sys.argv[1:]) + '\\n')\n" % LOG,
     "ping": PY + """import sys, time, os
 open(%r, 'a').write('ping ' + ' '.join(sys.argv[1:]) + '\\n')
@@ -453,12 +468,12 @@ with open(conf_path, "w") as f:
     f.write("WAN=stubwan0\nUP_RATE=271mbit\nDOWN_RATE=2155mbit\n")
 
 
-def run_test(env=None, wait=25):
+def run_test(env=None, wait=25, shaped=False):
     for k_, v_ in (env or {}).items():
         os.environ[k_] = v_
     try:
         open(LOG, "w").close()
-        M.sqm_speedtest_start()
+        M.sqm_speedtest_start(shaped=shaped)
         t_end = time.time() + wait
         while time.time() < t_end and M.sqm_speedtest_status()["running"]:
             time.sleep(0.1)
@@ -530,6 +545,37 @@ try:
     bb = (st_["result"] or {}).get("bufferbloat") or {}
     check(not st_["error"] and bb.get("source") == "speedtest" and bb["idle"]["median"] == 10.2 and bb["down"]["median"] == 44.0
           and bb.get("grade") == "C", "e2e: ping unavailable -> the speed test's own latency %s" % bb)
+    # bufferbloat with shaping on: CAKE is left exactly as it is
+    try:
+        open(LOG, "w").close()
+        M.sqm_speedtest_start(shaped=True)
+        check(False, "e2e shaped: refused while shaping is off")
+    except M.SqmTestRefused as exc:
+        check("Shaping is off" in str(exc) and not M.sqm_speedtest_status()["running"]
+              and not any(ln.startswith(("speedtest", "ping", "bash")) for ln in open(LOG).read().splitlines()),
+              "e2e shaped: refused while shaping is off, nothing started (%s)" % exc)
+    n_tests = len(M.get_sqm_tests().list())
+    st_, log = run_test({"FAKE_TC_CAKE": "1"}, shaped=True)
+    res = st_["result"] or {}
+    bb = res.get("bufferbloat") or {}
+    touched = [ln for ln in log if ln.startswith("bash ") or (ln.startswith("tc ") and ln.split()[1:4] != ["-s", "qdisc", "show"])]
+    check(not st_["error"] and st_["stage"] == "Done" and st_["shaped"] is True and res.get("shaped") is True,
+          "e2e shaped: done, status + result say shaped %s" % {k_: st_[k_] for k_ in ("error", "stage", "shaped")})
+    check(not touched and any(ln.startswith("speedtest ") for ln in log),
+          "e2e shaped: qdiscs untouched - no tc del / replace / add, no SQM script (%s)" % touched)
+    check(bb.get("shaped") is True and bb.get("grade") == "C" and res.get("suggestion") is None,
+          "e2e shaped: graded, no limit advice from a shaped run %s" % {k_: bb.get(k_) for k_ in ("grade", "shaped")})
+    tests = M.get_sqm_tests().list()
+    check(len(tests) == n_tests + 1 and tests[-1]["shaped"] is True and tests[-1]["grade"] == "C" and tests[-1]["limits"] == {"down": 2155, "up": 271},
+          "e2e shaped: stored with shaped: true + the limits in force")
+    check(M.sqm_limit_suggestion(tests)["times"] == [t["t"] for t in tests if not t["shaped"]][-3:],
+          "e2e shaped: the suggestion uses the line-speed runs only")
+    st_, log = run_test({"FAKE_TC_CAKE": "1", "FAKE_ST_FAIL": "1"}, shaped=True)
+    check(st_["error"] and not any(ln.startswith("bash ") or ln.startswith("tc qdisc") for ln in log),
+          "e2e shaped: a failed run leaves the qdiscs alone too")
+    st_, log = run_test()
+    check(sum(ln.startswith("tc qdisc del") for ln in log) == 3 and log[-1] == "bash /stub/tuxwall-sqm.sh" and st_["shaped"] is False
+          and (st_["result"] or {}).get("suggestion"), "e2e: the default line-speed test still lifts + restores shaping")
     n_tests = len(M.get_sqm_tests().list())
     st_, log = run_test({"FAKE_ST_FAIL": "1"})
     check(st_["error"] and "Could not retrieve" in st_["error"] and log and log[-1] == "bash /stub/tuxwall-sqm.sh",
@@ -575,6 +621,35 @@ import route_policy  # noqa: E402
 check("GET /api/sqm/history" in route_policy.VIEWER_OK and "GET /api/sqm/tests" in route_policy.VIEWER_OK,
       "route_policy: viewer-readable")
 check("POST /api/sqm" not in route_policy.VIEWER_OK, "route_policy: applying limits stays admin")
+check("POST /api/sqm/speedtest/start" not in route_policy.VIEWER_OK, "route_policy: starting a test stays admin")
+
+# ── start API: optional {"shaped": bool}, strictly validated ───────────────
+for b_ in ({}, {"shaped": False}, {"shaped": True}):
+    check(M.sqm_test_options(b_, json.dumps(b_).encode()) == {"shaped": bool(b_.get("shaped"))}, "options: %s" % b_)
+check(M.sqm_test_options({}, b"") == {"shaped": False}, "options: no body -> line-speed test (compatible)")
+for b_, raw in (({"shaped": "true"}, None), ({"shaped": 1}, None), ({"shaped": None}, None), ({"shaped": True, "x": 1}, None),
+                ({"rates": 5}, None), ({}, b"[1]"), ({}, b"not json"), ({}, b"null")):
+    try:
+        M.sqm_test_options(b_, raw if raw is not None else json.dumps(b_).encode())
+        check(False, "options: %r / %r rejected" % (b_, raw))
+    except ValueError:
+        check(True, "options: %r / %r rejected" % (b_, raw))
+r = H.request("POST", "/api/sqm/speedtest/start", origin=H.SAME, body={"shaped": True})
+check(r.status == 401, "start: 401 without a session (%s)" % r.status)
+r = H.request("POST", "/api/sqm/speedtest/start", role="viewer", origin=H.SAME, body={"shaped": True})
+check(r.status == 403, "start: viewer 403 (%s)" % r.status)
+r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin="https://evil.example", body={"shaped": True})
+check(r.status == 403 and not M._sqm_test_job["running"], "start: cross-site Origin refused (CSRF check as before) (%s)" % r.status)
+for b_ in ({"shaped": "yes"}, {"shaped": True, "engine": "x"}, b"[true]"):
+    r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body=b_)
+    check(r.status == 400 and not r.json["ok"] and not M._sqm_test_job["running"], "start: %r -> 400 (%s %s)" % (b_, r.status, r.json))
+M._sqm_test_job["running"] = True
+try:
+    for b_ in (None, {}, {"shaped": True}, {"shaped": False}):
+        r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body=b_)
+        check(r.status == 409 and "already running" in r.json["error"], "start: %r valid, one test at a time -> 409 (%s)" % (b_, r.status))
+finally:
+    M._sqm_test_job["running"] = False
 
 H.close()
 print("sqm_stats_check: %d passed, %d failed" % (PASS, FAIL))

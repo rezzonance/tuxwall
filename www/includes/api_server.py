@@ -16088,11 +16088,31 @@ def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None):
     return out
 
 
-_sqm_test_job = {"running": False, "stage": "", "result": None, "error": None}
+_sqm_test_job = {"running": False, "stage": "", "result": None, "error": None, "shaped": False}
 _sqm_test_lock = threading.Lock()
 
 
-def _sqm_test_worker():
+def sqm_test_options(body, raw=b""):
+    """POST /api/sqm/speedtest/start body: {} (line speed, shaping lifted) or
+    {"shaped": true} (bufferbloat with shaping on). Anything else -> ValueError."""
+    if raw and raw.strip() and not (isinstance(body, dict) and body):
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("Body must be a JSON object")
+        if not isinstance(doc, dict):
+            raise ValueError("Body must be a JSON object")
+    body = body if isinstance(body, dict) else {}
+    extra = sorted(set(body) - {"shaped"})
+    if extra:
+        raise ValueError("Unknown field: %s" % ", ".join(str(k)[:20] for k in extra[:3]))
+    shaped = body.get("shaped", False)
+    if not isinstance(shaped, bool):
+        raise ValueError("shaped must be true or false")
+    return {"shaped": shaped}
+
+
+def _sqm_test_worker(shaped=False):
     pinger = None
     try:
         if not sqm_speedtest_available():
@@ -16108,17 +16128,21 @@ def _sqm_test_worker():
         idle0 = time.time()
         time.sleep(SQM_BLOAT_IDLE)
         idle1 = time.time()
+        if not shaped:
+            with _sqm_test_lock:
+                _sqm_test_job["stage"] = "Removing shaping for clean measurement"
+            # Best-effort removal; ignore failures (already unshaped).
+            subprocess.run(["tc", "qdisc", "del", "dev", wan, "root"],
+                           capture_output=True, timeout=15)
+            subprocess.run(["tc", "qdisc", "del", "dev", wan, "ingress"],
+                           capture_output=True, timeout=15)
+            subprocess.run(["tc", "qdisc", "del", "dev", ifb, "root"],
+                           capture_output=True, timeout=15)
+        # shaped: CAKE stays exactly as it is (no tc calls, no restore) - the
+        # test measures what the LAN sees through the shapers.
         with _sqm_test_lock:
-            _sqm_test_job["stage"] = "Removing shaping for clean measurement"
-        # Best-effort removal; ignore failures (already unshaped).
-        subprocess.run(["tc", "qdisc", "del", "dev", wan, "root"],
-                       capture_output=True, timeout=15)
-        subprocess.run(["tc", "qdisc", "del", "dev", wan, "ingress"],
-                       capture_output=True, timeout=15)
-        subprocess.run(["tc", "qdisc", "del", "dev", ifb, "root"],
-                       capture_output=True, timeout=15)
-        with _sqm_test_lock:
-            _sqm_test_job["stage"] = "Running speedtest (this takes ~30-60s)"
+            _sqm_test_job["stage"] = ("Running speedtest with shaping on (~30-60 s)" if shaped
+                                      else "Running speedtest (this takes ~30-60s)")
         # Ookla speedtest aborts with std::logic_error (basic_string null)
         # when HOME is unset, as under systemd — always provide one.
         _st_env = dict(os.environ)
@@ -16144,29 +16168,33 @@ def _sqm_test_worker():
             "server": (data.get("server") or {}).get("name"),
             "isp": (data.get("isp") or {}),
             "result_url": (data.get("result") or {}).get("url"),
-            "suggestion": sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"]),
+            # shaped runs measure the limits themselves: no limit advice from them
+            "suggestion": None if shaped else sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"]),
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "shaped": shaped,
         }
         try:
-            bloat = sqm_bufferbloat(samples, (idle0, idle1), marks, rates, (st0, st1), data)
+            bloat = sqm_bufferbloat(samples, (idle0, idle1), marks, rates, (st0, st1), data, shaped=shaped)
             result["bufferbloat"] = bloat
             if down_mbps and up_mbps:
-                get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data))
+                get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data, shaped=shaped))
         except Exception as exc:     # the grade is extra: never fail the speed test for it
             print("[sqm-tests] bufferbloat summary failed: %r" % (exc,), flush=True)
         with _sqm_test_lock:
-            _sqm_test_job["stage"] = "Restoring shaping"
+            _sqm_test_job["stage"] = "Done" if shaped else "Restoring shaping"
             _sqm_test_job["result"] = result
-        proc = subprocess.run(["bash", SQM_SCRIPT], capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0:
-            with _sqm_test_lock:
-                _sqm_test_job["error"] = "Speedtest OK, but shaping restore FAILED: %s. Re-run: sudo %s" % (
-                    (proc.stderr or proc.stdout or "").strip()[-200:], SQM_SCRIPT)
+        if not shaped:
+            proc = subprocess.run(["bash", SQM_SCRIPT], capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                with _sqm_test_lock:
+                    _sqm_test_job["error"] = "Speedtest OK, but shaping restore FAILED: %s. Re-run: sudo %s" % (
+                        (proc.stderr or proc.stdout or "").strip()[-200:], SQM_SCRIPT)
     except Exception as exc:
-        try:
-            subprocess.run(["bash", SQM_SCRIPT], capture_output=True, timeout=60)
-        except Exception:
-            pass
+        if not shaped:
+            try:
+                subprocess.run(["bash", SQM_SCRIPT], capture_output=True, timeout=60)
+            except Exception:
+                pass
         with _sqm_test_lock:
             _sqm_test_job["error"] = str(exc)
     finally:
@@ -16178,13 +16206,22 @@ def _sqm_test_worker():
                 _sqm_test_job["stage"] = "Done"
 
 
-def sqm_speedtest_start():
+class SqmTestRefused(ValueError):
+    """A test that cannot start in the current state (409)."""
+
+
+def sqm_speedtest_start(shaped=False):
     with _sqm_test_lock:
         if _sqm_test_job["running"]:
-            raise ValueError("A speedtest is already running")
-        _sqm_test_job.update({"running": True, "stage": "Starting", "result": None, "error": None})
-    threading.Thread(target=_sqm_test_worker, daemon=True).start()
-    return {"ok": True, "running": True}
+            raise SqmTestRefused("A speedtest is already running")
+    if shaped and not sqm_status().get("active"):
+        raise SqmTestRefused("Shaping is off - apply limits first, or run the line-speed test")
+    with _sqm_test_lock:
+        if _sqm_test_job["running"]:
+            raise SqmTestRefused("A speedtest is already running")
+        _sqm_test_job.update({"running": True, "stage": "Starting", "result": None, "error": None, "shaped": shaped})
+    threading.Thread(target=_sqm_test_worker, args=(shaped,), daemon=True).start()
+    return {"ok": True, "running": True, "shaped": shaped}
 
 
 def sqm_speedtest_status():
@@ -16192,7 +16229,8 @@ def sqm_speedtest_status():
         return {"ok": True, "running": _sqm_test_job["running"],
                 "stage": _sqm_test_job["stage"],
                 "result": _sqm_test_job["result"],
-                "error": _sqm_test_job["error"]}
+                "error": _sqm_test_job["error"],
+                "shaped": _sqm_test_job["shaped"]}
 
 
 # --- SQM statistics + bufferbloat tests (Bandwidth > Traffic Shaping, 3.5.0) ---
@@ -16947,7 +16985,7 @@ def sqm_bloat_windows(marks, rates, st_win):
     return {d: (st0 + a * span, st0 + b * span) for d, (a, b) in _SQM_WINDOW_FRACTIONS.items()}, "time"
 
 
-def sqm_bufferbloat(samples, idle_win, marks, rates, st_win, result=None):
+def sqm_bufferbloat(samples, idle_win, marks, rates, st_win, result=None, shaped=False):
     """Idle / loaded latency (median, p95, loss), added latency and grade."""
     samples = samples or []
     idle = [s[1] for s in samples if idle_win[0] <= s[0] < idle_win[1]]
@@ -16976,11 +17014,11 @@ def sqm_bufferbloat(samples, idle_win, marks, rates, st_win, result=None):
     adds = [out["added_" + d] for d in SQM_DIRS if out["added_" + d] is not None]
     out["added_ms"] = max(adds) if adds else None
     out["grade"] = sqm_grade(out["added_ms"])
-    out["shaped"] = False          # the guided test lifts shaping for a clean speed reading
+    out["shaped"] = bool(shaped)   # False: the line itself (shaping lifted); True: through CAKE
     return out
 
 
-def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None):
+def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None, shaped=False):
     b = bloat or {}
 
     def lat(k):
@@ -16989,7 +17027,7 @@ def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None):
     server = ((result or {}).get("server") or {}).get("name") if isinstance((result or {}).get("server"), dict) else None
     return {"t": int(now), "down": round(float(down_mbps), 1), "up": round(float(up_mbps), 1),
             "idle": lat("idle"), "dl": lat("down"), "ul": lat("up"), "added": b.get("added_ms"),
-            "grade": b.get("grade"), "method": b.get("method"), "shaped": False,
+            "grade": b.get("grade"), "method": b.get("method"), "shaped": bool(shaped),
             "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")},
             "server": str(server)[:60] if server else ""}
 
@@ -17003,6 +17041,7 @@ def _sqm_test_valid(t):
             and all(lat_ok(t.get(k)) for k in ("idle", "dl", "ul")) and _sqm_num(t.get("added"))
             and t.get("grade") in (None, "A+", "A", "B", "C", "D", "F") and isinstance(t.get("method"), (str, type(None)))
             and isinstance(lim, dict) and all(v is None or _bw_uint(v) for v in lim.values())
+            and isinstance(t.get("shaped", False), bool)
             and isinstance(t.get("server", ""), str) and len(t.get("server", "")) <= 60)
 
 
@@ -17063,8 +17102,9 @@ def get_sqm_tests():
 
 def sqm_limit_suggestion(tests, conf=None):
     """Shaping limits from the measured speeds: SQM_SUGGEST_FACTOR x the
-    median of the last SQM_SUGGEST_RUNS runs (fewer runs: what there is)."""
-    runs = [t for t in tests or [] if t.get("down") and t.get("up")][-SQM_SUGGEST_RUNS:]
+    median of the last SQM_SUGGEST_RUNS line-speed runs (fewer runs: what
+    there is). Runs with shaping on measured the limits themselves: ignored."""
+    runs = [t for t in tests or [] if t.get("down") and t.get("up") and not t.get("shaped")][-SQM_SUGGEST_RUNS:]
     if not runs:
         return None
 
@@ -20672,7 +20712,12 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/sqm/speedtest/start":
             try:
-                self._send(200, sqm_speedtest_start())
+                opts = sqm_test_options(body, raw)
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
+                return
+            try:
+                self._send(200, sqm_speedtest_start(**opts))
             except ValueError as exc:
                 self._send(409, {"ok": False, "error": str(exc)})
                 return
