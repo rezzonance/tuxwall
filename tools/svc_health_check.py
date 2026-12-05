@@ -417,7 +417,28 @@ def t_monitor():
     check(p.title == "DNS (Unbound) keeps restarting" and "2 time(s)" in p.detail and p.grace == "boot",
           "restart incident text (%r)" % p.title)
     st = m.status()
-    check(set(st) >= {"report", "active", "strikes", "checked_at_monotonic"}, "status() shape")
+    check(set(st) >= {"report", "active", "strikes", "checked_at_monotonic", "pending"}, "status() shape")
+    # 3.4.3 pending: what a run cannot tell yet (an open incident is kept, nothing opens)
+    m = H.Monitor()
+    m.step(bad, now=1000.0)
+    check("health:dhcp:lan0.10" in m.pending and "health:restarts:*" in m.pending and m.active == {},
+          "first run: failing (1 strike) + restart baseline -> pending (%r)" % sorted(m.pending))
+    m.step(bad, now=1060.0)
+    check(list(m.active) == ["health:dhcp:lan0.10"] and m.pending == set(), "second run: active, nothing pending")
+    m.step(good, now=1120.0)
+    check(m.active == {} and m.pending == set(), "healthy run: resolved for real, nothing pending")
+    m = H.Monitor()
+    m.step(FakeEnv(pkt=SS_PKT_NO_IOT, units={H.KEA_UNIT: unit(enter=1950.0)}), now=2000.0)
+    check("health:dhcp:lan0.10" in m.pending and m.strikes == {}, "problem in its grace -> pending")
+    m = H.Monitor()
+    m.step(good, now=3000.0)
+    check(m.pending == {"health:restarts:*"}, "healthy first run: only the restart baseline pending")
+
+    class Broken(FakeEnv):
+        def kea_conf(self):
+            raise RuntimeError("unreadable")
+    m.step(Broken(), now=3060.0)
+    check(m.pending == {"health:dhcp:*"}, "a check that raised -> its incidents pending (%r)" % sorted(m.pending))
     sev, title, detail, extras = p.incident()
     check(sev == "critical" and extras == {"steps": p.steps, "push_only": False}, "Problem.incident() tuple")
 
@@ -575,7 +596,103 @@ def t_api_glue():
     check("/api/health" not in src, "no new API route for the health checks")
 
 
-for t in (t_parsers, t_kea, t_unbound, t_dns_probe, t_nginx, t_monitor, t_ssh, t_api_glue):
+def t_restart():
+    """3.4.3: an API restart / reload with open incidents (no reload noise)."""
+    tmp = tempfile.mkdtemp(prefix="svc-health-restart-")
+    spec = importlib.util.spec_from_file_location("api_server_svc_restart", os.path.join(INC_DIR, "api_server.py"))
+    A = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(A)
+    A.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+    A.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
+    pushed = []
+    A._notify_async = lambda inc, transition, force=False, priority=None, gate=None: pushed.append(
+        (transition, inc["key"]))
+    env = {"e": FakeEnv(pkt=SS_PKT_NO_IOT, units={H.KEA_UNIT: unit(enter=10.0)})}
+    A._svch.Env = lambda: env["e"]
+    clock = {"t": 100000.0}
+    real_mono = A._svch.time.monotonic
+    A._svch.time.monotonic = lambda: clock["t"]
+    try:
+        def check_run():
+            desired = A._svc_health_conditions()
+            return A._reconcile_incidents(desired, A._incident_pending())
+
+        def restart():
+            A._SVC_HEALTH = None
+        # before the restart: Kea has no socket on lan0.10 and on lan0 -> both open (2 pushes)
+        env["e"] = FakeEnv(pkt="", units={H.KEA_UNIT: unit(enter=10.0)})
+        check_run()
+        clock["t"] += 61
+        opened, _r = check_run()
+        ids = {i["key"]: i["id"] for i in A._load_incidents() if i["status"] == "active"}
+        check(sorted(k for k, _t in [(o["key"], 0) for o in opened]) == ["health:dhcp:lan0", "health:dhcp:lan0.10"]
+              and len(pushed) == 2, "before: two incidents opened + pushed (%r)" % pushed)
+        # restart; lan0 recovered during the downtime, lan0.10 still failing
+        pushed.clear()
+        restart()
+        env["e"] = FakeEnv(pkt=SS_PKT_NO_IOT, units={H.KEA_UNIT: unit(enter=10.0)})
+        clock["t"] += 300
+        opened, resolved = check_run()
+        check([r["key"] for r in resolved] == ["health:dhcp:lan0"] and not opened
+              and pushed == [("resolved", "health:dhcp:lan0")],
+              "first run after the restart: the recovered one -> exactly one [RESOLVED]; the failing one kept (%r)"
+              % pushed)
+        act = {i["key"]: i["id"] for i in A._load_incidents() if i["status"] == "active"}
+        check(act == {"health:dhcp:lan0.10": ids["health:dhcp:lan0.10"]}, "still failing: same incident, still open")
+        for _n in range(3):
+            clock["t"] += 30
+            check_run()
+        check(pushed == [("resolved", "health:dhcp:lan0")], "still failing after the grace: no push at all (%r)"
+              % pushed)
+        act = {i["key"]: i["id"] for i in A._load_incidents() if i["status"] == "active"}
+        check(act == {"health:dhcp:lan0.10": ids["health:dhcp:lan0.10"]} and A._SVC_HEALTH.active,
+              "two strikes again: the SAME incident held (no re-open)")
+        # a reload while it is open, then it recovers: one [RESOLVED]
+        restart()
+        env["e"] = FakeEnv(units={H.KEA_UNIT: unit(enter=10.0)})
+        clock["t"] += 5
+        _o, resolved = check_run()
+        check([r["key"] for r in resolved] == ["health:dhcp:lan0.10"]
+              and pushed[1:] == [("resolved", "health:dhcp:lan0.10")], "recovered: exactly one [RESOLVED]")
+        # a new problem right after a restart: nothing opens before two strikes
+        restart()
+        pushed.clear()
+        env["e"] = FakeEnv(pkt=SS_PKT_NO_IOT, units={H.KEA_UNIT: unit(enter=10.0)})
+        opened, resolved = check_run()
+        check(not opened and not resolved and not pushed, "after a restart: nothing new opens on the first run")
+        # restart-loop incident: kept until the baseline exists
+        A._reconcile_incidents({"health:restarts:unbound.service": ("critical", "loop", "d")})
+        pushed.clear()
+        restart()
+        env["e"] = FakeEnv(units={H.UNBOUND_UNIT: unit(restarts=7)})
+        clock["t"] += 400
+        _o, resolved = check_run()
+        check(not resolved and not pushed, "restart-loop incident kept while the check has no baseline")
+        clock["t"] += 61
+        _o, resolved = check_run()
+        check([r["key"] for r in resolved] == ["health:restarts:unbound.service"] and len(pushed) == 1,
+              "no new restarts on the second run: resolved once")
+        # a whole check family that raised: its incidents are kept
+        A._reconcile_incidents({"disk:root": ("warning", "Disk", "88 %"), "health:dns:192.0.2.1": ("critical", "x", "y")})
+        pushed.clear()
+        A._INCIDENT_CHECK_ERRORS.add("health:*")
+        _o, resolved = A._reconcile_incidents({}, A._incident_pending())
+        check([r["key"] for r in resolved] == ["disk:root"], "check error: health incidents kept, others resolve")
+        A._INCIDENT_CHECK_ERRORS.clear()
+        # an Off type is not held by pending
+        A._reconcile_incidents({"health:dns:192.0.2.1": ("critical", "x", "y")})
+        with open(A.ALERT_CONFIG_FILE, "w") as f:
+            json.dump({"types": {"health-dns": "off"}}, f)
+        A._ALERT_REGISTRY["reg"] = None
+        _o, resolved = A._reconcile_incidents({}, {"health:dns:192.0.2.1"})
+        check([r["key"] for r in resolved] == ["health:dns:192.0.2.1"], "an Off type resolves even while pending")
+        src = open(os.path.join(INC_DIR, "api_server.py")).read()
+        check("_reconcile_incidents(desired, _incident_pending())" in src, "the incident monitor passes the pending keys")
+    finally:
+        A._svch.time.monotonic = real_mono
+
+
+for t in (t_parsers, t_kea, t_unbound, t_dns_probe, t_nginx, t_monitor, t_ssh, t_api_glue, t_restart):
     try:
         t()
     except Exception as exc:

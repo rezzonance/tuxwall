@@ -39,7 +39,11 @@ themselves:
 Timing (Monitor): one run per CHECK_INTERVAL, problems found within
 GRACE_SECONDS of boot or of the unit's last start are ignored, a problem
 becomes an incident after STRIKES consecutive runs, and clears on the
-first healthy run. Pure stdlib; every system access goes through an Env
+first healthy run. 3.4.3: what a run cannot tell yet - a problem still
+in its grace or under STRIKES, the restart-loop check before its first
+baseline, a check that raised - is listed in Monitor.pending, so an
+incident that was open before an API restart stays open (no [RESOLVED]
+push + a new push ~2 min later) until a run really finds it healthy. Pure stdlib; every system access goes through an Env
 so tools/svc_health_check.py runs it on fixtures.
 """
 
@@ -652,6 +656,11 @@ def collect(env, previous_restarts, web_push=True):
     return problems, units, report
 
 
+# a check that raised cannot tell anything about its incidents (collect()'s error rows)
+ERROR_PREFIX = {"check_kea": "health:dhcp:*", "check_unbound": "health:dns:*", "web": "health:web:*",
+                "ssh": "health:ssh:*"}
+
+
 class Monitor:
     """Grace period, consecutive-failure gate and interval for collect()."""
 
@@ -663,6 +672,7 @@ class Monitor:
         self.restarts = {}
         self.report = []
         self.units = {}
+        self.pending = set()        # keys / "prefix*" the last run could not evaluate yet
 
     def due(self, now):
         return self.last_run is None or now - self.last_run >= self.interval - 5
@@ -677,18 +687,27 @@ class Monitor:
 
     def update(self, now, problems, units, report=None):
         """Feed one run; -> {key: Problem} of the incidents to hold open."""
+        baseline = self.last_run is not None
         self.last_run = now
         self.units = units
         self.report = list(report or [])
         self.restarts = {u: s.get("restarts", 0) for u, s in units.items()}
-        current = {}
+        current, pending = {}, set()
         for p in problems:
             if self.in_grace(now, p, units):
                 self.report.append(_row("grace", p.key, "info", "within %d s of boot or a restart" % self.grace))
+                pending.add(p.key)
                 continue
             current[p.key] = p
         self.strikes = {k: self.strikes.get(k, 0) + 1 for k in current}
         self.active = {k: p for k, p in current.items() if self.strikes[k] >= self.need}
+        pending.update(k for k in current if k not in self.active)
+        if not baseline:                # NRestarts has no earlier value to compare with yet
+            pending.add("health:restarts:*")
+        for r in self.report:
+            if r.get("status") == "error" and r.get("check") in ERROR_PREFIX:
+                pending.add(ERROR_PREFIX[r["check"]])
+        self.pending = pending
         return self.active
 
     def step(self, env, now=None, web_push=True):
@@ -700,4 +719,4 @@ class Monitor:
 
     def status(self):
         return {"checked_at_monotonic": self.last_run, "report": list(self.report),
-                "active": sorted(self.active), "strikes": dict(self.strikes)}
+                "active": sorted(self.active), "strikes": dict(self.strikes), "pending": sorted(self.pending)}

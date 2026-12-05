@@ -21,6 +21,11 @@ the incidents quiet too:
                          (warning); it stays while drops continue and
                          resolves after QUIET seconds without one.
 
+While a failing streak has not reached STRIKES / MIN_SPAN yet (also the
+first check after an API restart) WanWatch.pending names wan:route and
+wan:link: an incident that was open before the restart stays open instead
+of resolving and re-opening (3.4.3).
+
 Drops are counted only from increases seen while running (never from the
 counter's history); the counter resets with a reboot or a re-created device,
 so the baseline is tied to the boot id and the device. State (baseline +
@@ -79,6 +84,7 @@ class WanWatch:
         self.unstable_drops, self.window, self.quiet = unstable_drops, window, quiet
         self.lock = threading.Lock()
         self.fail = {}                       # key -> [count, first_seen]
+        self.pending = set()                 # incident keys the debounce cannot tell yet
         self.state = {"iface": "", "boot": "", "count": None, "drops": [], "unstable": False}
         self._loaded = False
 
@@ -159,6 +165,10 @@ class WanWatch:
                 else:
                     out["wan:link"] = ("critical", "WAN link is down",
                                        "%s reports %s." % (wan or "The WAN", operstate))
+                self.pending = set()
+            else:
+                # failing, but not for long enough yet: neither open nor resolve
+                self.pending = {"wan:route", "wan:link"} if "wan" in self.fail else set()
             changed = self._count_drops(now, wan, carrier_down, boot_id) if wan else False
             st = self.state
             keep = [t for t in st["drops"] if now - t < max(self.window, self.quiet)]

@@ -24787,9 +24787,15 @@ def _wan_watch_conditions(now, route_dev):
                            _ww.read_carrier_down(wan) if wan else None, _ww.read_boot_id())
 
 
+# Checks that raised in the last _incident_conditions() run: their incidents
+# are pending (kept as they are), never resolved by the failure (3.4.3).
+_INCIDENT_CHECK_ERRORS = set()
+
+
 def _incident_conditions():
     now = time.time()
     desired = {}
+    _INCIDENT_CHECK_ERRORS.clear()
 
     def add(key, severity, title, detail):
         desired[key] = (severity, title, detail)
@@ -24801,6 +24807,7 @@ def _incident_conditions():
         try:
             desired.update(_wan_watch_conditions(now, wan))
         except Exception as exc:
+            _INCIDENT_CHECK_ERRORS.add("wan:*")
             print("[incidents] wan watch: %r" % (exc,), flush=True)
     elif not wan:
         add("wan:route", "critical", "WAN has no default route",
@@ -25257,12 +25264,14 @@ def _incident_conditions():
     try:
         desired.update(_plugin_incident_conditions())
     except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("plugin:*")
         print("[incidents] plugins: %r" % (exc,), flush=True)
 
     # --- Functional service health (Kea sockets, Unbound answers, nginx) ---
     try:
         desired.update(_svc_health_conditions())
     except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("health:*")
         print("[incidents] service health: %r" % (exc,), flush=True)
 
     return desired
@@ -25307,7 +25316,33 @@ def _svc_health_problems():
             for k, p in sorted(active.items()) if not p.push_only]
 
 
-def _reconcile_incidents(desired):
+def _incident_pending():
+    """Incident keys ("prefix*" = every key under it) whose checks cannot
+    tell yet: after an API restart / reload the service health checks and
+    the WAN watch need two runs (and the service grace) before they report
+    a problem, the restart-loop check needs a baseline, and a check that
+    raised knows nothing. Their open incidents stay open - no [RESOLVED]
+    push now and a new push ~2 min later - and nothing new opens; they
+    resolve only on a real healthy result (3.4.3). Plugin incidents are
+    kept by _plugin_incident_conditions until the plugin's first answer."""
+    out = set(_INCIDENT_CHECK_ERRORS)
+    for mon in (_SVC_HEALTH, _WAN_WATCH):
+        try:
+            out.update(str(k) for k in (getattr(mon, "pending", None) or ()))
+        except Exception:
+            pass
+    return out
+
+
+def _incident_is_pending(key, pending):
+    if not pending:
+        return False
+    if key in pending:
+        return True
+    return any(p.endswith("*") and key.startswith(p[:-1]) for p in pending)
+
+
+def _reconcile_incidents(desired, pending=None):
     now = time.time()
     opened, resolved = [], []
     mode_of = _alert_mode_fn()
@@ -25362,6 +25397,8 @@ def _reconcile_incidents(desired):
                 changed = True
         for key, inc in active.items():
             if key not in desired:
+                if _incident_is_pending(key, pending) and mode_of(key) != "off":
+                    continue          # its check cannot tell yet: keep it open, no push
                 inc["status"] = "resolved"
                 inc["resolved_at"] = now
                 inc["last_seen"] = now
@@ -25383,7 +25420,7 @@ def _reconcile_incidents(desired):
 
 def run_incident_check():
     desired = _incident_conditions()
-    return _reconcile_incidents(desired)
+    return _reconcile_incidents(desired, _incident_pending())
 
 
 class IncidentMonitor(threading.Thread):
