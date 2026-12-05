@@ -60,6 +60,7 @@ VIEWER_OK = {
     "GET /api/system/services": "service status list (read-only)",
     "GET /api/system/updates": "pending package updates (read-only list)",
     "GET /api/bandwidth": "traffic graphs",
+    "GET /api/bandwidth/history": "traffic graphs, long ranges (vnstat byte counts per interface; 3.5.0)",
     "GET /api/traffic-monitor": "traffic monitor page",
     "GET /api/latency/history": "latency graph",
     "GET /api/insights/history": "insights graph",
@@ -96,6 +97,8 @@ VIEWER_OK = {
     "GET /api/firewall/plan": "dry-run plan preview (computes, never applies)",
     # security pages
     "GET /api/security": "security monitor snapshot",
+    "GET /api/security/hits": "Security > Hits over time: per-source counts, top source address per bucket "
+                              "(the same addresses /api/security lists; 3.5.0)",
     "GET /api/security/suricata": "IDS alerts view",
     # Suricata rule suppression (A8, 3.3.7) keeps the default (admin only): GET
     # /api/security/suricata/suppress names devices and their addresses (ADMIN_GET_PREFIXES), POST

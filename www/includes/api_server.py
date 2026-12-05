@@ -136,6 +136,8 @@ SOCKET_TIMEOUT = 5.0
 
 BANDWIDTH_INTERVAL = 2.0
 BANDWIDTH_WINDOW = 600
+BANDWIDTH_COARSE_STEP = 10
+BANDWIDTH_COARSE_KEEP = 360
 
 SYSTEM_POLL_INTERVAL = 5.0
 SYSTEM_WINDOW = 600
@@ -4323,6 +4325,7 @@ class SecurityMonitor:
                 "iso": iso, "country": geo["country"], "city": geo["city"],
             })
             self._bump_bucket(ts)
+        get_security_hits().add("fw", ts, 1, src)
 
     def _tick(self):
         try:
@@ -4455,6 +4458,394 @@ def get_security_monitor():
             _SECURITY = SecurityMonitor()
             _SECURITY.start()
         return _SECURITY
+
+
+# --- Security > Hits over time: per-source history (3.5.0) ---------------
+# Counts per source in 10 s buckets (10 min, memory), 1 min buckets (24 h)
+# and 1 h buckets (30 d); the minute and hour buckets persist in
+# SEC_HITS_FILE (root 0600, atomic replace, ~100 KB at most), so the chart
+# survives API restarts. Sources, all read incrementally and cheaply:
+#   fw   inbound blocks logged by ufw (fed by SecurityMonitor.record)
+#   cs   packets dropped by CrowdSec bans (deltas of the bouncer's named
+#        nftables counters + the TuxWall range-ban chain, every 10 s)
+#   ids  Suricata alerts (new eve.json lines, pre-filtered before parsing)
+#   hp   OpenCanary events (new opencanary.log lines, bookkeeping skipped)
+# Event sources keep a high-water mark (newest counted timestamp, saved with
+# the buckets): after a restart the tail re-read skips what was saved and
+# recounts only what came after the last save. While running, the followers
+# never re-read a line, so events slightly out of order (Suricata's worker
+# threads) are all counted.
+SEC_HITS_FILE = "/var/lib/tuxwall/sec-hits.json"
+SEC_HITS_SOURCES = (
+    ("fw", "Firewall", "Inbound connections blocked by the firewall (logged drops)"),
+    ("cs", "CrowdSec", "Packets dropped by CrowdSec bans"),
+    ("ids", "IDS", "Suricata IDS alerts"),
+    ("hp", "Honeypot", "OpenCanary honeypot events"),
+)
+SEC_HITS_IDS = tuple(s[0] for s in SEC_HITS_SOURCES)
+SEC_HITS_TICK = 10
+SEC_HITS_SAVE_EVERY = 120
+SEC_HITS_LIVE = (10, 60)          # 10 s x 60 = 10 min
+SEC_HITS_MINUTES = 1440           # 24 h of 1 min buckets
+SEC_HITS_HOURS = 720              # 30 d of 1 h buckets
+SEC_HITS_IPS_PER_BUCKET = 256
+SEC_HITS_TAIL_MAX = 8 * 1024 * 1024
+SEC_HITS_RANGES = {               # range -> (span s, step s, store)
+    "live": (600, 10, "ten"),
+    "1h": (3600, 60, "minute"),
+    "24h": (86400, 900, "minute"),
+    "7d": (7 * 86400, 3600, "hour"),
+}
+
+
+def _sec_hits_eve_line(raw):
+    """(ts, external ip) of a Suricata alert line of eve.json, else None.
+    Lines without the alert marker are skipped before any JSON parsing."""
+    if b'"event_type":"alert"' not in raw:
+        return None
+    try:
+        ev = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(ev, dict) or ev.get("event_type") != "alert":
+        return None
+    ts = _parse_iso(ev.get("timestamp"))
+    if ts is None:
+        return None
+    src, dst = str(ev.get("src_ip") or ""), str(ev.get("dest_ip") or "")
+    ip = dst if (PRIVATE_SRC_RE.match(src) and dst and not PRIVATE_SRC_RE.match(dst)) else src
+    return ts, ip
+
+
+def _sec_hits_canary_line(raw):
+    """(ts, source ip) of an OpenCanary attack event, else None (service
+    bookkeeping logtypes 1000-1005 and lines without a source are skipped)."""
+    try:
+        e = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(e, dict) or not e.get("src_host"):
+        return None
+    if e.get("logtype") in (1000, 1001, 1002, 1003, 1004, 1005):
+        return None
+    stamp = str(e.get("local_time_adjusted") or "")
+    try:
+        ts = time.mktime(time.strptime(stamp.split(".")[0], "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+    return ts, str(e.get("src_host"))
+
+
+def _sec_hits_nft_packets(text):
+    """Total packets of the CrowdSec drop counters in `nft -j` output: the
+    bouncer's named blacklist counters and counters on rules of the TuxWall
+    range-ban chain. None when nothing matched (no CrowdSec tables)."""
+    try:
+        items = json.loads(text).get("nftables") or []
+    except (ValueError, AttributeError):
+        return None
+    total, seen = 0, False
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        c = it.get("counter")
+        if isinstance(c, dict) and str(c.get("table", "")).startswith("crowdsec") \
+                and "blacklists" in str(c.get("name", "")):
+            total += int(c.get("packets") or 0)
+            seen = True
+        r = it.get("rule")
+        if isinstance(r, dict):
+            exprs = [e for e in (r.get("expr") or []) if isinstance(e, dict)]
+            if any("drop" in e for e in exprs):
+                for e in exprs:
+                    if isinstance(e.get("counter"), dict):
+                        total += int(e["counter"].get("packets") or 0)
+                        seen = True
+    return total if seen else None
+
+
+class _TailFollow:
+    """Follows a growing log file: complete new lines since the last read
+    (at most SEC_HITS_TAIL_MAX bytes per read; the first read starts
+    `backfill` bytes before the end; rotation/truncation restart at 0)."""
+
+    def __init__(self, path, backfill):
+        self.path = path
+        self.backfill = backfill
+        self.ino = None
+        self.offset = 0
+        self.skip_first = False
+
+    def read(self):
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            self.ino = None
+            return None
+        if self.ino != st.st_ino or st.st_size < self.offset:
+            first = self.ino is None and self.offset == 0
+            self.ino = st.st_ino
+            self.offset = max(0, st.st_size - self.backfill) if first else 0
+            self.skip_first = self.offset > 0
+        start = max(self.offset, st.st_size - SEC_HITS_TAIL_MAX)
+        if start > self.offset:
+            self.skip_first = True
+        if st.st_size <= start:
+            return []
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(start)
+                data = f.read(st.st_size - start)
+        except OSError:
+            return None
+        end = data.rfind(b"\n")
+        if end < 0:
+            return []
+        lines = data[:end].split(b"\n")
+        if self.skip_first:
+            lines = lines[1:]
+            self.skip_first = False
+        self.offset = start + end + 1
+        return lines
+
+
+class SecurityHits:
+    def __init__(self, path=SEC_HITS_FILE, start_thread=False):
+        self.path = path
+        self.lock = threading.Lock()
+        self.ten, self.minute, self.hour = {}, {}, {}
+        self.ten_ips, self.min_ips = {}, {}
+        self.hw = {s: 0.0 for s in SEC_HITS_IDS}
+        self.hw_floor = dict(self.hw)
+        self.since = None
+        self.dirty = False
+        self.active = {s: False for s in SEC_HITS_IDS}
+        self.active["fw"] = os.path.exists(UFW_LOG)
+        self._cs_prev = None
+        self._eve = _TailFollow(SURICATA_EVE_LOG, 1024 * 1024)
+        self._canary = _TailFollow(CANARY_LOG, 256 * 1024)
+        self.load()
+        if start_thread:
+            threading.Thread(target=self._loop, name="sec-hits", daemon=True).start()
+
+    # -- counting --
+    @staticmethod
+    def _bump(store, key, idx, n):
+        row = store.get(key)
+        if row is None:
+            row = store[key] = [0] * len(SEC_HITS_IDS)
+        row[idx] += n
+
+    @staticmethod
+    def _bump_ip(store, key, ip, n):
+        ips = store.setdefault(key, {})
+        if ip in ips or len(ips) < SEC_HITS_IPS_PER_BUCKET:
+            ips[ip] = ips.get(ip, 0) + n
+
+    def add(self, src, ts, n=1, ip=None, now=None, event=True):
+        """Count n hits of source `src` at `ts`. Events at or before the
+        saved high-water mark were counted before the restart."""
+        if src not in SEC_HITS_IDS or n <= 0:
+            return False
+        now = time.time() if now is None else now
+        if not (now - SEC_HITS_HOURS * 3600 <= ts <= now + 120):
+            return False
+        idx = SEC_HITS_IDS.index(src)
+        with self.lock:
+            if event:
+                if ts <= self.hw_floor[src]:
+                    return False
+                if ts > self.hw[src]:
+                    self.hw[src] = ts
+            if ts >= now - SEC_HITS_LIVE[0] * SEC_HITS_LIVE[1] - 10:
+                k = int(ts // 10) * 10
+                self._bump(self.ten, k, idx, n)
+                if ip:
+                    self._bump_ip(self.ten_ips, k, ip, n)
+            if ts >= now - SEC_HITS_MINUTES * 60:
+                k = int(ts // 60) * 60
+                self._bump(self.minute, k, idx, n)
+                if ip and ts >= now - 3660:
+                    self._bump_ip(self.min_ips, k, ip, n)
+            self._bump(self.hour, int(ts // 3600) * 3600, idx, n)
+            if self.since is None or ts < self.since:
+                self.since = ts
+            self.dirty = True
+        return True
+
+    def prune(self, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            for store, keep in ((self.ten, 620), (self.ten_ips, 620), (self.minute, SEC_HITS_MINUTES * 60 + 60),
+                                (self.min_ips, 3720), (self.hour, SEC_HITS_HOURS * 3600 + 3600)):
+                cut = now - keep
+                for k in [k for k in store if k < cut or k > now + 3600]:
+                    del store[k]
+
+    # -- persistence --
+    def load(self):
+        try:
+            with open(self.path, "r") as f:
+                doc = json.load(f)
+            if not isinstance(doc, dict) or doc.get("v") != 1 or list(doc.get("sources") or []) != list(SEC_HITS_IDS):
+                raise ValueError("unknown format")
+            now = time.time()
+            minute, hour = {}, {}
+            for name, store, step, keep in (("minute", minute, 60, SEC_HITS_MINUTES),
+                                            ("hour", hour, 3600, SEC_HITS_HOURS)):
+                for row in (doc.get(name) or [])[-(keep + 2):]:
+                    if not (isinstance(row, list) and len(row) == 1 + len(SEC_HITS_IDS)
+                            and all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in row)):
+                        raise ValueError("bad row")
+                    t = row[0]
+                    if t % step or not (now - (keep + 1) * step <= t <= now + step):
+                        continue
+                    store[t] = row[1:]
+            hw = doc.get("hw") or {}
+            with self.lock:
+                self.minute, self.hour = minute, hour
+                for s in SEC_HITS_IDS:
+                    v = hw.get(s)
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and v <= now + 120:
+                        self.hw[s] = self.hw_floor[s] = float(v)
+                since = doc.get("since")
+                self.since = float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else None
+            return True
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            print("[sec-hits] ignoring %s: %s" % (self.path, exc), flush=True)
+            return False
+
+    def save(self):
+        with self.lock:
+            doc = {"v": 1, "sources": list(SEC_HITS_IDS), "saved": int(time.time()),
+                   "since": self.since, "hw": dict(self.hw),
+                   "minute": [[t] + r for t, r in sorted(self.minute.items()) if any(r)],
+                   "hour": [[t] + r for t, r in sorted(self.hour.items()) if any(r)]}
+            self.dirty = False
+        d = os.path.dirname(self.path) or "."
+        try:
+            os.makedirs(d, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".sec-hits.", dir=d)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump(doc, f, separators=(",", ":"))
+                os.replace(tmp, self.path)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            return True
+        except OSError as exc:
+            print("[sec-hits] save failed: %s" % exc, flush=True)
+            with self.lock:
+                self.dirty = True
+            return False
+
+    # -- collectors --
+    def _read_cs(self):
+        total = None
+        for args in (["nft", "-j", "list", "counters"],
+                     ["nft", "-j", "list", "chain", "inet", "tuxwall_crowdsec_ranges", "input"]):
+            try:
+                proc = subprocess.run(args, capture_output=True, text=True, timeout=5)
+            except Exception:
+                continue
+            if proc.returncode == 0:
+                v = _sec_hits_nft_packets(proc.stdout)
+                if v is not None:
+                    total = (total or 0) + v
+        return total
+
+    def tick(self, now=None):
+        now = time.time() if now is None else now
+        for src, follower, parse in (("ids", self._eve, _sec_hits_eve_line),
+                                     ("hp", self._canary, _sec_hits_canary_line)):
+            lines = follower.read()
+            self.active[src] = lines is not None
+            for raw in lines or ():
+                hit = parse(raw)
+                if hit:
+                    self.add(src, hit[0], 1, hit[1] or None, now=now)
+        cs = self._read_cs()
+        self.active["cs"] = cs is not None
+        if cs is not None:
+            if self._cs_prev is not None and cs >= self._cs_prev:
+                self.add("cs", now, cs - self._cs_prev, now=now, event=False)
+            self._cs_prev = cs
+        self.active["fw"] = os.path.exists(UFW_LOG)
+        self.prune(now)
+
+    def _loop(self):
+        last_save = time.time()
+        while True:
+            time.sleep(SEC_HITS_TICK - time.time() % SEC_HITS_TICK + 0.2)
+            try:
+                self.tick()
+                if self.dirty and time.time() - last_save >= SEC_HITS_SAVE_EVERY:
+                    self.save()
+                    last_save = time.time()
+            except Exception as exc:
+                print("[sec-hits] tick failed: %s" % exc, flush=True)
+
+    # -- view --
+    def series(self, rng, now=None, geo=None):
+        rng = rng if rng in SEC_HITS_RANGES else "live"
+        span, step, store_name = SEC_HITS_RANGES[rng]
+        now = time.time() if now is None else now
+        base = SEC_HITS_LIVE[0] if store_name == "ten" else (60 if store_name == "minute" else 3600)
+        n = span // step
+        end = int(now // step) * step
+        with self.lock:
+            store = getattr(self, store_name)
+            ips_store = self.ten_ips if rng == "live" else (self.min_ips if rng == "1h" else None)
+            points, top = [], []
+            for i in range(n):
+                t0 = end - (n - 1 - i) * step
+                row = [0] * len(SEC_HITS_IDS)
+                ips = {}
+                for k in range(t0, t0 + step, base):
+                    r = store.get(k)
+                    if r:
+                        row = [a + b for a, b in zip(row, r)]
+                    if ips_store is not None:
+                        for ip, c in (ips_store.get(k) or {}).items():
+                            ips[ip] = ips.get(ip, 0) + c
+                points.append([t0] + row)
+                if ips_store is not None:
+                    top.append(max(ips.items(), key=lambda x: (x[1], x[0])) if ips else None)
+            since = self.since
+            active = dict(self.active)
+        out = {"ok": True, "range": rng, "span": span, "step": step, "now": now, "since": since,
+               "sources": [{"id": s, "label": label, "hint": hint, "on": bool(active.get(s))}
+                           for s, label, hint in SEC_HITS_SOURCES],
+               "points": points}
+        if ips_store is not None:
+            cache = geo or {}
+            out["top"] = [None if not t else [t[0], (cache.get(t[0]) or {}).get("iso", ""),
+                                              (cache.get(t[0]) or {}).get("country", ""), t[1]] for t in top]
+        return out
+
+
+_SEC_HITS = None
+_SEC_HITS_LOCK = threading.Lock()
+
+
+def get_security_hits():
+    global _SEC_HITS
+    with _SEC_HITS_LOCK:
+        if _SEC_HITS is None:
+            _SEC_HITS = SecurityHits(start_thread=True)
+        return _SEC_HITS
+
+
+def security_hits_view(rng):
+    # country of the top source only from the geo cache (no lookups here)
+    return get_security_hits().series(rng, geo=get_security_monitor()._cache)
 
 
 # --- AI threat summary ------------------------------------------------------
@@ -11745,8 +12136,28 @@ class BandwidthMonitor:
         self.samples = {}
         self.totals = {}
         self.last = {}
+        # 10 s averages for the last hour (Bandwidth > Interfaces "1 h")
+        self.coarse = {}
+        self.coarse_acc = {}
         self.running = False
         self.thread = None
+
+    def _coarse_add(self, iface, now, drx, dtx):
+        k = int(now // BANDWIDTH_COARSE_STEP) * BANDWIDTH_COARSE_STEP
+        acc = self.coarse_acc.get(iface)
+        if acc is not None and acc[0] != k:
+            self.coarse.setdefault(iface, deque(maxlen=BANDWIDTH_COARSE_KEEP)).append(
+                [acc[0], BANDWIDTH_COARSE_STEP, round(acc[1] * 8 / BANDWIDTH_COARSE_STEP),
+                 round(acc[2] * 8 / BANDWIDTH_COARSE_STEP)])
+            acc = None
+        if acc is None:
+            acc = self.coarse_acc[iface] = [k, 0, 0]
+        acc[1] += drx
+        acc[2] += dtx
+
+    def coarse_snapshot(self):
+        with self.lock:
+            return {iface: list(dq) for iface, dq in self.coarse.items()}
 
     @staticmethod
     def _read():
@@ -11790,6 +12201,7 @@ class BandwidthMonitor:
                         tot = self.totals.setdefault(iface, {"rx": 0, "tx": 0})
                         tot["rx"] += rx - prev["rx"]
                         tot["tx"] += tx - prev["tx"]
+                        self._coarse_add(iface, now, rx - prev["rx"], tx - prev["tx"])
                 self.last[iface] = {"t": now, "rx": counts["rx"], "tx": counts["tx"]}
 
     def start(self):
@@ -11889,6 +12301,154 @@ def build_bandwidth():
         "clients": clients,
         "clients_error": clients_error,
     }
+
+
+# --- Bandwidth > Interfaces: long ranges from vnstat (3.5.0) -------------
+# vnstat (when installed) keeps 5-minute, hourly and daily byte counts per
+# interface. One `vnstat --json` (fixed argv, timeout) is cached for 60 s and
+# turned into bit/s series; interface names are validated. The 1 h range
+# uses the API's own 10 s averages and fills the part before them (API
+# restarted within the hour) from vnstat's 5-minute rows. 7 d uses hourly
+# rows and daily rows for days older than the hourly retention (vnstat
+# HourlyDays, 4 by default).
+VNSTAT_TTL = 60
+VNSTAT_TIMEOUT = 8
+VNSTAT_IFACE_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,15}$")
+BANDWIDTH_RANGES = {"1h": (3600, 10), "24h": (86400, 300), "7d": (7 * 86400, 3600), "30d": (30 * 86400, 86400)}
+_VNSTAT_CACHE = {"at": 0.0, "data": None, "error": ""}
+_VNSTAT_LOCK = threading.Lock()
+
+
+def _vnstat_parse(doc):
+    """vnstat --json (jsonversion 2) -> {iface: {"five"|"hour"|"day": [(t, rx bytes, tx bytes)],
+    "updated": ts, "created": ts}}. Rows without a usable timestamp are skipped."""
+    out = {}
+    if not isinstance(doc, dict):
+        raise ValueError("vnstat output is not an object")
+    for it in doc.get("interfaces") or []:
+        if not isinstance(it, dict):
+            continue
+        name = str(it.get("name") or "")
+        if not VNSTAT_IFACE_RE.match(name):
+            continue
+        traffic = it.get("traffic") or {}
+        rec = {"updated": None, "created": None}
+        for key in ("updated", "created"):
+            v = it.get(key)
+            if isinstance(v, dict) and isinstance(v.get("timestamp"), (int, float)):
+                rec[key] = float(v["timestamp"])
+        for src, dst in (("fiveminute", "five"), ("hour", "hour"), ("day", "day")):
+            rows = []
+            for r in traffic.get(src) or []:
+                if not isinstance(r, dict):
+                    continue
+                t, rx, tx = r.get("timestamp"), r.get("rx"), r.get("tx")
+                if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 for x in (t, rx, tx)):
+                    continue
+                rows.append((int(t), int(rx), int(tx)))
+            rows.sort()
+            rec[dst] = rows
+        out[name] = rec
+    return out
+
+
+def _vnstat_data():
+    """Parsed vnstat database (cached VNSTAT_TTL) -> (data | None, error)."""
+    now = time.time()
+    with _VNSTAT_LOCK:
+        if _VNSTAT_CACHE["at"] and now - _VNSTAT_CACHE["at"] < VNSTAT_TTL:
+            return _VNSTAT_CACHE["data"], _VNSTAT_CACHE["error"]
+        data, err = None, ""
+        if not shutil.which("vnstat"):
+            err = "vnstat is not installed - install it (apt install vnstat) for long-range history"
+        else:
+            try:
+                proc = subprocess.run(["vnstat", "--json"], capture_output=True, text=True,
+                                      timeout=VNSTAT_TIMEOUT)
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout or "vnstat failed").strip()[:200]
+                else:
+                    data = _vnstat_parse(json.loads(proc.stdout))
+            except subprocess.TimeoutExpired:
+                err = "vnstat did not answer in time"
+            except (OSError, ValueError) as exc:
+                err = "vnstat output unreadable: %s" % str(exc)[:120]
+        _VNSTAT_CACHE.update(at=now, data=data, error=err)
+        return data, err
+
+
+def _vnstat_rates(rows, step, since, updated, until=None):
+    """[(t, rx, tx) bytes] -> [[t, dur, rx bit/s, tx bit/s]] for rows that
+    end after `since` (and end by `until`). The newest row is still filling
+    up: its rate uses the time up to vnstat's last update."""
+    out = []
+    for t, rx, tx in rows:
+        if t + step <= since or (until is not None and t + step > until):
+            continue
+        dur = step
+        if updated and t + step > updated:
+            dur = int(updated - t)
+            if dur <= 0:
+                continue
+        out.append([t, dur, round(rx * 8 / dur), round(tx * 8 / dur)])
+    return out
+
+
+def bandwidth_history_from(data, rng, now, coarse=None, live_ifaces=()):
+    """Per-interface series for one range (pure: vnstat data + the 10 s ring)."""
+    rng = rng if rng in BANDWIDTH_RANGES else "24h"
+    span, step = BANDWIDTH_RANGES[rng]
+    since = now - span
+    data = data or {}
+    coarse = coarse or {}
+    ifaces = []
+    for name in sorted(set(data) | (set(coarse) if rng == "1h" else set())):
+        rec = data.get(name) or {}
+        upd = rec.get("updated")
+        if rng == "1h":
+            ring = [p for p in coarse.get(name) or [] if p[0] >= since]
+            first = ring[0][0] if ring else now
+            pts = _vnstat_rates(rec.get("five") or [], 300, since, upd, until=first) + ring
+        elif rng == "24h":
+            pts = _vnstat_rates(rec.get("five") or [], 300, since, upd)
+        elif rng == "7d":
+            hours = _vnstat_rates(rec.get("hour") or [], 3600, since, upd)
+            first = hours[0][0] if hours else now
+            days = _vnstat_rates(rec.get("day") or [], 86400, since, upd, until=first)
+            # the day the hourly rows start in: its bytes before the first hour
+            for t, rx, tx in rec.get("day") or []:
+                if t < first < t + 86400:
+                    in_h = [r for r in rec.get("hour") or [] if t <= r[0] < t + 86400]
+                    rrx, rtx = rx - sum(r[1] for r in in_h), tx - sum(r[2] for r in in_h)
+                    if rrx >= 0 and rtx >= 0:
+                        days.append([t, int(first - t), round(rrx * 8 / (first - t)), round(rtx * 8 / (first - t))])
+            pts = [p for p in days if p[0] + p[1] > since] + hours
+        else:
+            pts = _vnstat_rates(rec.get("day") or [], 86400, since, upd)
+        if not pts:
+            continue
+        ifaces.append({
+            "name": name,
+            "points": pts,
+            "rx_bytes": int(sum(p[2] * p[1] for p in pts) / 8),
+            "tx_bytes": int(sum(p[3] * p[1] for p in pts) / 8),
+            "since": rec.get("created"),
+        })
+    have = {i["name"] for i in ifaces}
+    missing = sorted(n for n in live_ifaces if n not in have and VNSTAT_IFACE_RE.match(n))
+    return {"ok": True, "range": rng, "span": span, "step": step, "now": now,
+            "interfaces": ifaces, "missing": missing}
+
+
+def bandwidth_history(rng):
+    data, err = _vnstat_data()
+    mon = get_monitor()
+    coarse = mon.coarse_snapshot()
+    live = [i for i in mon.snapshot()]
+    out = bandwidth_history_from(data, rng, time.time(), coarse, live)
+    out["available"] = data is not None
+    out["error"] = err
+    return out
 
 
 _CLIENT_TRAFFIC = None
@@ -18018,6 +18578,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(code, res)
         elif path == "/api/security":
             self._send(200, get_security_monitor().snapshot())
+        elif path == "/api/security/hits":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send(200, security_hits_view((qs.get("range") or ["live"])[0]))
         elif path == "/api/traffic-monitor":
             self._send(200, build_traffic_monitor())
         elif path == "/api/ai/chat/models":
@@ -18288,6 +18851,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": str(exc)[:200]})
         elif path == "/api/bandwidth":
             self._send(200, build_bandwidth())
+        elif path == "/api/bandwidth/history":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send(200, bandwidth_history((qs.get("range") or ["24h"])[0]))
         elif path == "/api/blocklists":
             self._send(200, build_blocklists())
         elif path == "/api/blocklists/catalog":
@@ -25893,6 +26459,8 @@ def start_agent_facts_writer():
 def _self_restart(signum, frame):
     """SIGUSR1 handler: re-exec the API process in-place to pick up code changes."""
     print("tuxwall API self-restarting...", flush=True)
+    if _SEC_HITS is not None and _SEC_HITS.dirty:
+        _SEC_HITS.save()
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
@@ -25979,6 +26547,7 @@ def main():
     threading.Thread(target=_allowlist_cached_nets, name="allowlist", daemon=True).start()
     threading.Thread(target=build_crowdsec, name="crowdsec-warm", daemon=True).start()   # full decision list cached before the first poll
     get_security_monitor()
+    get_security_hits()           # Security > Hits over time history (10 s tick, saved every 2 min)
     get_system_monitor()
     get_latency_monitor()
     get_insights_history()
