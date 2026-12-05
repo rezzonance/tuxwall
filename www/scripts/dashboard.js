@@ -1346,6 +1346,17 @@
       if (history.replaceState) history.replaceState(null, "", "#clients");
       render();
     },
+    // Bandwidth > Top Downloaders without the device panel: the Clients list filtered to one device
+    filter(q) {
+      state.flaggedOnly = false;
+      if (els.devFlaggedOnly) els.devFlaggedOnly.checked = false;
+      state.filter = String(q || "");
+      if (els.search) els.search.value = state.filter;
+      setDhcpTab("dynamic");
+      switchView("clients");
+      if (history.replaceState) history.replaceState(null, "", "#clients");
+      render();
+    },
   };
 
   // Load reservations when clients view is first shown
@@ -10576,6 +10587,7 @@
     els.bwSamples.textContent = formatNumber(d.max_samples);
 
     bwGraphLive(d);
+    bwTopRefresh(false);
 
     const clients = d.clients || [];
     els.bwClientsEmpty.hidden = clients.length > 0;
@@ -10603,136 +10615,287 @@
         <td>${formatBytes(c.rx_bytes)}</td>
         <td>${formatBytes(c.tx_bytes)}</td>
       </tr>`).join("");
-
-    renderTopDownloaders(clients);
   }
 
-  // Top 10 downloaders: legend on the left (always 10 rows), pie on the right.
-  function renderTopDownloaders(clients) {
-    const legend = document.getElementById("bw-top-legend");
-    const pie = document.getElementById("bw-top-pie");
-    if (!legend || !pie) return;
-    const hint = document.getElementById("bw-top-hint");
-    const top = (clients || [])
-      .sort((a, b) => (b.rx_bytes_per_s || 0) - (a.rx_bytes_per_s || 0))
-      .slice(0, 10);
-    if (hint) {
-      hint.textContent = top.length
-        ? `Top ${top.length} by current download rate`
-        : "No clients online";
+  // ── Bandwidth > Top Downloaders (3.5.0) ──────────────────────────────────
+  // Devices ranked by traffic: Now = current rates, 1 h / 24 h / 7 d = the
+  // API's per-device history (GET /api/bandwidth/top; 5 min / hourly buckets
+  // saved across restarts). One stacked share bar (top 8 + others), a summary
+  // line, the ranked list (top 10, "Show all" scrolls inside the card), a
+  // tooltip per row (hover/focus) and click/Enter -> the device panel
+  // (admins with device monitoring) or the Clients list filtered to it.
+  const BWT_RANGES = {
+    now: { word: "right now", ttl: 2500, fill: "" },
+    "1h": { word: "in the last hour", ttl: 30000, fill: "1 h fills in over the hour" },
+    "24h": { word: "in the last 24 hours", ttl: 60000, fill: "24 h fills in over the day" },
+    "7d": { word: "in the last 7 days", ttl: 120000, fill: "7 d fills in over the week" },
+  };
+  const BWT_DIRS = { down: "download", up: "upload", total: "traffic" };
+  const BWT_TOP = 10, BWT_BAR = 8;
+  const BWT_PALETTE = ["--accent", "--green", "--h-purple", "--h-teal", "--h-pink", "--h-orange", "--h-sky", "--amber"];
+  const BWT_ICON = {
+    tv: '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/>',
+    computer: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+    phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
+    tablet: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M11 18h2"/>',
+    console: '<path d="M7 9h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2L14 14h-4l-1.8 2A3 3 0 0 1 3 14v-1a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3"/>',
+    camera: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="m16 11 5-3v8l-5-3"/>',
+    printer: '<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="1.5"/><path d="M7 14h10v6H7z"/>',
+    speaker: '<rect x="6" y="3" width="12" height="18" rx="2"/><circle cx="12" cy="14" r="3"/><path d="M12 7h.01"/>',
+    nas: '<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>',
+    iot: '<circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/>',
+    network: '<rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 16.5h.01M11 16.5h.01M12 13V8M8 6a6 6 0 0 1 8 0"/>',
+    "vpn-client": '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    unknown: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5M12 16.5h.01"/>',
+  };
+  const BWT_TYPE = { tv: "TV", computer: "Computer", phone: "Phone", tablet: "Tablet", console: "Game console", camera: "Camera",
+    printer: "Printer", speaker: "Speaker", nas: "Storage (NAS)", iot: "Smart-home device", network: "Network device",
+    "vpn-client": "VPN client", unknown: "Device" };
+  const bwT = {
+    range: BWT_RANGES[localStorage.getItem("tw.bw.top.range")] ? localStorage.getItem("tw.bw.top.range") : "now",
+    dir: BWT_DIRS[localStorage.getItem("tw.bw.top.dir")] ? localStorage.getItem("tw.bw.top.dir") : "down",
+    data: null, key: "", at: 0, busy: false, all: false, bound: false, entered: false, hover: "", error: "",
+  };
+
+  function bwTopVisible() {
+    const pane = document.querySelector('#view-bandwidth .fw-pane[data-bw-pane="top"]');
+    return !!pane && !pane.hidden && state.activeView === "bandwidth";
+  }
+
+  async function bwTopRefresh(force) {
+    if (!bwTopInit() || !bwTopVisible()) return;
+    const key = bwT.range + "/" + bwT.dir;
+    if (!force && bwT.key === key && Date.now() - bwT.at < BWT_RANGES[bwT.range].ttl) return;
+    if (bwT.busy) { bwT.again = true; return; }
+    bwT.busy = true;
+    try {
+      const d = await fetchJSON(`/api/bandwidth/top?range=${encodeURIComponent(bwT.range)}&dir=${encodeURIComponent(bwT.dir)}`);
+      if (key === bwT.range + "/" + bwT.dir) {
+        bwT.data = d; bwT.key = key; bwT.at = Date.now(); bwT.error = "";
+        bwTopRender();
+      }
+    } catch (err) {
+      if (key === bwT.range + "/" + bwT.dir) { bwT.error = err.message || "error"; bwT.data = null; bwT.key = ""; bwTopRender(); }
+    } finally {
+      bwT.busy = false;
+      if (bwT.again) { bwT.again = false; if (bwT.key !== bwT.range + "/" + bwT.dir) bwTopRefresh(true); }
     }
-    if (!top.length) {
-      legend.innerHTML = "";
-      pie.innerHTML = `<p class="muted">No clients online.</p>`;
+  }
+
+  function bwTopSeg(id, attr, cur, ids, set) {
+    const seg = document.getElementById(id);
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest(`.seg-btn[data-${attr}]`);
+      if (b && b.dataset[attr] !== cur()) set(b.dataset[attr]);
+    });
+    seg.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const i = (ids.indexOf(cur()) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      e.preventDefault();
+      set(ids[i]);
+      seg.querySelector(`[data-${attr}="${ids[i]}"]`).focus();
+    });
+  }
+
+  function bwTopInit() {
+    if (bwT.bound) return true;
+    const list = document.getElementById("bw-top-list");
+    if (!list || !window.TWChart) return false;
+    bwT.bound = true;
+    bwTopSeg("bw-top-range", "range", () => bwT.range, Object.keys(BWT_RANGES), (r) => {
+      bwT.range = r; bwT.all = false;
+      try { localStorage.setItem("tw.bw.top.range", r); } catch (_) { }
+      bwTopChrome(); bwTopRender(); bwTopRefresh(true);
+    });
+    bwTopSeg("bw-top-dir", "dir", () => bwT.dir, Object.keys(BWT_DIRS), (d) => {
+      bwT.dir = d;
+      try { localStorage.setItem("tw.bw.top.dir", d); } catch (_) { }
+      bwTopChrome(); bwTopRender(); bwTopRefresh(true);
+    });
+    document.getElementById("bw-top-more").addEventListener("click", () => {
+      bwT.all = !bwT.all;
+      bwTopRender();
+      if (!bwT.all) list.scrollTop = 0;
+    });
+    const rowOf = (e) => e.target.closest(".bw-top-row");
+    list.addEventListener("pointerover", (e) => { const r = rowOf(e); if (r && e.pointerType === "mouse") { bwT.hover = r.dataset.key; bwTopTip(r); } });
+    list.addEventListener("pointerleave", () => { bwT.hover = ""; if (!list.contains(document.activeElement)) bwTopTip(null); });
+    list.addEventListener("focusin", (e) => { const r = rowOf(e); if (r) bwTopTip(r); });
+    list.addEventListener("focusout", (e) => { if (!list.contains(e.relatedTarget)) bwTopTip(bwT.hover ? list.querySelector(`.bw-top-row[data-key="${CSS.escape(bwT.hover)}"]`) : null); });
+    list.addEventListener("scroll", () => bwTopTip(null), { passive: true });
+    list.addEventListener("click", (e) => { const r = rowOf(e); if (r) bwTopOpen(r.dataset.key); });
+    list.addEventListener("keydown", (e) => {
+      const r = rowOf(e);
+      if (!r) return;
+      const rows = [...list.querySelectorAll(".bw-top-row")];
+      let i = rows.indexOf(r);
+      if (e.key === "ArrowDown") i++;
+      else if (e.key === "ArrowUp") i--;
+      else if (e.key === "Home") i = 0;
+      else if (e.key === "End") i = rows.length - 1;
+      else if (e.key === "Escape") { bwTopTip(null); return; }
+      else return;
+      e.preventDefault();
+      const t = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (t) t.focus();
+    });
+    bwTopChrome();
+    return true;
+  }
+
+  function bwTopChrome() {
+    [["bw-top-range", "range", bwT.range], ["bw-top-dir", "dir", bwT.dir]].forEach(([id, attr, cur]) => {
+      document.querySelectorAll(`#${id} .seg-btn`).forEach((b) => {
+        const on = b.dataset[attr] === cur;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-checked", on ? "true" : "false");
+        b.tabIndex = on ? 0 : -1;
+      });
+    });
+    const sub = document.getElementById("bw-top-sub");
+    if (sub) sub.textContent = `Devices ranked by ${BWT_DIRS[bwT.dir]} ${BWT_RANGES[bwT.range].word}`;
+  }
+
+  function bwTopAmount(v, d) {
+    return d && d.range === "now" ? TWChart.fmt.bits((v || 0) * 8) : TWChart.fmt.bytes(v || 0);
+  }
+
+  function bwTopZone(r) {
+    const z = r.zone || "";
+    if (!z && !r.zone_name) return "";
+    const label = z === "vpn" ? "VPN" : (r.zone_name || z.toUpperCase());
+    const cls = z === "lan" ? "badge badge-static" : z === "vpn" ? "badge badge-ok" : "badge";
+    return `<span class="${cls} bw-top-zone" title="${esc(r.zone_name || label)}">${esc(label)}</span>`;
+  }
+
+  function bwTopSpark(r, color) {
+    const p = TWChart.math.spark(r.spark || [], 64, 20, 2);
+    if (!p.line) return "";
+    return `<svg class="bw-top-spark" viewBox="0 0 64 20" aria-hidden="true" style="--c:var(${color})"><path class="bw-top-spark-a" d="${p.area}"/><path class="bw-top-spark-l" d="${p.line}"/></svg>`;
+  }
+
+  function bwTopRender() {
+    const list = document.getElementById("bw-top-list");
+    if (!list) return;
+    const bar = document.getElementById("bw-top-bar");
+    const sumEl = document.getElementById("bw-top-summary");
+    const more = document.getElementById("bw-top-more");
+    const d = bwT.data && bwT.key === bwT.range + "/" + bwT.dir ? bwT.data : null;
+    const f = TWChart.fmt;
+    const empty = (msg) => {
+      list.innerHTML = `<li class="bw-top-empty empty empty-sm">${esc(msg)}</li>`;
+      bar.innerHTML = ""; bar.hidden = true;
+      more.hidden = true;
+      list.classList.remove("bw-top-all");
+      bwTopTip(null);
+    };
+    if (!d) {
+      sumEl.innerHTML = bwT.error ? "" : '<span class="muted">Loading…</span>';
+      empty(bwT.error ? `Could not load the device ranking: ${bwT.error}` : "Loading…");
       return;
     }
-    const total = top.reduce((s, c) => s + (c.rx_bytes_per_s || 0), 0);
-    const rows = top.map((c, i) => {
-      const pct = total > 0 ? ((c.rx_bytes_per_s || 0) / total) * 100 : 0;
-      return `
-        <div class="bw-top-row" data-idx="${i}" style="--pct:${pct.toFixed(1)}%;--i:${i}">
-          <span class="bw-top-swatch" style="background:${CHART_COLORS[i % CHART_COLORS.length]}"></span>
-          <span class="mono">${esc(c.hostname || c.ip)}</span>
-          <span class="muted mono">${esc(c.ip)}</span>
-          <span class="mono" style="margin-left:auto">${formatMBs(c.rx_bytes_per_s)}</span>
-          <span class="muted mono" style="width:48px;text-align:right">${pct.toFixed(1)}%</span>
-        </div>`;
-    });
-    // Always show 10 legend rows, padding with placeholders.
-    for (let i = rows.length; i < 10; i++) {
-      rows.push(`
-        <div class="bw-top-row bw-top-empty-row">
-          <span class="bw-top-swatch" style="background:#21262d"></span>
-          <span class="muted mono">—</span>
-          <span class="muted mono">—</span>
-          <span class="muted mono" style="margin-left:auto">—</span>
-          <span class="muted mono" style="width:48px;text-align:right">—</span>
-        </div>`);
+    const devs = (d.devices || []).filter((r) => r.value > 0);
+    const rw = BWT_RANGES[d.range] || BWT_RANGES.now;
+    const partial = d.range !== "now" && (!d.since || d.since > d.start + d.step);
+    const notes = [];
+    if (partial && d.since && devs.length) notes.push(`History since ${f.day(d.since)} ${f.clock(d.since)} — ${rw.fill}`);
+    sumEl.innerHTML = (devs.length
+      ? `<span>${d.range === "now" ? "now" : "total"} <b class="bw-top-tot">${esc(bwTopAmount(d.total, d))}</b> ${esc(BWT_DIRS[d.dir])}${d.range === "now" ? "" : " " + esc(rw.word)}</span>` +
+        `<span><b>${devs.length}</b> active device${devs.length === 1 ? "" : "s"}</span>` +
+        (d.range !== "now" ? `<span>↓ <b>${esc(f.bytes(d.total_rx))}</b> ↑ <b>${esc(f.bytes(d.total_tx))}</b></span>` : "")
+      : "") + (notes.length ? `<span class="twc-strip-note">${esc(notes.join(" · "))}</span>` : "");
+    if (!devs.length) {
+      if (d.error) empty(d.error);
+      else if (d.range === "now") empty("No client traffic right now.");
+      else if (partial) empty(`History starts now — ${rw.fill}`);
+      else empty(`No client traffic ${rw.word}.`);
+      return;
     }
-    legend.classList.toggle("bw-no-enter", legend.dataset.drawn === "1");
-    legend.innerHTML = rows.join("");
-    legend.dataset.drawn = "1";
-    pie.innerHTML = topPieSVG(top, total);
+    // stacked share bar: top 8 + others
+    const sh = TWChart.math.shares(devs.map((r) => r.value), BWT_BAR);
+    const segs = sh.parts.map((p, i) => p > 0 ? `<span class="bw-top-seg" style="flex-grow:${p.toFixed(3)};--c:var(${BWT_PALETTE[i]})" title="${esc(devs[i].name)} · ${sh.labels[i]} %"></span>` : "");
+    if (sh.others > 0) segs.push(`<span class="bw-top-seg bw-top-seg-o" style="flex-grow:${sh.others.toFixed(3)}" title="Others · ${sh.othersLabel} %"></span>`);
+    bar.hidden = false;
+    bar.innerHTML = segs.join("");
+    bar.setAttribute("aria-label", "Share of " + BWT_DIRS[d.dir] + ": " +
+      devs.slice(0, BWT_BAR).map((r, i) => `${r.name} ${sh.labels[i]} %`).join(", ") + (sh.others > 0 ? `, others ${sh.othersLabel} %` : ""));
+    // ranked list
+    const focusKey = list.contains(document.activeElement) ? (document.activeElement.dataset.key || "") : "";
+    const scroll = list.scrollTop;
+    const shown = bwT.all ? devs : devs.slice(0, BWT_TOP);
+    const lead = devs[0].value || 1;
+    const lbl = TWChart.math.shares(devs.map((r) => r.value), devs.length).labels;
+    const now = d.range === "now";
+    list.innerHTML = shown.map((r, i) => {
+      const color = i < BWT_BAR ? BWT_PALETTE[i] : "--muted";
+      const type = BWT_ICON[r.type] ? r.type : "unknown";
+      const rel = Math.max(1.5, (r.value / lead) * 100);
+      const amount = bwTopAmount(r.value, d);
+      const aria = `${i + 1}. ${r.name}${r.zone_name ? ", " + r.zone_name : ""}: ${amount} ${BWT_DIRS[d.dir]}${now ? "" : " " + rw.word}, ${lbl[i]} percent`;
+      return `<li><button type="button" class="bw-top-row" data-key="${esc(r.key)}" style="--c:var(${color});--i:${Math.min(i, 12)}" aria-label="${esc(aria)}" aria-describedby="bw-top-tip">
+        <span class="bw-top-rank">${i + 1}</span>
+        <span class="bw-top-ico" title="${esc(BWT_TYPE[type])}"><svg viewBox="0 0 24 24" aria-hidden="true">${BWT_ICON[type]}</svg></span>
+        <span class="bw-top-name"><span class="bw-top-n">${esc(r.name)}</span>${bwTopZone(r)}</span>
+        <span class="bw-top-share" aria-hidden="true"><i style="width:${rel.toFixed(1)}%"></i></span>
+        <span class="bw-top-amt"><b>${esc(amount)}</b><span class="muted">${lbl[i]} %</span></span>
+        ${bwTopSpark(r, color)}
+        ${now ? `<span class="bw-top-now"><span class="bw-dn">↓ ${esc(f.bits(r.rate_rx * 8))}</span><span class="bw-up">↑ ${esc(f.bits(r.rate_tx * 8))}</span></span>` : ""}
+      </button></li>`;
+    }).join("");
+    list.classList.toggle("bw-top-now-on", now);
+    list.classList.toggle("bw-top-all", bwT.all);
+    if (!bwT.entered) {
+      bwT.entered = true;
+      list.classList.add("bw-top-enter");
+      setTimeout(() => list.classList.remove("bw-top-enter"), 900);
+    }
+    if (bwT.all) list.scrollTop = scroll;
+    more.hidden = devs.length <= BWT_TOP;
+    more.textContent = bwT.all ? "Show top 10" : `Show all (${devs.length})`;
+    more.setAttribute("aria-expanded", bwT.all ? "true" : "false");
+    // keep focus / tooltip on the same device across refreshes
+    const again = (k) => k && list.querySelector(`.bw-top-row[data-key="${CSS.escape(k)}"]`);
+    const fr = again(focusKey);
+    if (fr) { fr.focus({ preventScroll: true }); bwTopTip(fr); }
+    else bwTopTip(again(bwT.hover) || null);
   }
 
-  function topPieSVG(top, total) {
-    const size = 240;
-    const cx = size / 2, cy = size / 2;
-    const outerR = 100, innerR = 62;
-    const svg = [];
-    const defs = [`<defs>`];
-    
-    // Radial gradients for each slice with glow
-    for (let i = 0; i < CHART_COLORS.length; i++) {
-      const color = CHART_COLORS[i];
-      defs.push(`
-        <radialGradient id="bw-grad-${i}">
-          <stop offset="0%" style="stop-color:${color};stop-opacity:1" />
-          <stop offset="100%" style="stop-color:${color};stop-opacity:0.85" />
-        </radialGradient>
-        <filter id="bw-glow-${i}" x="-50%" y="-50%" width="200%" height="200%">
-          <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
-          <feMerge>
-            <feMergeNode in="coloredBlur"/>
-            <feMergeNode in="SourceGraphic"/>
-          </feMerge>
-        </filter>`);
-    }
-    defs.push(`<linearGradient id="bw-comet" x1="0" y1="1" x2="1" y2="0">
-        <stop offset="0%" stop-color="#ffffff" stop-opacity=".95"/>
-        <stop offset="55%" stop-color="${CHART_COLORS[0]}" stop-opacity=".9"/>
-        <stop offset="100%" stop-color="${CHART_COLORS[0]}" stop-opacity="0"/>
-      </linearGradient>`);
-    defs.push(`</defs>`);
-    svg.push(defs.join(""));
-
-    let angle = -Math.PI / 2;
-    if (total <= 0) {
-      // Empty donut
-      svg.push(donutPath(cx, cy, outerR, innerR, 0, Math.PI * 2, "#21262d", null, 0));
-    } else if (top.length === 1) {
-      // Full donut ring
-      svg.push(donutPath(cx, cy, outerR, innerR, 0, Math.PI * 2, `url(#bw-grad-0)`, 0, 0));
-    } else {
-      for (let i = 0; i < top.length; i++) {
-        const frac = (top[i].rx_bytes_per_s || 0) / total;
-        if (frac <= 0) continue;
-        const sweep = frac * Math.PI * 2;
-        const a0 = angle, a1 = angle + sweep;
-        angle = a1;
-        const label = esc(top[i].hostname || top[i].ip);
-        svg.push(donutPath(cx, cy, outerR, innerR, a0, a1, `url(#bw-grad-${i % CHART_COLORS.length})`, i, label + " · " + formatMBs(top[i].rx_bytes_per_s)));
-      }
-    }
-    
-    // Living ring: pulse halo, bright comet orbit, faint counter-orbit
-    const orbitR = outerR + 8;
-    svg.push(`<circle class="bw-pie-pulse" cx="${cx}" cy="${cy}" r="${outerR}" fill="none" stroke="${CHART_COLORS[0]}" stroke-width="1.4"/>`);
-    svg.push(`<g class="bw-orbit">
-      <circle cx="${cx}" cy="${cy}" r="${orbitR}" fill="none" stroke="url(#bw-comet)" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="42 ${(2 * Math.PI * orbitR - 42).toFixed(0)}"/>
-      <circle cx="${cx + orbitR}" cy="${cy}" r="3" fill="#fff" filter="url(#bw-glow-0)"/>
-    </g>`);
-    svg.push(`<g class="bw-orbit-2"><circle cx="${cx}" cy="${cy}" r="${innerR - 6}" fill="none" stroke="${CHART_COLORS[0]}" stroke-width="1" stroke-dasharray="2 11"/></g>`);
-
-    // Center hole with subtle inner shadow
-    svg.push(`<circle cx="${cx}" cy="${cy}" r="${innerR}" fill="#0d1117" opacity="0.6"/>`);
-    
-    svg.push(`<text x="${cx}" y="${cy - 6}" text-anchor="middle" class="bw-top-total">${formatMBs(total)}</text>`);
-    svg.push(`<text x="${cx}" y="${cy + 10}" text-anchor="middle" class="bw-top-total-label">total down</text>`);
-    return `<svg viewBox="0 0 ${size} ${size}" style="width:100%;max-width:${size}px;height:auto" role="img">` + svg.join("") + "</svg>";
+  function bwTopTip(row) {
+    const tip = document.getElementById("bw-top-tip");
+    if (!tip) return;
+    const d = bwT.data;
+    const r = row && d && (d.devices || []).find((x) => x.key === row.dataset.key);
+    if (!r) { tip.hidden = true; return; }
+    const f = TWChart.fmt;
+    const rw = BWT_RANGES[d.range] || BWT_RANGES.now;
+    const now = d.range === "now";
+    const ident = [r.ip, r.mac, r.vendor].filter(Boolean).map(esc).join(" · ");
+    const dests = (r.dests || []).length
+      ? `<div class="twc-tip-top">Top destinations: <span class="mono">${(r.dests || []).map(esc).join(", ")}</span></div>` : "";
+    const canPanel = r.dev && state.role === "admin";
+    tip.innerHTML = `<div class="twc-tip-h">${esc(r.name)}${r.zone_name ? " · " + esc(r.zone_name) : ""}</div>` +
+      (now ? "" : `<div class="twc-tip-row"><span>${esc(rw.word.replace(/^in the /, ""))}</span><b class="bw-dn">↓ ${esc(f.bytes(r.rx))}</b><b class="bw-up">↑ ${esc(f.bytes(r.tx))}</b></div>`) +
+      `<div class="twc-tip-row"><span>now</span><b class="bw-dn">↓ ${esc(f.bits(r.rate_rx * 8))}</b><b class="bw-up">↑ ${esc(f.bits(r.rate_tx * 8))}</b></div>` +
+      `<div class="twc-tip-row"><span>peak</span><b class="bw-dn">↓ ${esc(f.bits(r.peak_rx * 8))}</b><b class="bw-up">↑ ${esc(f.bits(r.peak_tx * 8))}</b></div>` +
+      (ident ? `<div class="twc-tip-top mono">${ident}</div>` : "") + dests +
+      `<div class="twc-tip-hint">${canPanel ? "Click or Enter: open the device" : "Click or Enter: show it in Clients"}</div>`;
+    tip.hidden = false;
+    const card = document.getElementById("bw-top-card");
+    const cb = card.getBoundingClientRect(), rb = row.getBoundingClientRect();
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = rb.left - cb.left + Math.min(rb.width * 0.35, 260);
+    x = Math.max(8, Math.min(cb.width - w - 8, x));
+    let y = rb.bottom - cb.top + 6;
+    if (y + h > cb.height - 4 && rb.top - cb.top - h - 6 > 0) y = rb.top - cb.top - h - 6;
+    tip.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
   }
 
-  function donutPath(cx, cy, outerR, innerR, a0, a1, fill, filterIdx, title) {
-    const x0Out = cx + outerR * Math.cos(a0), y0Out = cy + outerR * Math.sin(a0);
-    const x1Out = cx + outerR * Math.cos(a1), y1Out = cy + outerR * Math.sin(a1);
-    const x0In = cx + innerR * Math.cos(a0), y0In = cy + innerR * Math.sin(a0);
-    const x1In = cx + innerR * Math.cos(a1), y1In = cy + innerR * Math.sin(a1);
-    const large = (a1 - a0) > Math.PI ? 1 : 0;
-    const d = `M ${x0Out.toFixed(2)} ${y0Out.toFixed(2)} A ${outerR} ${outerR} 0 ${large} 1 ${x1Out.toFixed(2)} ${y1Out.toFixed(2)} L ${x1In.toFixed(2)} ${y1In.toFixed(2)} A ${innerR} ${innerR} 0 ${large} 0 ${x0In.toFixed(2)} ${y0In.toFixed(2)} Z`;
-    const filter = filterIdx !== null ? ` filter="url(#bw-glow-${filterIdx % CHART_COLORS.length})"` : "";
-    const titleTag = title ? `<title>${title}</title>` : "";
-    const idx = filterIdx !== null ? ` data-idx="${filterIdx}"` : "";
-    return `<path class="bw-pie-slice" d="${d}" fill="${fill}"${filter}${idx}>${titleTag}</path>`;
+  function bwTopOpen(key) {
+    const d = bwT.data;
+    const r = d && (d.devices || []).find((x) => x.key === key);
+    if (!r || !window.twClients) return;
+    if (r.dev && state.role === "admin" && window.twDevices) window.twClients.openDevice(r.dev);
+    else window.twClients.filter(r.mac || r.ip || r.name);
   }
 
   function setBwTab(pane) {
@@ -10742,32 +10905,12 @@
       p.hidden = p.dataset.bwPane !== pane;
     });
     if (pane === "interfaces" && state.bwData) renderBandwidth(state.bwData);
+    if (pane === "top") bwTopRefresh(true);
     if (pane === "shaping") refreshSqm();
   }
   document.querySelectorAll("#bw-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setBwTab(btn.dataset.bwPane));
   });
-
-  // Legend ↔ slice hover linking for Top Downloaders (delegated: the legend
-  // and donut are rebuilt on every sample).
-  (function bindBwTopHover() {
-    const wrap = document.querySelector("#view-bandwidth .bw-top-wrap");
-    if (!wrap) return;
-    const clear = () => {
-      wrap.classList.remove("has-hot");
-      wrap.querySelectorAll(".is-hot").forEach((el) => el.classList.remove("is-hot"));
-    };
-    wrap.addEventListener("pointerover", (e) => {
-      const hit = e.target.closest("[data-idx]");
-      if (!hit || hit.dataset.idx === "") return;
-      const idx = hit.dataset.idx;
-      wrap.querySelectorAll(".is-hot").forEach((el) => el.classList.remove("is-hot"));
-      wrap.querySelectorAll(`[data-idx="${CSS.escape(idx)}"]`).forEach((el) => el.classList.add("is-hot"));
-      wrap.classList.add("has-hot");
-    });
-    wrap.addEventListener("pointerleave", clear);
-    wrap.addEventListener("pointercancel", clear);
-  })();
 
   async function refreshBandwidth() {
     try {

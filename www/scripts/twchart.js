@@ -4,7 +4,8 @@
    Exposes one namespace, window.TWChart:
      TWChart.create(host, opts)   -> chart  (kind "mirror" | "area" | "stack")
      TWChart.legend(host, items, onToggle)   legend chips with toggles
-     TWChart.math / TWChart.fmt   pure helpers (unit-tested by tools/twchart_test.js)
+     TWChart.math / TWChart.fmt   pure helpers (unit-tested by tools/twchart_test.js), incl. the
+                                  share/stacking and sparkline maths of Bandwidth > Top Downloaders
 
    Charts are crisp on HiDPI screens (backing store = CSS px x devicePixelRatio),
    follow their host's size (ResizeObserver), take every colour from the theme's
@@ -90,6 +91,40 @@
       if (totals[i] >= o.floor && totals[i] >= o.factor * m) out.push(i);
     }
     return out;
+  }
+
+  /** Share of the first n values (sorted largest first) + "others" in %: exact parts for bar
+      widths and one-decimal labels that add up to exactly 100.0 (largest remainder). */
+  function shares(values, n) {
+    const v = (values || []).map((x) => Math.max(0, +x || 0));
+    const k = Math.max(0, Math.min(n == null ? v.length : n, v.length));
+    const total = v.reduce((a, b) => a + b, 0);
+    if (!(total > 0)) return { total: 0, parts: v.slice(0, k).map(() => 0), others: 0, labels: v.slice(0, k).map(() => "0.0"), othersLabel: "0.0" };
+    const parts = v.slice(0, k).map((x) => (x / total) * 100);
+    const others = Math.max(0, 100 - parts.reduce((a, b) => a + b, 0));
+    const all = parts.concat(k < v.length ? [others] : []);
+    const tenths = all.map((p) => Math.floor(p * 10 + 1e-9));
+    let left = 1000 - tenths.reduce((a, b) => a + b, 0);
+    all.map((p, i) => [p * 10 - tenths[i], i]).sort((a, b) => b[0] - a[0] || a[1] - b[1])
+      .forEach(([, i]) => { if (left > 0) { tenths[i]++; left--; } });
+    const labels = tenths.map((t) => (t / 10).toFixed(1));
+    return { total, parts, others: k < v.length ? others : 0, labels: labels.slice(0, k), othersLabel: k < v.length ? labels[k] : "0.0" };
+  }
+
+  /** Sparkline paths for values in a w x h box (pad px inside): { line, area, max }. */
+  function spark(values, w, h, pad) {
+    pad = pad == null ? 1.5 : pad;
+    const v = (values || []).map((x) => Math.max(0, +x || 0));
+    const max = v.reduce((a, b) => Math.max(a, b), 0);
+    if (!v.length) return { line: "", area: "", max: 0 };
+    const n = v.length;
+    const x = (i) => (n === 1 ? w / 2 : pad + (i * (w - 2 * pad)) / (n - 1));
+    const y = (val) => (max > 0 ? h - pad - (val / max) * (h - 2 * pad) : h - pad);
+    const r = (z) => Math.round(z * 10) / 10;
+    const pts = v.map((val, i) => r(x(i)) + " " + r(y(val)));
+    const line = "M" + pts.join("L");
+    const area = line + "L" + r(x(n - 1)) + " " + r(h - pad) + "L" + r(x(0)) + " " + r(h - pad) + "Z";
+    return { line, area, max };
   }
 
   const TIME_STEPS = [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 604800];
@@ -186,7 +221,7 @@
     return t * 1000 >= today.getTime() ? r : day(t) + ", " + r;
   }
 
-  const math = { niceNum, niceTicks, percentile, median, stack, spikes, timeTicks, at };
+  const math = { niceNum, niceTicks, percentile, median, stack, spikes, timeTicks, at, shares, spark };
   const fmt = { bits, bitsShort, bytes, count, clock, day, span };
   if (typeof document === "undefined") return { math, fmt };
 

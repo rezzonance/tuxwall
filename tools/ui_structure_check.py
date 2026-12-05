@@ -65,6 +65,10 @@ UI consistency pass (Dec 2026), so drift can't come back:
   twAlert;
 - a muted paragraph of 160+ characters in index.html is an explanatory
   note and must be a .bl-note (or .vl-info); exemptions in NOTE_EXEMPT.
+3.5.0 Bandwidth > Top Downloaders: the pane is rendered by bwTopRender from
+  /api/bandwidth/top (range + direction segmented controls, share bar,
+  ordered list, tooltip); no inline <style> in the pane, no infinite
+  animation, theme variables only, the old donut code is gone.
 
     python3 tools/ui_structure_check.py
 """
@@ -209,6 +213,37 @@ def graph_checks(t, html, dash):
               "#%s: range tabs %r" % (seg, got))
     check("/api/bandwidth/history?range=" in dash and "/api/security/hits?range=" in dash, "dashboard.js: history endpoints")
     check('".twc-chip"' in read(os.path.join(ROOT, "www", "scripts", "buttons.js")), "buttons.js: chart chips are not buttons")
+
+
+def top_checks(t, html, dash):
+    """Bandwidth > Top Downloaders (3.5.0): the ranked list from /api/bandwidth/top."""
+    ids = t.ids
+    m = re.search(r'<div class="fw-pane" data-bw-pane="top"[^>]*>(.*?)<!-- ── Pane: Clients', html, re.S)
+    pane = m.group(1) if m else ""
+    check(pane, "index.html: Top Downloaders pane found")
+    check("<style" not in pane and " style=" not in pane, "Top Downloaders pane: no inline <style> block or style attributes")
+    css = "".join(read(os.path.join(CSS_DIR, f)) for f in os.listdir(CSS_DIR) if f.endswith(".css"))
+    top_css = "\n".join(l for l in css.splitlines() if "bw-top" in l)
+    check("bw-top-row" in top_css and not re.search(r"\binfinite\b", top_css), "Top Downloaders CSS: in the CSS files, no infinite animation")
+    check(re.search(r"prefers-reduced-motion: reduce\) \{ \.bw-top-enter \.bw-top-row \{ animation: none", css),
+          "Top Downloaders: the one entrance animation respects prefers-reduced-motion")
+    check(not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", top_css), "Top Downloaders CSS: theme variables only (no literal colours)")
+    for old in ("renderTopDownloaders", "topPieSVG", "donutPath", "bw-top-pie", "bw-top-legend", "bw-sheen", "bw-orbit"):
+        check(old not in dash and old not in html and old not in css, "old Top Downloaders donut gone: %s" % old)
+    for seg, attr, want in (("bw-top-range", "data-range", ["now", "1h", "24h", "7d"]), ("bw-top-dir", "data-dir", ["down", "up", "total"])):
+        node = ids.get(seg)
+        got = [n.attrs.get(attr) for n in (node.walk() if node else []) if n.attrs.get(attr)]
+        check(node is not None and "seg-btns" in node.cls() and node.attrs.get("role") == "radiogroup" and got == want,
+              "#%s: segmented %r" % (seg, got))
+    for hid in ("bw-top-list", "bw-top-bar", "bw-top-summary", "bw-top-more", "bw-top-tip"):
+        check(hid in ids, "index.html: #%s" % hid)
+    check(ids.get("bw-top-list") is not None and ids["bw-top-list"].tag == "ol", "#bw-top-list is an ordered list")
+    check("/api/bandwidth/top?range=" in dash and "function bwTopRender()" in dash and "bwTopRefresh(false);" in dash,
+          "dashboard.js: the pane uses the new renderer (GET /api/bandwidth/top)")
+    check("TWChart.math.shares(" in dash and "TWChart.math.spark(" in dash, "dashboard.js: share bar + sparklines from TWChart.math")
+    check(re.search(r'e\.key === "ArrowDown"', dash) and 'aria-describedby="bw-top-tip"' in dash and "twClients.openDevice(r.dev)" in dash,
+          "dashboard.js: rows keyboard-navigable, tooltip described, Enter/click opens the device")
+    check('".bw-top-row"' in read(os.path.join(ROOT, "www", "scripts", "buttons.js")), "buttons.js: ranked rows are not buttons")
 
 
 def consistency_checks(t, html):
@@ -780,6 +815,7 @@ def main():
         check(re.search(re.escape(asset) + r"\?v=\d{12}\"", html), "index.html: %s has a ?v= cache-buster" % asset)
 
     graph_checks(t, html, dash)
+    top_checks(t, html, dash)
     consistency_checks(t, html)
 
     print("ui_structure_check: %d passed, %d failed" % (PASS, FAIL))

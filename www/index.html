@@ -2576,179 +2576,36 @@
         <div class="twc-strip" id="bw-strip" aria-live="polite"></div>
       </div>
       </div>
-      <!-- ── Pane: Top Downloaders ────────────────────────────────────── -->
+      <!-- ── Pane: Top Downloaders (GET /api/bandwidth/top; dashboard.js bwTop*) ── -->
       <div class="fw-pane" data-bw-pane="top" hidden>
-      <div class="card">
-        <div class="card-head">
-          <h2>Top Downloaders</h2>
-          <span class="muted" id="bw-top-hint">Top 10 by current download rate</span>
+      <div class="card bw-top-card" id="bw-top-card">
+        <div class="card-head card-head-ico bw-top-head">
+          <span class="card-head-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
+          <div class="card-head-copy">
+            <h2>Top Downloaders</h2>
+            <span class="muted" id="bw-top-sub">Devices ranked by traffic</span>
+          </div>
+          <div class="bw-top-ctrls">
+            <div class="seg-btns twc-range" id="bw-top-dir" role="radiogroup" aria-label="Direction">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-dir="down">Download</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-dir="up">Upload</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-dir="total">Total</button>
+            </div>
+            <div class="seg-btns twc-range" id="bw-top-range" role="radiogroup" aria-label="Time range">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-range="now">Now</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="1h">1 h</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="24h">24 h</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="7d">7 d</button>
+            </div>
+          </div>
         </div>
-        <style>
-          .bw-top-wrap { display: flex; align-items: center; gap: 24px; padding: 10px 16px 16px; flex-wrap: wrap; }
-          .bw-top-legend { flex: 1 1 300px; min-width: 260px; display: flex; flex-direction: column; gap: 4px; }
-          .bw-top-row { 
-            display: flex; align-items: center; gap: 10px; font-size: 12px; min-width: 0;
-            padding: 6px 8px; border-radius: 4px;
-            position: relative; overflow: hidden; isolation: isolate;
-            transition: background 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
-            opacity: 0;
-            animation: bw-fade-in 0.4s ease forwards;
-          }
-          /* Per-row share bar + travelling sheen (Round 11) */
-          .bw-top-row::before {
-            content: ""; position: absolute; inset: 0 auto 0 0;
-            width: var(--pct, 0%);
-            background: linear-gradient(90deg,
-              color-mix(in srgb, var(--accent) 20%, transparent),
-              color-mix(in srgb, var(--accent) 4%, transparent));
-            border-radius: 4px;
-            transition: width .7s cubic-bezier(.2,.8,.2,1);
-            pointer-events: none; z-index: 0;
-          }
-          .bw-top-row::after {
-            content: ""; position: absolute; inset: 0;
-            background: linear-gradient(105deg, transparent 35%,
-              color-mix(in srgb, #fff 9%, transparent) 50%, transparent 65%);
-            background-size: 260% 100%;
-            animation: bw-sheen 4.2s ease-in-out infinite;
-            animation-delay: calc(var(--i, 0) * .22s);
-            opacity: .55; pointer-events: none; z-index: 0;
-          }
-          .bw-top-row > * { position: relative; z-index: 1; }
-          .bw-top-row.bw-top-empty-row::before,
-          .bw-top-row.bw-top-empty-row::after { display: none; }
-          .bw-top-row:nth-child(1) { animation-delay: 0.05s; }
-          .bw-top-row:nth-child(2) { animation-delay: 0.1s; }
-          .bw-top-row:nth-child(3) { animation-delay: 0.15s; }
-          .bw-top-row:nth-child(4) { animation-delay: 0.2s; }
-          .bw-top-row:nth-child(5) { animation-delay: 0.25s; }
-          .bw-top-row:nth-child(6) { animation-delay: 0.3s; }
-          .bw-top-row:nth-child(7) { animation-delay: 0.35s; }
-          .bw-top-row:nth-child(8) { animation-delay: 0.4s; }
-          .bw-top-row:nth-child(9) { animation-delay: 0.45s; }
-          .bw-top-row:nth-child(10) { animation-delay: 0.5s; }
-          .bw-top-row:not(.bw-top-empty-row):hover {
-            background: rgba(56, 139, 253, 0.1);
-            transform: translateX(4px);
-          }
-          .bw-top-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-          .bw-top-swatch { 
-            width: 10px; height: 10px; border-radius: 2px; flex: none;
-            transition: transform 0.2s ease, box-shadow 0.2s ease;
-          }
-          .bw-top-row:not(.bw-top-empty-row):hover .bw-top-swatch {
-            transform: scale(1.3);
-            box-shadow: 0 0 8px currentColor;
-          }
-          .bw-top-pie { 
-            flex: 0 0 240px; margin-left: auto;
-            opacity: 0;
-            animation: bw-pie-spin 1s ease-out forwards;
-          }
-          .bw-top-pie svg { 
-            filter: drop-shadow(0 4px 12px rgba(0,0,0,0.4)) drop-shadow(0 0 20px rgba(79, 140, 255, 0.15));
-          }
-          .bw-pie-slice {
-            transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease;
-            transform-origin: 120px 120px;
-            cursor: pointer;
-          }
-          .bw-pie-slice:hover {
-            transform: scale(1.12);
-            opacity: 1;
-          }
-          .bw-top-total, .bw-top-total-label {
-            transition: opacity 0.3s ease;
-            opacity: 0;
-            animation: bw-fade-in 0.5s ease 0.8s forwards;
-          }
-          .bw-top-total { font-family: var(--mono, monospace); font-size: 13px; fill: #c9d1d9; font-weight: 600; }
-          .bw-top-total-label { font-family: var(--mono, monospace); font-size: 10px; fill: #8b949e; }
-          @keyframes bw-fade-in {
-            from { opacity: 0; transform: translateY(4px); }
-            to { opacity: 1; transform: translateY(0); }
-          }
-          @keyframes bw-pie-spin {
-            from { opacity: 0; transform: rotate(-10deg) scale(0.9); }
-            to { opacity: 1; transform: rotate(0) scale(1); }
-          }
-          @keyframes bw-sheen {
-            0% { background-position: 160% 0; }
-            55%, 100% { background-position: -60% 0; }
-          }
-
-          /* ── Round 11: living donut + linked legend ↔ slice hover ───── */
-          .bw-top-pie { position: relative; isolation: isolate; }
-          .bw-top-pie svg { position: relative; z-index: 1; }
-          .bw-top-pie::before {
-            content: ""; position: absolute; inset: -16px; z-index: 0;
-            border-radius: 50%; pointer-events: none;
-            background: conic-gradient(from 0deg,
-              transparent 0 58%,
-              color-mix(in srgb, var(--accent) 55%, transparent) 76%,
-              color-mix(in srgb, var(--green, #3fb950) 35%, transparent) 86%,
-              transparent 94%);
-            filter: blur(16px); opacity: .38;
-            animation: bw-halo 10s linear infinite;
-          }
-          @keyframes bw-halo { to { transform: rotate(1turn); } }
-
-          .bw-orbit, .bw-orbit-2 {
-            transform-box: view-box; transform-origin: 50% 50%;
-            pointer-events: none;
-          }
-          .bw-orbit { animation: bw-orbit 9s linear infinite; }
-          .bw-orbit-2 { animation: bw-orbit-rev 24s linear infinite; opacity: .4; }
-          @keyframes bw-orbit { to { transform: rotate(1turn); } }
-          @keyframes bw-orbit-rev { to { transform: rotate(-1turn); } }
-
-          .bw-pie-pulse {
-            transform-box: view-box; transform-origin: 50% 50%;
-            animation: bw-ring-pulse 4.6s ease-out infinite;
-            pointer-events: none;
-          }
-          @keyframes bw-ring-pulse {
-            0% { transform: scale(.94); opacity: .5; }
-            70%, 100% { transform: scale(1.07); opacity: 0; }
-          }
-
-          .bw-top-wrap.has-hot .bw-pie-slice { opacity: .3; }
-          .bw-top-wrap.has-hot .bw-pie-slice.is-hot {
-            opacity: 1; transform: scale(1.07);
-            filter: drop-shadow(0 0 10px color-mix(in srgb, #fff 45%, transparent));
-          }
-          .bw-top-row.is-hot {
-            background: color-mix(in srgb, var(--accent) 15%, transparent);
-            transform: translateX(4px);
-            box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
-          }
-          .bw-top-row.is-hot .bw-top-swatch {
-            transform: scale(1.35);
-            box-shadow: 0 0 10px currentColor;
-          }
-
-          @media (prefers-reduced-motion: reduce) {
-            .bw-top-pie::before, .bw-top-row::after,
-            .bw-orbit, .bw-orbit-2, .bw-pie-pulse { animation: none !important; }
-            .bw-top-row.is-hot { transform: none; }
-          }
-          /* After the first paint, samples update in place without the
-             entrance fade replaying every 2s. */
-          .bw-top-legend.bw-no-enter .bw-top-row { animation: none; opacity: 1; }
-          /* Rates never truncate; the hostname absorbs the squeeze. */
-          .bw-top-row > :nth-child(4),
-          .bw-top-row > :nth-child(5) { flex: none; white-space: nowrap; }
-          @media (max-width: 520px) {
-            /* Let the live rate breathe: drop the redundant IP column. */
-            .bw-top-row > :nth-child(2) { flex: 1 1 auto; min-width: 0; }
-            .bw-top-row > :nth-child(3) { display: none; }
-            .bw-top-row { gap: 8px; }
-          }
-        </style>
-        <div class="bw-top-wrap">
-          <div id="bw-top-legend" class="bw-top-legend"></div>
-          <div id="bw-top-pie" class="bw-top-pie"></div>
+        <div class="bw-top-meta">
+          <div class="bw-top-summary twc-strip" id="bw-top-summary" aria-live="polite"></div>
+          <button type="button" class="btn btn-sm btn-ghost bw-top-more" id="bw-top-more" aria-expanded="false" aria-controls="bw-top-list" hidden>Show all</button>
         </div>
+        <div class="bw-top-bar" id="bw-top-bar" role="img" aria-label="Share of the top devices"></div>
+        <ol class="bw-top-list" id="bw-top-list" aria-label="Devices ranked by traffic"></ol>
+        <div class="twc-tip bw-top-tip" id="bw-top-tip" role="tooltip" hidden></div>
       </div>
       </div>
 

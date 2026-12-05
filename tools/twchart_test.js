@@ -2,7 +2,8 @@
 /* Chart math of www/scripts/twchart.js (pure part, no DOM):
      node tools/twchart_test.js
    nice ticks, percentiles (p95), stacking with hidden keys, spike detection,
-   time ticks (spacing, local alignment, labels), point lookup, unit formatting. */
+   time ticks (spacing, local alignment, labels), point lookup, unit formatting,
+   Top Downloaders share bar (top n + others, labels add up to 100.0) and sparklines. */
 "use strict";
 const path = require("path");
 const T = require(path.join(__dirname, "..", "www", "scripts", "twchart.js"));
@@ -89,6 +90,30 @@ check(fmt.count(950) === "950" && fmt.count(1234) === "1.2k" && fmt.count(41234)
 check(/^\d\d:\d\d–\d\d:\d\d$/.test(fmt.span(now - 600, 300)), "span: today's bucket");
 check(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d+$/.test(fmt.span(now - 3 * D, D)), "span: a day");
 check(/, \d\d:\d\d–\d\d:\d\d$/.test(fmt.span(now - 3 * D, H)), "span: an older hour carries its day");
+
+// Bandwidth > Top Downloaders: share bar (top n + others) and sparklines
+let sh = math.shares([600, 300, 60, 30, 10], 3);
+check(sh.total === 1000 && eq(sh.parts, [60, 30, 6]) && Math.abs(sh.others - 4) < 1e-9, "shares: top 3 + others " + JSON.stringify(sh));
+check(eq(sh.labels, ["60.0", "30.0", "6.0"]) && sh.othersLabel === "4.0", "shares: labels");
+sh = math.shares([1, 1, 1], 3);
+check(sh.others === 0 && sh.labels.reduce((a, b) => a + +b, 0).toFixed(1) === "100.0" && eq(sh.labels, ["33.4", "33.3", "33.3"]),
+  "shares: thirds add up to 100.0 (largest remainder) " + JSON.stringify(sh.labels));
+sh = math.shares([5, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 8);
+const lsum = sh.labels.concat([sh.othersLabel]).reduce((a, b) => a + Math.round(+b * 10), 0);
+check(lsum === 1000 && sh.parts.length === 8 && Math.abs(sh.parts.reduce((a, b) => a + b, 0) + sh.others - 100) < 1e-9,
+  "shares: 8 + others: parts + others = 100 %, labels = 100.0");
+sh = math.shares([0, 0], 2);
+check(sh.total === 0 && eq(sh.parts, [0, 0]) && sh.others === 0, "shares: nothing -> zeros, no NaN");
+sh = math.shares([10, -5, null, "x", 10], 5);
+check(eq(sh.parts, [50, 0, 0, 0, 50]) && sh.others === 0, "shares: negatives / junk count as 0");
+check(math.shares([4, 2], 5).parts.length === 2 && math.shares([], 3).parts.length === 0, "shares: n larger than the list");
+check(math.shares([7, 3], 0).others === 100 && math.shares([7, 3], 0).othersLabel === "100.0", "shares: n = 0 -> all others");
+let sp = math.spark([0, 5, 10], 40, 20, 2);
+check(sp.max === 10 && sp.line === "M2 18L20 10L38 2" && sp.area === sp.line + "L38 18L2 18Z", "spark: points, area " + sp.line);
+sp = math.spark([0, 0, 0], 40, 20, 2);
+check(sp.line === "M2 18L20 18L38 18" && sp.max === 0, "spark: all zero -> flat on the baseline");
+check(math.spark([3], 40, 20, 2).line === "M20 2", "spark: a single point in the middle, at the top");
+check(math.spark([], 40, 20).line === "" && math.spark(null, 40, 20).area === "", "spark: nothing -> empty paths");
 
 console.log(`twchart_test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
