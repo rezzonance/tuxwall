@@ -818,6 +818,73 @@ def t_vnstat_track():
         shutil.rmtree(d, ignore_errors=True)
 
 
+VNH_DEFAULT = """# vnStat configuration
+;Interface ""
+
+# data retention durations (-1 = unlimited, 0 = feature disabled)
+;5MinuteHours   48
+;HourlyDays      4
+;DailyDays      62
+"""
+
+
+def t_vnstat_hourly():
+    fn = func("vnstat_hourly_days")
+    check(fn != "", "postinst defines vnstat_hourly_days")
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    check('echo "   $(vnstat_hourly_days)"' in body, "configure runs vnstat_hourly_days")
+    inst = open(os.path.join(ROOT_DIR, "tuxwall-install.sh")).read()
+    m = re.search(r"^vnstat_hourly_days\(\) \{.*?^\}\n", inst, re.M | re.S)
+    check(m and m.group(0) == fn, "installer vnstat_hourly_days == postinst's (one implementation)")
+    sp = inst[inst.index("\nstep_post() {"):inst.index("\nstep_agent() {")]
+    check('info "$(vnstat_hourly_days)"' in sp, "installer step_post runs vnstat_hourly_days")
+    d = tempfile.mkdtemp(prefix="pkg-vnh-")
+    try:
+        fakebin(d, {"systemctl": FAKE})
+        conf = d + "/vnstat.conf"
+
+        def go(text, mode=0o644):
+            if text is None:
+                if os.path.exists(conf):
+                    os.unlink(conf)
+            else:
+                with open(conf, "w") as f:
+                    f.write(text)
+                os.chmod(conf, mode)
+            rc, calls, out, err = bash_run(d, fn + 'vnstat_hourly_days "%s"\n' % conf)
+            new = open(conf).read() if os.path.exists(conf) else None
+            return rc, calls, out.strip(), new
+
+        rc, calls, out, new = go(VNH_DEFAULT, 0o640)
+        check(rc == 0 and "\nHourlyDays 14\n" in new and ";HourlyDays" not in new and new.count("HourlyDays") == 1
+              and new.replace("HourlyDays 14", ";HourlyDays      4") == VNH_DEFAULT,
+              "commented default -> HourlyDays 14, nothing else changed")
+        check(calls == ["try-restart vnstat.service"] and "now 14 days" in out, "changed -> vnstat restarted once (%s)" % calls)
+        check(oct(os.stat(conf).st_mode & 0o777) == "0o640", "file mode kept")
+        rc, calls, out, new2 = go(new, 0o640)
+        check(rc == 0 and new2 == new and calls == [] and "kept at HourlyDays 14" in out, "idempotent: second run changes nothing")
+        for cur, keep in (("2", False), ("13", False), ("14", True), ("30", True), ("-1", True), ("0", True)):
+            rc, calls, out, new = go(VNH_DEFAULT.replace(";HourlyDays      4", "HourlyDays %s" % cur))
+            if keep:
+                check(rc == 0 and "HourlyDays %s\n" % cur in new and calls == [],
+                      "admin value %s kept, no restart (%s)" % (cur, out))
+            else:
+                check(rc == 0 and "\nHourlyDays 14\n" in new and "HourlyDays %s\n" % cur not in new
+                      and calls == ["try-restart vnstat.service"], "lower value %s -> 14 + restart" % cur)
+        rc, calls, out, new = go("  HourlyDays\t7\n")
+        check("  HourlyDays 14" in new and calls, "indented / tab-separated value raised")
+        rc, calls, out, new = go("# minimal\n;DailyDays 62\n")
+        check(new.endswith("HourlyDays 14\n") and new.startswith("# minimal\n;DailyDays 62\n") and calls,
+              "no HourlyDays line at all -> appended")
+        rc, calls, out, new = go(None)
+        check(rc == 0 and new is None and calls == [] and "not installed" in out, "no vnstat.conf: nothing created")
+        rc, calls, out, new = go("HourlyDays abc\n")
+        check(rc == 0 and new == "HourlyDays abc\n" and calls == [], "unparsable value left alone")
+        check(not [x for x in os.listdir(d) if ".tuxwall." in x], "no temp files left")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def t_ookla_optin():
     body = SRC.split('case "$1" in\n  configure)', 1)[1]
     step = body[body.index('step 17 "'):body.index("# optional extras, only when they are missing")]
@@ -2188,6 +2255,7 @@ def main():
     t_kea_retry()
     t_wait_lan()
     t_vnstat_track()
+    t_vnstat_hourly()
     t_ookla_optin()
     print("pkg_scripts_check: %d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)

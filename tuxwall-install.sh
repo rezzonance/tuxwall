@@ -1694,6 +1694,8 @@ PY
             warn "Could not record interface roles yet; the dashboard creates /etc/tuxwall/interfaces.json on first use."
         fi
     fi
+    # same as the package's postinst (an older --source deb package lacks it)
+    info "$(vnstat_hourly_days)"
 }
 
 step_agent() {
@@ -1738,6 +1740,37 @@ step_harden() {
         if [[ -e $f ]]; then chmod 600 "$f"; fi
     done
     ok "Secrets in /etc/tuxwall readable by root only"
+}
+
+# vnstat keeps 4 days of hourly data by default; Bandwidth > Interfaces' 7 d
+# range wants hourly points, so keep 14 days (3.5.0). Only a setting that is
+# still the commented default (";HourlyDays 4") or a lower number is raised;
+# an admin's higher value, -1 (unlimited) and 0 (disabled) stay. vnstat is
+# restarted only when the file changed. Never installs vnstat, never fails.
+vnstat_hourly_days() {      # vnstat_hourly_days [CONF] [DAYS] -> one status line
+  local conf=${1:-/etc/vnstat.conf} want=${2:-14} cur tmp
+  [[ -f $conf ]] || { echo "vnstat: not installed (hourly history unchanged)"; return 0; }
+  cur="$(awk '/^[[:space:]]*HourlyDays[[:space:]]/ {v=$2} END {print v}' "$conf" 2>/dev/null)"
+  if [[ -n $cur ]]; then
+    if ! [[ $cur =~ ^-?[0-9]+$ ]] || (( cur == -1 || cur == 0 || cur >= want )); then
+      echo "vnstat: hourly history kept at HourlyDays $cur"; return 0
+    fi
+  fi
+  tmp="$(mktemp "$conf.tuxwall.XXXXXX" 2>/dev/null)" || { echo "vnstat: $conf not writable, left alone"; return 0; }
+  if [[ -n $cur ]]; then
+    sed -E "s/^([[:space:]]*)HourlyDays[[:space:]]+[0-9]+/\1HourlyDays $want/" "$conf" >"$tmp"
+  elif grep -qE '^[[:space:]]*[;#][[:space:]]*HourlyDays([[:space:]]|$)' "$conf"; then
+    awk -v w="$want" '!done && /^[[:space:]]*[;#][[:space:]]*HourlyDays([[:space:]]|$)/ {print "HourlyDays " w; done=1; next} {print}' "$conf" >"$tmp"
+  else
+    { cat "$conf"; printf '\n# TuxWall: hourly history for the 7-day bandwidth graph\nHourlyDays %s\n' "$want"; } >"$tmp"
+  fi
+  if [[ ! -s $tmp ]] || cmp -s "$tmp" "$conf"; then rm -f "$tmp"; echo "vnstat: hourly history unchanged"; return 0; fi
+  chmod --reference="$conf" "$tmp" 2>/dev/null || chmod 644 "$tmp"
+  chown --reference="$conf" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$conf" || { rm -f "$tmp"; echo "vnstat: could not update $conf"; return 0; }
+  systemctl try-restart vnstat.service >/dev/null 2>&1 || true
+  echo "vnstat: hourly history now $want days (was ${cur:-the default})"
+  return 0
 }
 
 step_extras() {
