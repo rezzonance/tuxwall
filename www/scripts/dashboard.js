@@ -3061,8 +3061,8 @@
   // Stacked by source (firewall / CrowdSec / IDS / honeypot) from
   // GET /api/security/hits?range=live|1h|24h|7d. Spikes: a bucket at least 3x
   // the trailing median and above a small floor. Clicking a bucket of the last
-  // 24 h opens Security > Timeline filtered to that source (the timeline has no
-  // time filter; it lists the last 24 h, newest first).
+  // 24 h opens Security > Timeline filtered to that bucket's time window and
+  // source (the timeline's From-To filter).
   const SEC_HITS_RANGES = {
     live: { label: "Live", sub: "Last 10 minutes · 10 s buckets", ttl: 0, floor: 12 },
     "1h": { label: "1 h", sub: "Last hour · 1 min buckets", ttl: 30000, floor: 25 },
@@ -3094,7 +3094,8 @@
           row.forEach((v, k) => { if (!secHits.chart.isHidden(d.keys[k].id) && (best < 0 || v > row[best])) best = k; });
           src = best >= 0 ? d.keys[best].id : null;
         }
-        document.dispatchEvent(new CustomEvent("tw:timeline-focus", { detail: { src: SEC_SRC_TIMELINE[src] || "" } }));
+        // exactly this bucket's time window + source
+        document.dispatchEvent(new CustomEvent("tw:timeline-focus", { detail: { src: SEC_SRC_TIMELINE[src] || "", from: d.t[i], to: d.t[i] + d.step } }));
         setSecTab("timeline");
       },
     });
@@ -3220,7 +3221,7 @@
       `<div class="twc-tip-total"><b>${esc(formatNumber(total))}</b> hit${total === 1 ? "" : "s"}${spike ? ' <span class="twc-tip-spike">spike</span>' : ""}</div>` +
       rows +
       (top ? `<div class="twc-tip-top">Top source <span class="mono">${esc(top[0])}</span>${top[1] && top[1] !== "??" ? " " + flagEmoji(top[1]) : ""}${top[2] ? " " + esc(top[2]) : ""} · ${esc(formatNumber(top[3]))}</div>` : "") +
-      (clickable && total ? '<div class="twc-tip-hint">Click to open the threat timeline</div>' : "");
+      (clickable && total ? '<div class="twc-tip-hint">Click to see these events in the timeline</div>' : "");
   }
 
   function renderSecurity(d) {

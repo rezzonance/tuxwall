@@ -19,6 +19,7 @@ opencanary.log / nft counter parsers and the incremental tail follower
 (partial lines, rotation, truncation). Endpoints: viewer-readable, 401
 without a session, range parameter validated, response shapes.
 """
+import datetime
 import json
 import os
 import stat
@@ -367,6 +368,51 @@ check(r.status == 200 and r.json["available"] and {i["name"] for i in r.json["in
 check(all(len(p) == 4 for i in r.json["interfaces"] for p in i["points"]), "bandwidth history: [t, dur, rx, tx] points")
 r = H.request("GET", "/api/bandwidth/history?range=%3Bid", role="admin")
 check(r.json["range"] == "24h", "bandwidth history: unknown range -> 24h")
+
+# ── Security > Timeline time filter (3.5.0): ?since=&until= on /api/security + /api/security/suricata ──
+now_ = time.time()
+mon_ = M.SecurityMonitor()
+for k_ in range(300):     # one block every 60 s for the last 5 h
+    mon_.events.append({"ts": now_ - 18000 + k_ * 60, "src": "203.0.113.%d" % (k_ % 200 + 1), "port": 22, "proto": "TCP"})
+M._SECURITY = mon_
+w0, w1 = int(now_ - 3600), int(now_ - 2700)           # one 15 min bucket an hour ago
+r = H.request("GET", "/api/security?since=%d&until=%d" % (w0, w1), role="viewer")
+evs = r.json.get("events") or []
+check(r.status == 200 and evs and all(w0 <= e["ts"] < w1 for e in evs) and len(evs) == r.json["count"] == 15
+      and evs == sorted(evs, key=lambda e: -e["ts"]), "timeline window: exactly the bucket's firewall blocks, newest first (%s)" % len(evs))
+check(r.json["complete"] is True and r.json["truncated"] is False, "timeline window: complete, not truncated")
+r = H.request("GET", "/api/security", role="viewer")
+check(r.status == 200 and len(r.json["events"]) == 50 and "series" in r.json, "no window: the snapshot as before")
+mon_.events.clear()
+for k_ in range(M.SECURITY_MAX_EVENTS):    # a busy router: the newest 400 cover only the last ~7 min
+    mon_.events.append({"ts": now_ - 400 + k_, "src": "203.0.113.9", "port": 23, "proto": "TCP"})
+r = H.request("GET", "/api/security?since=%d&until=%d" % (now_ - 900, now_ + 1), role="viewer")
+check(r.json["complete"] is False and r.json["oldest_kept"] > now_ - 900 and r.json["truncated"] is True
+      and len(r.json["events"]) == M.SECURITY_WINDOW_EVENTS, "timeline window: busy router -> partial + capped at 200, flagged")
+for q_, why in (("since=%d" % w0, "since alone"), ("until=%d" % w1, "until alone"), ("since=abc&until=1", "not a number"),
+                ("since=%d&until=%d" % (w1, w0), "until before since"), ("since=%d&until=%d" % (w0, w0), "empty window"),
+                ("since=%d&until=%d" % (now_ - 90000, now_), "longer than 24 h"),
+                ("since=%d&until=%d" % (now_ - 9 * 86400, now_ - 9 * 86400 + 60), "older than 48 h"),
+                ("since=%d&until=%d" % (now_ + 3600, now_ + 7200), "in the future"),
+                ("since=nan&until=inf", "nan / inf"), ("since=1e400&until=1e401", "overflow"),
+                ("since=" + "1" * 30 + "&until=2", "too long")):
+    for path_ in ("/api/security", "/api/security/suricata"):
+        r = H.request("GET", "%s?%s" % (path_, q_), role="viewer")
+        check(r.status == 400 and not r.json.get("ok"), "%s window refused: %s (%s)" % (path_, why, r.status))
+r = H.request("GET", "/api/security?since=%d&until=%d" % (w0, w1))
+check(r.status == 401, "timeline window: 401 without a session")
+with open(M.SURICATA_EVE_LOG, "w") as f:
+    for k_ in range(120):
+        ts_ = datetime.datetime.fromtimestamp(now_ - 7200 + k_ * 60, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000+0000")
+        f.write(json.dumps({"timestamp": ts_, "event_type": "alert", "src_ip": "198.51.100.7", "dest_ip": "192.0.2.1",
+                            "alert": {"signature": "ET TEST %d" % k_, "signature_id": k_, "severity": 2}}) + "\n")
+r = H.request("GET", "/api/security/suricata?since=%d&until=%d" % (w0, w1), role="viewer")
+al = r.json.get("alerts") or []
+check(r.status == 200 and len(al) == 15 and all(w0 <= a["ts"] < w1 for a in al) and r.json["count"] == 15,
+      "timeline window: exactly the bucket's IDS alerts (%s %s)" % (len(al), {k_: v_ for k_, v_ in r.json.items() if k_ != "alerts"}))
+r = H.request("GET", "/api/security/suricata", role="viewer")
+check(r.status == 200 and len(r.json["alerts"]) == 30 and "top" in r.json, "suricata without a window: newest 30 + top, as before")
+
 import route_policy  # noqa: E402
 check("GET /api/security/hits" in route_policy.VIEWER_OK and "GET /api/bandwidth/history" in route_policy.VIEWER_OK,
       "route_policy: both endpoints classified viewer-readable")

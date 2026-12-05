@@ -4171,6 +4171,42 @@ PRIVATE_SRC_RE = re.compile(
 )
 
 
+# Security > Timeline time filter (3.5.0): ?since=&until= (epoch seconds) on
+# /api/security (firewall blocks) and /api/security/suricata (IDS alerts)
+# return that window's events instead of the newest ones. Bounded: both
+# given, since < until, at most SECURITY_WINDOW_MAX long, inside the last
+# SECURITY_WINDOW_AGE (what the sources keep), at most
+# SECURITY_WINDOW_EVENTS events (newest first, "truncated" when cut).
+SECURITY_WINDOW_MAX = 86400
+SECURITY_WINDOW_AGE = 2 * 86400
+SECURITY_WINDOW_EVENTS = 200
+
+
+def security_window(qs, now=None):
+    """-> (since, until) or None without the parameters; ValueError when bad."""
+    since, until = (qs.get("since") or [""])[0].strip(), (qs.get("until") or [""])[0].strip()
+    if not since and not until:
+        return None
+    if not since or not until:
+        raise ValueError("since and until go together")
+    if len(since) > 20 or len(until) > 20:
+        raise ValueError("since/until must be epoch seconds")
+    try:
+        a, b = float(since), float(until)
+    except ValueError:
+        raise ValueError("since/until must be epoch seconds")
+    if a != a or b != b or abs(a) == float("inf") or abs(b) == float("inf"):
+        raise ValueError("since/until must be epoch seconds")
+    now = time.time() if now is None else now
+    if b <= a:
+        raise ValueError("until must be after since")
+    if b - a > SECURITY_WINDOW_MAX:
+        raise ValueError("the window may span at most 24 hours")
+    if a < now - SECURITY_WINDOW_AGE or a > now + 300:
+        raise ValueError("since must be within the last 48 hours")
+    return a, b
+
+
 class SecurityMonitor:
     def __init__(self, interval=SECURITY_POLL_INTERVAL):
         self.interval = interval
@@ -4394,6 +4430,17 @@ class SecurityMonitor:
                 a["hits"] += e["count"]
                 a["sources"] += 1
         return sorted(agg.values(), key=lambda a: (-a["hits"], a["iso"]))[:limit]
+
+    def window_events(self, since, until):
+        """Firewall blocks in [since, until), newest first (bounded)."""
+        with self.lock:
+            evs = [e for e in self.events if since <= e["ts"] < until]
+            oldest = self.events[0]["ts"] if self.events else None
+        evs.reverse()
+        return {"ok": True, "since": since, "until": until, "events": evs[:SECURITY_WINDOW_EVENTS],
+                "count": len(evs), "truncated": len(evs) > SECURITY_WINDOW_EVENTS,
+                # only the newest SECURITY_MAX_EVENTS blocks are kept: older parts of a window are missing
+                "oldest_kept": oldest, "complete": oldest is not None and (oldest <= since or len(self.events) < SECURITY_MAX_EVENTS)}
 
     def snapshot(self):
         with self.lock:
@@ -8066,8 +8113,10 @@ def _suricata_tail_lines():
     return lines
 
 
-def build_suricata():
-    """Recent Suricata signature alerts read from eve.json (IDS mode).
+def build_suricata(window=None):
+    """Recent Suricata signature alerts read from eve.json (IDS mode);
+    window=(since, until): only that window's alerts (up to
+    SECURITY_WINDOW_EVENTS instead of the newest 30).
 
     Suricata runs as a passive sensor: it inspects a copy of each packet via
     af-packet and never sits in the forwarding path, so there is no throughput
@@ -8110,6 +8159,12 @@ def build_suricata():
             "proto": (ev.get("proto") or "").upper(),
         })
     alerts.sort(key=lambda a: a["ts"], reverse=True)
+    if window:
+        win = [a for a in alerts if window[0] <= a["ts"] < window[1]]
+        return {"ok": True, "enabled": True, "since": window[0], "until": window[1], "count": len(win),
+                "alerts": win[:SECURITY_WINDOW_EVENTS], "truncated": len(win) > SECURITY_WINDOW_EVENTS,
+                # eve.json is read from its last SURICATA_TAIL_BYTES, alerts of the last SURICATA_WINDOW
+                "oldest_kept": alerts[-1]["ts"] if alerts else None}
 
     top = {}
     for a in alerts:
@@ -20466,7 +20521,14 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(code, res)
         elif path == "/api/security":
-            self._send(200, get_security_monitor().snapshot())
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            try:
+                win = security_window(qs)
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
+                return
+            mon = get_security_monitor()
+            self._send(200, mon.window_events(*win) if win else mon.snapshot())
         elif path == "/api/security/hits":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._send(200, security_hits_view((qs.get("range") or ["live"])[0]))
@@ -20483,7 +20545,13 @@ class Handler(BaseHTTPRequestHandler):
             model = (qs.get("model") or [None])[0]
             self._send(200, ai_security_summary(model))
         elif path == "/api/security/suricata":
-            self._send(200, build_suricata())
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            try:
+                win = security_window(qs)
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
+                return
+            self._send(200, build_suricata(win))
         elif path == "/api/security/suricata/suppress":
             self._send(*build_suricata_suppress())
         elif path == "/api/security/zeek":

@@ -209,6 +209,18 @@ body.light-theme .tw-netmap { --nm-node: color-mix(in srgb, var(--card, #fff) 94
 .tl-desc { margin: 0; font-size: 13px; max-width: 640px; }
 .tl-summary { font-size: 12.5px; color: var(--muted); }
 .tl-summary b { color: var(--text); font-family: var(--tw-font-data, inherit); }
+/* time filter (3.5.0): under the summary, so the head does not grow */
+.tl-head-r { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.tl-time { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12.5px; }
+.tl-time .tl-range { min-width: 0; width: auto; }
+.tl-time .tl-dt {
+  font: inherit; font-size: 12.5px; color: var(--text); padding: 3px 6px; min-height: 30px;
+  border: 1px solid var(--tw-card-border, var(--border)); border-radius: 8px; background: var(--card);
+}
+.tl-time .tl-dt:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tl-time-err { color: var(--red, #ef4444); font-size: 12px; }
+.tl-time-err:empty { display: none; }
+.tl-partial { margin: 8px 0 4px; }
 .tl-filters {
   display: flex;
   flex-wrap: wrap;
@@ -368,6 +380,8 @@ body.light-theme .tw-netmap { --nm-node: color-mix(in srgb, var(--card, #fff) 94
 @media (max-width: 720px) {
   .tw-timeline { padding: 14px 12px !important; }
   .tl-group-toggle { margin-left: 0; }
+  .tl-head-r { align-items: flex-start; }
+  .tl-time { justify-content: flex-start; }
   .tl-row {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "when count" "main main";

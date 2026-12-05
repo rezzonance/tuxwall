@@ -72,7 +72,8 @@ UI consistency pass (Dec 2026), so drift can't come back:
 3.5.0 Ookla's terms dialog (#sqm-ookla-modal: EULA + privacy links, "I
   accept" tw-check, admin only, POST /api/sqm/ookla/accept) before the Ookla
   engine is used; Line speed asks first ("Run a line-speed test?"), With
-  shaping starts directly.
+  shaping starts directly; Security > Timeline time filter (range / From-To,
+  ?since=&until=) and a Hits bucket click opens exactly its window + source.
 
     python3 tools/ui_structure_check.py
 """
@@ -317,7 +318,7 @@ def shaping_checks(t, html, dash):
 
 
 def ookla_timeline_checks(t, html, dash):
-    """3.5.0: Ookla's terms dialog, the line-speed confirm."""
+    """3.5.0: Ookla's terms dialog, the line-speed confirm, the Timeline time filter + Hits click."""
     ids = t.ids
     m = ids.get("sqm-ookla-modal")
     check(m is not None and "modal" in m.cls() and "hidden" in m.attrs, "index.html: #sqm-ookla-modal in the dialog family")
@@ -346,6 +347,18 @@ def ookla_timeline_checks(t, html, dash):
           "dashboard.js: Line speed asks first (twConfirm: Run a line-speed test? / Cancel / Run test); With shaping starts directly")
     check(dash.count("SQM_LINE_CONFIRM") == 2 and "Run a bufferbloat test with shaping on" not in dash,
           "dashboard.js: no confirm for With shaping")
+    # Security > Timeline time filter + Hits over time click
+    nm = read(os.path.join(ROOT, "www", "scripts", "netmap.js"))
+    check('<select class="tw-select tl-range" aria-label="Time range">' in nm and 'data-dt="from"' in nm and 'data-dt="to"' in nm
+          and 'type="datetime-local"' in nm, "netmap.js: Timeline time filter (range select + From/To)")
+    check('"?since=" + Math.floor(tl.from) + "&until=" + Math.ceil(tl.to)' in nm and 'get("/api/security" + qs, 20000)' in nm
+          and 'get("/api/security/suricata" + qs, 20000)' in nm, "netmap.js: a window asks the API (?since=&until=)")
+    check("e.ts >= win[0] && e.ts < win[1]" in nm, "netmap.js: every source filtered to the window")
+    check("if (d.from && d.to) tlSetWindow(d.from, d.to);" in nm, "netmap.js: tw:timeline-focus takes the bucket's window")
+    check('detail: { src: SEC_SRC_TIMELINE[src] || "", from: d.t[i], to: d.t[i] + d.step }' in dash,
+          "dashboard.js: a clicked Hits bucket opens the Timeline on exactly its time window + source")
+    css = read(os.path.join(CSS_DIR, "netmap.css"))
+    check(".tl-head-r" in css and ".tl-time" in css, "netmap.css: time filter in the card head (no extra row)")
 
 
 def consistency_checks(t, html):

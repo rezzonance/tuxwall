@@ -506,30 +506,62 @@
     { id: "tripwire", label: "Tripwire" }, { id: "firewall", label: "Firewall" },
     { id: "incident", label: "Incidents" }
   ];
+  // Time filter (3.5.0): the last 24 h / 6 h / 1 h, or a From-To window
+  // (a clicked Hits-over-time bucket sets one). A window asks the API for
+  // its firewall blocks and IDS alerts (?since=&until=); the other sources
+  // are filtered here.
+  var TL_RANGES = { "24h": 86400, "6h": 21600, "1h": 3600 };
+  var TL_WIN_AGE = 86400;      // windows inside the timeline's last 24 h
   var tl = {
     root: null, sev: {}, src: {}, group: true, open: {}, limit: 60, timer: 0, events: [],
-    loading: false, loadedAt: 0
+    loading: false, loadedAt: 0, range: "24h", from: 0, to: 0, partial: ""
   };
   try {
     var saved = JSON.parse(localStorage.getItem("tw.timeline") || "{}");
     // Default to medium+ so low-severity firewall noise doesn't bury real events
     tl.sev = saved.sev || { critical: true, high: true, medium: true }; tl.src = saved.src || {}; tl.group = saved.group !== false;
+    if (TL_RANGES[saved.range]) tl.range = saved.range;
   } catch (_) { }
   function saveTl() {
-    try { localStorage.setItem("tw.timeline", JSON.stringify({ sev: tl.sev, src: tl.src, group: tl.group })); } catch (_) { }
+    try {
+      localStorage.setItem("tw.timeline", JSON.stringify({ sev: tl.sev, src: tl.src, group: tl.group, range: TL_RANGES[tl.range] ? tl.range : "24h" }));
+    } catch (_) { }
+  }
+  function tlCustom() { return tl.range === "custom" && tl.from > 0 && tl.to > tl.from; }
+  function tlWindow() {
+    if (tlCustom()) return [tl.from, tl.to];
+    var now = Date.now() / 1000;
+    return [now - (TL_RANGES[tl.range] || 86400), now + 300];
+  }
+  function tlQS() { return tlCustom() ? "?since=" + Math.floor(tl.from) + "&until=" + Math.ceil(tl.to) : ""; }
+  // set a window (epoch s); clamped to the last 24 h, at most 24 h long
+  function tlSetWindow(from, to) {
+    var now = Date.now() / 1000;
+    from = Math.max(now - TL_WIN_AGE, +from || 0);
+    to = Math.min(now + 60, +to || 0);
+    if (!(to > from)) return false;
+    tl.range = "custom"; tl.from = from; tl.to = to; tl.limit = 60;
+    return true;
   }
 
   function collect() {
     var ev = [];
-    var cutoff = Date.now() / 1000 - 86400;
+    var win = tlWindow(), qs = tlQS();
     var geo = {};
     var sec = data("/api/security") || {};
     (sec.by_ip || []).forEach(function (r) { geo[r.ip] = r; });
-    (sec.events || []).forEach(function (e) {
+    var secW = qs ? data("/api/security" + qs) || {} : sec;
+    var surW = qs ? data("/api/security/suricata" + qs) || {} : null;
+    tl.partial = qs && secW.complete === false && secW.oldest_kept && secW.oldest_kept > win[0]
+      ? "Firewall blocks before " + new Date(secW.oldest_kept * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) +
+        " are no longer kept in memory (the newest 400) - Hits over time still counts them."
+      : "";
+    if (qs && (secW.truncated || (surW && surW.truncated))) tl.partial += (tl.partial ? " " : "") + "Showing the newest 200 per source in this window.";
+    (secW.events || []).forEach(function (e) {
       if (e.src && !geo[e.src]) geo[e.src] = { iso: e.iso, country: e.country, city: e.city };
       ev.push({ ts: e.ts, src: "firewall", sev: "low", ip: e.src, title: "Blocked inbound " + (e.port || e.proto || ""), detail: "" });
     });
-    var sur = data("/api/security/suricata") || {};
+    var sur = surW || data("/api/security/suricata") || {};
     (sur.alerts || []).forEach(function (a) {
       var s = String(a.severity || "").toLowerCase();
       var ip = a.src && isPrivate(a.src) && a.dst && !isPrivate(a.dst) ? a.src : a.src;
@@ -595,7 +627,7 @@
     });
     tl.geo = geo;
     tl.banned = cs.banned || {};
-    tl.events = ev.filter(function (e) { return e.ts && e.ts >= cutoff; }).sort(function (a, b) { return b.ts - a.ts; });
+    tl.events = ev.filter(function (e) { return e.ts && e.ts >= win[0] && e.ts < win[1]; }).sort(function (a, b) { return b.ts - a.ts; });
   }
 
   function filtered() {
@@ -640,6 +672,54 @@
     return '<span class="tl-src src-' + id + '">' + esc(s ? s.label : id) + "</span>";
   }
 
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function dtLocal(ts) {
+    var d = new Date(ts * 1000);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + "T" + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+  function hm(ts) { return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+  function tlWinLabel() {
+    if (!tlCustom()) return "last " + tl.range.replace("h", " h");
+    return (new Date(tl.from * 1000).toDateString() === new Date().toDateString() ? "" : new Date(tl.from * 1000).toLocaleDateString([], { month: "short", day: "numeric" }) + " ") +
+      hm(tl.from) + "–" + hm(tl.to);
+  }
+  // the Time controls live in the card head (built once, so typing in them survives the 5 s re-render)
+  function syncTime() {
+    var box = tl.root && tl.root.querySelector(".tl-time");
+    if (!box) return;
+    var sel = box.querySelector(".tl-range");
+    if (document.activeElement !== sel) sel.value = tlCustom() ? "custom" : tl.range;
+    var custom = tl.range === "custom";
+    box.querySelectorAll(".tl-win").forEach(function (x) { x.hidden = !custom; });
+    var now = Date.now() / 1000;
+    ["from", "to"].forEach(function (k) {
+      var inp = box.querySelector('[data-dt="' + k + '"]');
+      inp.min = dtLocal(now - TL_WIN_AGE); inp.max = dtLocal(now + 60);
+      if (document.activeElement !== inp && tlCustom()) inp.value = dtLocal(k === "from" ? tl.from : tl.to);
+    });
+  }
+  function onTimeChange(e) {
+    var t = e.target;
+    if (t.classList.contains("tl-range")) {
+      if (t.value === "custom") {
+        if (!tlCustom()) { var now = Date.now() / 1000; tlSetWindow(now - 3600, now); }
+        tl.range = "custom";
+      } else if (TL_RANGES[t.value]) { tl.range = t.value; tl.from = tl.to = 0; }
+      saveTl();
+    } else if (t.hasAttribute("data-dt")) {
+      var box = tl.root.querySelector(".tl-time");
+      var f = Date.parse(box.querySelector('[data-dt="from"]').value) / 1000;
+      var to = Date.parse(box.querySelector('[data-dt="to"]').value) / 1000;
+      if (!(f > 0 && to > f)) { box.querySelector(".tl-time-err").textContent = "From must be before To"; return; }
+      box.querySelector(".tl-time-err").textContent = "";
+      if (to - f > TL_WIN_AGE) f = to - TL_WIN_AGE;
+      if (!tlSetWindow(f, to)) return;
+    } else return;
+    tl.limit = 60; tl.events = []; tl.partial = "";
+    renderTl();
+    tlLastLoad = 0; kick();
+  }
+
   function renderTl() {
     if (!tl.root) return;
     var all = tl.events;
@@ -660,10 +740,12 @@
     var sum = tl.root.querySelector(".tl-summary");
     var ips = {};
     all.forEach(function (e) { if (e.ip) ips[e.ip] = 1; });
-    sum.innerHTML = "<b>" + all.length + "</b> events · <b>" + Object.keys(ips).length + "</b> sources · last 24 h" +
+    sum.innerHTML = "<b>" + all.length + "</b> events · <b>" + Object.keys(ips).length + "</b> sources · " + esc(tlWinLabel()) +
       (tl.loadedAt ? ' · <span class="muted">updated ' + rel(tl.loadedAt / 1000) + "</span>" : "");
+    syncTime();
+    var partial = tl.partial ? '<p class="muted bl-note bl-note-sm tl-partial">' + esc(tl.partial) + "</p>" : "";
     if (!list.length) {
-      box.innerHTML = '<div class="tl-empty">' + (tl.loading ? "Loading security events…" : "No events match these filters.") + "</div>";
+      box.innerHTML = partial + '<div class="tl-empty">' + (tl.loading ? "Loading security events…" : "No events match these filters.") + "</div>";
       return;
     }
     var html = list.slice(0, tl.limit).map(function (s) {
@@ -699,6 +781,7 @@
           '<span class="tl-ev-text">' + esc(e.title) + (e.detail ? ' <span class="muted">' + esc(e.detail) + "</span>" : "") + "</span></div>";
       }).join("") + (s.events.length > 40 ? '<div class="tl-ev muted">+' + (s.events.length - 40) + " more</div>" : "") + "</div>";
     }).join("");
+    html = partial + html;
     if (list.length > tl.limit) html += '<button type="button" class="btn tl-more">Show ' + Math.min(60, list.length - tl.limit) + " more (" + (list.length - tl.limit) + " hidden)</button>";
     box.innerHTML = html;
   }
@@ -712,7 +795,9 @@
     if (tl.loading) return;
     tl.loading = true;
     if (!tl.events.length) renderTl();
+    var qs = tlQS();
     Promise.all([
+      qs ? get("/api/security" + qs, 20000) : null, qs ? get("/api/security/suricata" + qs, 20000) : null,
       get("/api/security", 20000), get("/api/security/suricata", 20000), get("/api/security/honeypot", 20000),
       get("/api/security/canary", 30000), get("/api/security/tripwire", 30000), get(TW_HIST, 30000), get("/api/incidents", 30000),
       get("/api/crowdsec", 300000)
@@ -731,7 +816,16 @@
       '<div class="card tw-timeline">' +
         '<div class="tl-head"><div><h2>Threat timeline</h2>' +
         '<p class="muted tl-desc">Suricata, CrowdSec, honeypot, canary, tripwire, firewall blocks and incidents in one stream — repeat offenders grouped into stories.</p></div>' +
-        '<div class="tl-summary"></div></div>' +
+        '<div class="tl-head-r"><div class="tl-summary"></div>' +
+          '<div class="tl-time" role="group" aria-label="Time filter">' +
+            '<select class="tw-select tl-range" aria-label="Time range">' +
+              '<option value="24h">Last 24 h</option><option value="6h">Last 6 h</option><option value="1h">Last 1 h</option>' +
+              '<option value="custom">From – to…</option></select>' +
+            '<input type="datetime-local" class="tl-dt tl-win" data-dt="from" step="60" aria-label="From" hidden>' +
+            '<span class="tl-win muted" aria-hidden="true" hidden>–</span>' +
+            '<input type="datetime-local" class="tl-dt tl-win" data-dt="to" step="60" aria-label="To" hidden>' +
+            '<span class="tl-time-err" role="alert"></span>' +
+          "</div></div></div>" +
         '<div class="tl-filters"></div>' +
         '<div class="tl-list" aria-live="polite"></div>' +
       "</div>";
@@ -767,7 +861,9 @@
     });
     tl.root.addEventListener("change", function (e) {
       if (e.target.closest(".tl-group-toggle")) { tl.group = e.target.checked; saveTl(); renderTl(); }
+      else if (e.target.closest(".tl-time")) onTimeChange(e);
     });
+    syncTime();
   }
 
   /* ==========================================================================
@@ -808,13 +904,18 @@
     document.addEventListener("click", function (e) {
       if (e.target.closest && e.target.closest('#sec-subtabs [data-sec-pane="timeline"]')) { tlLastLoad = 0; kick(); }
     });
-    // Security > Hits over time: a clicked bucket opens the timeline on its
-    // source (all severities; not saved as the user's own filter).
+    // Security > Hits over time: a clicked bucket opens the timeline on
+    // exactly its time window + source (all severities; not saved as the
+    // user's own filter).
     document.addEventListener("tw:timeline-focus", function (e) {
-      var src = e.detail && e.detail.src;
+      var d = e.detail || {};
+      var src = d.src;
       if (!SOURCES.some(function (s) { return s.id === src; })) return;
       tl.src = {}; tl.src[src] = true;
       tl.sev = {};
+      if (d.from && d.to) tlSetWindow(d.from, d.to);
+      tl.events = []; tl.partial = "";
+      buildTimeline();
       renderTl();
       tlLastLoad = 0; kick();
     });
