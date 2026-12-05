@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""tuxwall-kea-iface - let Kea serve a LAN port that comes up after Kea
+started (3.4.3).
+
+Kea opens its DHCP sockets when it starts (and while its socket retries
+last). A port that gets its cable or its address later - a spare OPT port
+plugged in days after the last Kea restart - gets no socket, so its devices
+get no IPv4 address until someone restarts Kea (the service health check
+raises "DHCP is not running on <port>").
+
+Run by networkd-dispatcher (routable.d hook 50-tuxwall-kea-iface) when an
+interface becomes routable. Only for an interface Kea serves
+(interfaces-config of /etc/kea/kea-dhcp4.conf; "*" = the DHCP roles of
+/etc/tuxwall/interfaces.json), never for the WAN, and only while
+kea-dhcp4-server is active:
+  1. wait up to SETTLE seconds for Kea's own socket (a Kea that is starting,
+     or its socket retries, may still open it); the signal is the service
+     health check's (svc_health.check_kea: Kea's packet socket, or UDP :67
+     with dhcp-socket-type "udp");
+  2. still none and the interface has its IPv4 address: ask Kea to reload
+     its configuration over its control socket ("config-reload" re-detects
+     the interfaces and reopens the sockets; leases and the running process
+     stay), else - no control socket, an error, or still no socket after
+     RELOAD_WAIT - `systemctl reload-or-restart kea-dhcp4-server`;
+  3. at most once per interface per DEBOUNCE seconds (state in STATE_DIR),
+     one instance at a time (several ports coming up together: one reload).
+One line goes to the journal when it acts or skips. Exit 0 always.
+
+Usage: tuxwall-kea-iface IFACE [--dry-run]
+"""
+import fcntl
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import syslog
+import time
+
+sys.dont_write_bytecode = True   # root never leaves __pycache__ in the web root
+
+INCLUDES = "/var/www/html/includes"
+STATE_DIR = "/run/tuxwall-kea-iface"
+KEA_UNIT = "kea-dhcp4-server"
+KEA_SOCKET_DIR = "/run/kea"
+DEBOUNCE = 60
+SETTLE = 10
+RELOAD_WAIT = 10
+RESTART_WAIT = 20
+IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,14}$")
+
+
+def _svc_health():
+    if INCLUDES not in sys.path:
+        sys.path.insert(0, INCLUDES)
+    import svc_health
+    return svc_health
+
+
+class Env:
+    """Every system access; tools/kea_iface_check.py replaces it."""
+
+    def __init__(self, health=None):
+        self.h = health or _svc_health()
+        self.health_env = self.h.Env()
+
+    def kea_state(self):
+        return self.health_env.unit(self.h.KEA_UNIT)
+
+    def socket_status(self, iface):
+        """svc_health's view of the interface: "ok", "fail", "info" (no
+        carrier / missing) or "none" (Kea does not serve it)."""
+        report = []
+        self.h.check_kea(self.health_env, {"active": "active"}, report)
+        for r in report:
+            if r["check"] == "dhcp" and r["target"] == iface:
+                return r["status"]
+        return "none"
+
+    def targets(self):
+        roles = self.h.roles_from_interfaces_json(self.health_env.interfaces_json())
+        ifaces, _stype = self.h.kea_targets(self.health_env.kea_conf(), roles)
+        return ifaces
+
+    def kea_conf(self):
+        return self.health_env.kea_conf()
+
+    def wan_devices(self):
+        out = set()
+        data = self.health_env.interfaces_json()
+        wan = data.get("wan") if isinstance(data, dict) else None
+        if isinstance(wan, dict) and wan.get("device"):
+            out.add(str(wan["device"]))
+        for fam in ("-4", "-6"):
+            text = self.run(["ip", fam, "route", "show", "default"])
+            for line in text.splitlines():
+                parts = line.split()
+                if "dev" in parts and parts.index("dev") + 1 < len(parts):
+                    out.add(parts[parts.index("dev") + 1])
+        return out
+
+    def has_ipv4(self, iface):
+        v4 = self.h.addr_map(self.health_env.ip_addr())["v4"]
+        return bool(v4.get(iface))
+
+    def run(self, args, timeout=30):
+        try:
+            return subprocess.run(args, capture_output=True, text=True, timeout=timeout).stdout
+        except Exception:
+            return ""
+
+    def systemctl(self, *args):
+        try:
+            return subprocess.run(["systemctl"] + list(args), capture_output=True, text=True,
+                                  timeout=60).returncode
+        except Exception:
+            return 1
+
+    def kea_command(self, path, command):
+        """-> Kea's answer (dict) or raises OSError/ValueError."""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(15)
+            s.connect(path)
+            s.sendall(json.dumps({"command": command}).encode())
+            buf = b""
+            while len(buf) < 1 << 20:
+                chunk = s.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                try:
+                    return _answer(json.loads(buf.decode()))
+                except ValueError:
+                    continue
+            return _answer(json.loads(buf.decode()))
+        finally:
+            s.close()
+
+    def now(self):
+        return time.time()
+
+    def sleep(self, s):
+        time.sleep(s)
+
+    def log(self, line):
+        try:
+            syslog.openlog("tuxwall-kea-iface", 0, syslog.LOG_DAEMON)
+            syslog.syslog(syslog.LOG_NOTICE, line)
+        except Exception:
+            pass
+        print(line)
+
+    def lock(self, state_dir):
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(state_dir, "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def last_attempt(self, state_dir, iface):
+        try:
+            with open(os.path.join(state_dir, iface)) as f:
+                return float(f.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0.0
+
+    def mark_attempt(self, state_dir, iface, when):
+        try:
+            os.makedirs(state_dir, mode=0o700, exist_ok=True)
+            with open(os.path.join(state_dir, iface), "w") as f:
+                f.write("%.0f\n" % when)
+        except OSError:
+            pass
+
+
+def _answer(data):
+    if isinstance(data, list):           # the Control Agent wraps answers in a list
+        data = data[0] if data else {}
+    if not isinstance(data, dict):
+        raise ValueError("not a Kea answer")
+    return data
+
+
+def control_socket(kea):
+    """The unix control socket path from kea-dhcp4.conf, or ""."""
+    d4 = (kea or {}).get("Dhcp4") if isinstance(kea, dict) else None
+    d4 = d4 if isinstance(d4, dict) else {}
+    cands = []
+    if isinstance(d4.get("control-socket"), dict):
+        cands.append(d4["control-socket"])
+    if isinstance(d4.get("control-sockets"), list):
+        cands.extend(c for c in d4["control-sockets"] if isinstance(c, dict))
+    for c in cands:
+        if str(c.get("socket-type") or "unix") != "unix":
+            continue
+        name = str(c.get("socket-name") or "")
+        if not name:
+            continue
+        return name if name.startswith("/") else os.path.join(KEA_SOCKET_DIR, name)
+    return ""
+
+
+def wait_socket(env, iface, seconds):
+    """Poll once a second -> last status ("ok" ends early)."""
+    status = env.socket_status(iface)
+    waited = 0
+    while status == "fail" and waited < seconds:
+        env.sleep(1)
+        waited += 1
+        status = env.socket_status(iface)
+    return status
+
+
+def handle(iface, env, dry=False, state_dir=STATE_DIR):
+    """-> short result word (for tests): not-served, wan, kea-inactive, ok,
+    no-carrier, no-address, debounced, would-reload, reloaded, restarted,
+    failed."""
+    if iface not in env.targets():
+        return "not-served"
+    if iface in env.wan_devices():
+        return "wan"
+    if env.kea_state().get("active") != "active":
+        return "kea-inactive"               # its next start opens the sockets
+    fd = env.lock(state_dir)
+    try:
+        status = wait_socket(env, iface, SETTLE)
+        if status in ("ok", "none"):
+            return "ok"
+        if status == "info":
+            return "no-carrier"
+        if not env.has_ipv4(iface):
+            env.log("%s: up, but without its IPv4 address - Kea cannot serve it yet" % iface)
+            return "no-address"
+        now = env.now()
+        last = env.last_attempt(state_dir, iface)
+        if last and now - last < DEBOUNCE:
+            env.log("%s: Kea still has no DHCP socket on it; asked %d s ago, not again yet" % (iface, now - last))
+            return "debounced"
+        if dry:
+            print("tuxwall-kea-iface: would ask Kea to reopen its sockets for %s" % iface)
+            return "would-reload"
+        env.mark_attempt(state_dir, iface, now)
+        path = control_socket(env.kea_conf())
+        why = "no control socket configured"
+        if path:
+            try:
+                ans = env.kea_command(path, "config-reload")
+                if ans.get("result") == 0:
+                    if wait_socket(env, iface, RELOAD_WAIT) == "ok":
+                        env.log("%s came up after Kea started: Kea reloaded its configuration "
+                                "(config-reload) and serves DHCP on it now" % iface)
+                        return "reloaded"
+                    why = "config-reload did not open a socket on it"
+                else:
+                    why = "config-reload answered %s" % str(ans.get("text") or ans.get("result"))[:120]
+            except (OSError, ValueError) as exc:
+                why = "control socket: %s" % str(exc)[:120]
+        rc = env.systemctl("reload-or-restart", KEA_UNIT)
+        status = wait_socket(env, iface, RESTART_WAIT) if rc == 0 else "fail"
+        if status == "ok":
+            env.log("%s came up after Kea started (%s): restarted %s, it serves DHCP on it now"
+                    % (iface, why, KEA_UNIT))
+            return "restarted"
+        env.log("%s came up after Kea started (%s); systemctl reload-or-restart %s %s, still no DHCP "
+                "socket on it - see journalctl -u %s" % (iface, why, KEA_UNIT,
+                                                         "ran" if rc == 0 else "failed (rc %d)" % rc, KEA_UNIT))
+        return "failed"
+    finally:
+        try:
+            os.close(fd)
+        except (OSError, TypeError):
+            pass
+
+
+def main(argv):
+    args = [a for a in argv if not a.startswith("--")]
+    dry = "--dry-run" in argv
+    if len(args) != 1 or not IFACE_RE.match(args[0]):
+        print(__doc__.strip().splitlines()[-1], file=sys.stderr)
+        return 2
+    try:
+        env = Env()
+    except Exception as exc:              # dashboard code not installed: nothing to do
+        print("tuxwall-kea-iface: %r" % (exc,), file=sys.stderr)
+        return 0
+    try:
+        handle(args[0], env, dry=dry)
+    except Exception as exc:
+        env.log("%s: check failed: %r" % (args[0], exc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

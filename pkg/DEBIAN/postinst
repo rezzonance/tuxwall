@@ -957,6 +957,9 @@ sshd_listen_maintain() {    # sshd_listen_maintain [HELPER] -> one status line, 
 # packaged networkd-dispatcher hook (routable.d/50-tuxwall-wan-rs) sends a
 # router solicitation when the carrier is back (tuxwall-wan-rs), for WANs
 # with this drop-in only. tools/wan_watch_check.py runs this.
+# Same mechanism for the LAN side (3.4.3): routable.d/50-tuxwall-kea-iface
+# runs tuxwall-kea-iface, which makes Kea open its DHCP socket on a port that
+# got its cable after Kea started (tools/kea_iface_check.py).
 WAN_CARRIER_DROPIN="50-tuxwall-carrier.conf"
 wan_carrier_dropin() {      # wan_carrier_dropin [NETPLAN_FILE] [NETWORKD_DIR] -> one status line, never fails
   local np=${1:-/etc/netplan/90-tuxwall.yaml} dir=${2:-/etc/systemd/network} wan mode f
@@ -1698,7 +1701,9 @@ EOF
     fi
     # SSH over IPv6 on the LAN/VPN ULA (only a TuxWall-written drop-in)
     chmod 755 /usr/local/sbin/tuxwall-sshd-listen /usr/local/sbin/tuxwall-wan-rs \
-              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs 2>/dev/null || true
+              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs \
+              /usr/local/sbin/tuxwall-kea-iface \
+              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-kea-iface 2>/dev/null || true
     echo "   $(sshd_listen_maintain)"
 
     step 9 "mDNS reflector (Avahi, Music Assistant discovery)"

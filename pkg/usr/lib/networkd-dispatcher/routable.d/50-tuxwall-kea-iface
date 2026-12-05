@@ -1,0 +1,11 @@
+#!/bin/sh
+# TuxWall (3.4.3): a LAN port that comes up after Kea started (a cable
+# plugged in later) gets no DHCP socket until Kea reopens its sockets.
+# tuxwall-kea-iface checks whether Kea serves this interface and has a socket
+# on it, and if not asks Kea to reload (never for the WAN, at most once a
+# minute per interface). Never blocks networkd-dispatcher.
+[ -n "${IFACE:-}" ] || exit 0
+[ "$IFACE" = lo ] && exit 0
+[ -x /usr/local/sbin/tuxwall-kea-iface ] || exit 0
+/usr/local/sbin/tuxwall-kea-iface "$IFACE" >/dev/null 2>&1 &
+exit 0
