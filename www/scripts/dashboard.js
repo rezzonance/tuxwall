@@ -16719,18 +16719,40 @@
     return !!pane && !pane.hidden && state.activeView === "system";
   }
 
+  // System > Alerts opened straight from a link or a reload runs before the
+  // session check answers: wait for it instead of giving up (3.4.4).
+  function alertsWhenAuthed(fn) {
+    if (fn._twWait) return;
+    let n = 0;
+    fn._twWait = setInterval(() => {
+      if (!state.authed && ++n <= 60) return;
+      clearInterval(fn._twWait);
+      fn._twWait = 0;
+      if (state.authed) fn();
+    }, 500);
+  }
+
+  // fetchJSON with a time limit: a request that never answers (the page was
+  // open while the API restarted) must not leave a table on "Loading" forever.
+  async function alertsFetch(url, ms = 15000) {
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), ms) : 0;
+    try { return await fetchJSON(url, ctl ? { signal: ctl.signal } : {}); }
+    finally { clearTimeout(timer); }
+  }
+
   async function refreshAlertsPage() {
     const body = alertsEl("sys-alerts-body");
-    if (!body || alertsPage.busy || !state.authed) return;
+    if (!body || alertsPage.busy) return;
+    if (!state.authed) { alertsWhenAuthed(refreshAlertsPage); return; }
     alertsPage.busy = true;
     const q = alertsQuery();
     q.set("offset", alertsPage.offset);
     q.set("limit", alertsPage.limit);
     let d = null;
-    try { d = await fetchJSON("/api/incidents/history?" + q.toString()); } catch (_) { d = null; }
-    alertsPage.busy = false;
+    try { d = await alertsFetch("/api/incidents/history?" + q.toString()); } catch (_) { d = null; } finally { alertsPage.busy = false; }
     if (!d || !d.ok) {
-      if (!alertsPage.items.length) body.innerHTML = `<tr><td colspan="6" class="empty">The alert history could not be read.</td></tr>`;
+      if (!alertsPage.items.length) body.innerHTML = `<tr><td colspan="6" class="empty">The alert history could not be read. <button class="btn btn-sm" type="button" data-alerts-retry="history">Retry</button></td></tr>`;
       return;
     }
     alertsPage.total = d.total || 0;
@@ -16845,13 +16867,13 @@
 
   async function refreshAlertTypes() {
     const body = alertsEl("sys-atypes-body");
-    if (!body || alertTypes.busy || !state.authed) return;
+    if (!body || alertTypes.busy) return;
+    if (!state.authed) { alertsWhenAuthed(refreshAlertTypes); return; }
     alertTypes.busy = true;
     let d = null;
-    try { d = await fetchJSON("/api/incidents/types"); } catch (_) { d = null; }
-    alertTypes.busy = false;
+    try { d = await alertsFetch("/api/incidents/types"); } catch (_) { d = null; } finally { alertTypes.busy = false; }
     if (!d || !d.ok) {
-      if (!alertTypes.data) body.innerHTML = `<tr><td colspan="3" class="empty">The alert types could not be read.</td></tr>`;
+      if (!alertTypes.data) body.innerHTML = `<tr><td colspan="3" class="empty">The alert types could not be read. <button class="btn btn-sm" type="button" data-alerts-retry="types">Retry</button></td></tr>`;
       return;
     }
     alertTypes.data = d;
@@ -16948,6 +16970,12 @@
     body.addEventListener("change", (ev) => {
       const sel = ev.target.closest("select.sys-atype-sel");
       if (sel) saveAlertType(sel);
+    });
+    document.addEventListener("click", (ev) => {
+      const b = ev.target.closest("button[data-alerts-retry]");
+      if (!b) return;
+      b.disabled = true;
+      if (b.dataset.alertsRetry === "types") refreshAlertTypes(); else refreshAlertsPage();
     });
   }
 

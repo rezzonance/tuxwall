@@ -493,8 +493,12 @@ def main():
           "Alert types card is shown to viewers too (read-only)")
     m = re.search(r"function setSysTab\(pane\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and "refreshAlertTypes();" in m.group(1), "setSysTab loads the alert types")
-    check('fetchJSON("/api/incidents/types")' in dash and '"/api/incidents/types"' in api,
+    check('alertsFetch("/api/incidents/types")' in dash and '"/api/incidents/types"' in api,
           "Alert types read GET /api/incidents/types (routed)")
+    m = re.search(r"async function refreshAlertTypes\(\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and "alertsWhenAuthed(refreshAlertTypes)" in m.group(1) and "finally" in m.group(1)
+          and "data-alerts-retry" in m.group(1),
+          "alert types wait for the session (deep link / reload), time out and offer Retry")
     check('postJSON("/api/alerts/types"' in dash and '"/api/alerts/types"' in api,
           "mode changes POST /api/alerts/types (routed)")
     m = re.search(r"function atypeRow\(t, admin\) \{(.*?)\n  \}", dash, re.S)
@@ -525,7 +529,7 @@ def main():
           and '"attention": len([i for i in degraded if not i.get("acknowledged")])' in api,
           "api: /api/incidents attention_degraded / notices / attention share one rule")
     check(".incident-item.is-silenced" in read(os.path.join(CSS_DIR, "bento.css")), "CSS for silenced alerts")
-    check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
+    check('alertsFetch("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
           "Alerts page reads GET /api/incidents/history (routed)")
     check("els.incidentSettings.hidden" not in dash, "the bell's All alerts button is shown to viewers too")
 
