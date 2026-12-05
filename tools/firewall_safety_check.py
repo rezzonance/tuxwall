@@ -14,6 +14,7 @@ mocked command runner.
 
 Nothing here ever runs ufw or writes iptables on the host.
 """
+import atexit
 import base64
 import io
 import json
@@ -750,6 +751,33 @@ def t_snapshots():
     check(":ufw-user-input" in uc and "CROWDSEC" not in uc and "uid-owner" not in uc, "legacy user chains only")
     # live-format validation accepts our own files
     check(not S.validate_files(good), "validate accepts snapshot files")
+    shutil.rmtree(root)
+
+
+def t_snapshot_ids():
+    """Snapshot ids: unique within a second (the old 4-random-hex suffix
+    collided now and then: the second create failed with FileExistsError)
+    and in creation order."""
+    root = make_root()
+    ctx, _ = mkctx(root)
+    real_time, real_uuid4 = S.time.time, S.uuid.uuid4
+
+    class SameHex:
+        hex = "0" * 32
+    try:
+        S.time.time = lambda: 1796400000.25     # every create in the same microsecond
+        S.uuid.uuid4 = lambda: SameHex()        # and the same "random" part
+        made = [S.create(ctx, kind="manual", note=str(i))["id"] for i in range(4)]
+    finally:
+        S.time.time, S.uuid.uuid4 = real_time, real_uuid4
+    check(len(set(made)) == 4 and all(S._valid_id(i) for i in made), "same-second ids unique (%s)" % made)
+    check([m["id"] for m in S.list_snaps(ctx)] == made[::-1], "same-second snapshots listed newest first")
+    quick = [S.create(ctx, kind="auto", note="q%d" % i)["id"] for i in range(30)]
+    check(len(set(quick)) == 30 and all(S._valid_id(i) for i in quick), "30 quick creates: 30 valid ids")
+    autos = [m["id"] for m in S.list_snaps(ctx) if m["kind"] == "auto"]
+    check(autos == quick[::-1][:S.KEEP_AUTO], "retention keeps the newest autos, in order")
+    check(S._valid_id("20261204-190435-cf83") and S._valid_id("20261204-190435-3d0901ab"),
+          "old and new id formats both valid")
     shutil.rmtree(root)
 
 
@@ -1554,6 +1582,11 @@ def t_api():
 
 
 def main():
+    # every temp root lives under one run directory, removed at exit (some
+    # tests leave theirs behind)
+    run_dir = tempfile.mkdtemp(prefix="twfw-run-")
+    atexit.register(shutil.rmtree, run_dir, True)
+    tempfile.tempdir = run_dir
     t_canary()
     if HAVE_UFW:
         t_canary_rules()
@@ -1572,6 +1605,7 @@ def main():
     else:
         print("SKIP t_invariants/t_crowdsec_nft: python3 ufw module not installed")
     t_snapshots()
+    t_snapshot_ids()
     if "--live" in sys.argv:
         t_live()
     if "--netns" in sys.argv:

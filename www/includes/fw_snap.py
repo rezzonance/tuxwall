@@ -128,7 +128,7 @@ def list_snaps(ctx):
             m = _read_meta(ctx, n)
             if m:
                 out.append(m)
-    out.sort(key=lambda m: m.get("ts", 0), reverse=True)
+    out.sort(key=lambda m: (m.get("ts", 0), m["id"]), reverse=True)
     return out
 
 
@@ -173,6 +173,25 @@ def load_files(ctx, sid):
 
 # ── create / retention ───────────────────────────────────────────────────────
 
+def _new_snap_dir(ctx, ts):
+    """Create the directory of a new snapshot: (id, path). The id is
+    <local date>-<time>-<microseconds, 5 hex><3 random hex> - it sorts by
+    creation time within a second, and mkdir is exclusive, so two snapshots
+    in the same second never share one (the old 4-random-hex suffix could
+    collide and the second create failed with FileExistsError)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S-", time.localtime(ts))
+    us = int((ts % 1) * 1000000)
+    for i in range(32):
+        sid = stamp + "%05x%s" % (us + i, uuid.uuid4().hex[:3])
+        d = os.path.join(_sdir(ctx), sid)
+        try:
+            os.mkdir(d, 0o700)
+            return sid, d
+        except FileExistsError:
+            continue
+    raise RuntimeError("no free snapshot id")
+
+
 def create(ctx, note="", kind="manual", who="", reason="", version="", dedupe=False,
            files=None, raw=None, extra=None):
     with _lock:
@@ -192,9 +211,7 @@ def create(ctx, note="", kind="manual", who="", reason="", version="", dedupe=Fa
         os.makedirs(_sdir(ctx), mode=0o700, exist_ok=True)
         os.chmod(_sdir(ctx), 0o700)
         ts = time.time()
-        sid = time.strftime("%Y%m%d-%H%M%S-", time.localtime(ts)) + uuid.uuid4().hex[:4]
-        d = os.path.join(_sdir(ctx), sid)
-        os.makedirs(d, mode=0o700)
+        sid, d = _new_snap_dir(ctx, ts)
         for k, v in list(files.items()) + list(raw.items()):
             _write_private(os.path.join(d, k), v)
         meta = {"id": sid, "ts": int(ts), "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)),
@@ -217,7 +234,7 @@ def prune(ctx):
     rest = [m for m in snaps if m["id"] not in drop]
     if len(rest) > CAP:
         # oldest auto first, then oldest manual/upload/legacy
-        order = sorted(rest, key=lambda m: (m.get("kind") != "auto", m.get("ts", 0)))
+        order = sorted(rest, key=lambda m: (m.get("kind") != "auto", m.get("ts", 0), m["id"]))
         drop += [m["id"] for m in order[:len(rest) - CAP]]
     for sid in drop:
         shutil.rmtree(os.path.join(_sdir(ctx), sid), ignore_errors=True)
