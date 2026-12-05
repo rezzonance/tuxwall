@@ -177,13 +177,13 @@ Future updates are normal APT updates:
 sudo apt update && sudo apt upgrade tuxwall
 ```
 
-> **Optional packages:** CrowdSec, its firewall bouncer, GeoIP and the Ookla speedtest are shipped as `Suggests`, so a bare APT install does not pull them in. The installer offers them during setup; to add them by hand:
+> **Optional packages:** CrowdSec, its firewall bouncer and GeoIP are shipped as `Suggests`, so a bare APT install does not pull them in. The installer offers them during setup; to add them by hand:
 >
 > ```bash
 > sudo apt install crowdsec crowdsec-firewall-bouncer-nftables python3-maxminddb
 > ```
 >
-> The speed test under **Bandwidth → Traffic Shaping** needs none of them: the built-in test uses Cloudflare's speed test service (`speed.cloudflare.com`, outbound HTTPS from the router, User-Agent `TuxWall/<version>`). Ookla's `speedtest` CLI is an optional second engine — proprietary, not shipped with TuxWall and under Ookla's own licence; `sudo bash /var/www/html/scripts/install-speedtest.sh` fetches it from Ookla, and the dashboard offers it once it is installed.
+> The speed test under **Bandwidth → Traffic Shaping** needs none of them: the built-in test uses Cloudflare's speed test service (`speed.cloudflare.com`, outbound HTTPS from the router, User-Agent `TuxWall/<version>`). Ookla's `speedtest` CLI is an optional second engine — proprietary, **not shipped with TuxWall** and under Ookla's own licence ([EULA](https://www.speedtest.net/about/eula), [privacy policy](https://www.speedtest.net/about/privacy)). TuxWall never downloads it on its own (since 3.5.0): `sudo bash /var/www/html/scripts/install-speedtest.sh` fetches it from Ookla after you accept Ookla's terms (or the installer's `--with-ookla`). The dashboard offers it once it is installed, and an administrator accepts Ookla's licence and privacy terms once in **Traffic Shaping** before its first test (recorded with who and when); TuxWall and its AI assistant never accept them on your behalf.
 
 <details>
 <summary>Manual APT setup (if you prefer not to pipe a script)</summary>

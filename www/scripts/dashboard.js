@@ -7833,7 +7833,7 @@
       const engines = Array.isArray(d.engines) ? d.engines : ["cloudflare"];
       const engSeg = document.getElementById("sqm-engine");
       if (engSeg) engSeg.hidden = !engines.includes("ookla");
-      if (!engines.includes(sqm.engine)) { sqm.engine = "cloudflare"; sqmChrome(); }
+      if (!engines.includes(sqm.engine) || (sqm.engine === "ookla" && !(d.ookla && d.ookla.accepted))) { sqm.engine = "cloudflare"; sqmChrome(); }
       if (!state.sqmTestRunning) els.sqmTest.disabled = false;
       const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
       if (shapedBtn) {
@@ -7891,8 +7891,64 @@
     const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
     if (shapedBtn) shapedBtn.dataset.title = shapedBtn.title;
     sqmSeg("sqm-mode", "mode", () => sqm.mode, (m) => { sqm.mode = m; sqmChrome(); });
-    sqmSeg("sqm-engine", "engine", () => sqm.engine, (x) => { sqm.engine = x; sqmChrome(); });
+    sqmSeg("sqm-engine", "engine", () => sqm.engine, async (x) => {
+      // Ookla only after an admin accepted its licence + privacy terms (once per router)
+      if (x === "ookla" && !(sqm.status && sqm.status.ookla && sqm.status.ookla.accepted) && !(await sqmOoklaAccept())) {
+        sqmChrome();
+        return;
+      }
+      sqm.engine = x; sqmChrome();
+    });
     sqmChrome();
+  }
+
+  // The Ookla engine's dialog: links to Ookla's EULA + privacy policy and an
+  // "I accept" checkbox (admins only) -> POST /api/sqm/ookla/accept. Resolves
+  // true once the acceptance is recorded.
+  function sqmOoklaAccept() {
+    const modal = document.getElementById("sqm-ookla-modal");
+    if (!modal) return Promise.resolve(false);
+    const agree = document.getElementById("sqm-ookla-agree"), ok = document.getElementById("sqm-ookla-ok");
+    const hint = document.getElementById("sqm-ookla-hint"), note = document.getElementById("sqm-ookla-note");
+    const terms = (sqm.status && sqm.status.ookla) || {};
+    if (terms.eula) document.getElementById("sqm-ookla-eula").href = terms.eula;
+    if (terms.privacy) document.getElementById("sqm-ookla-privacy").href = terms.privacy;
+    const admin = state.role === "admin";
+    agree.checked = false;
+    agree.disabled = !admin;
+    ok.disabled = true;
+    hint.textContent = "";
+    note.textContent = admin ? "Recorded once for this router (who and when). Only an administrator can accept."
+      : "Only an administrator can accept Ookla's terms - until then the built-in test is used.";
+    return new Promise((resolve) => {
+      let busy = false;
+      const finish = (v) => {
+        modal.removeEventListener("click", onClick);
+        agree.removeEventListener("change", onChange);
+        obs.disconnect();
+        if (!modal.hidden) modal.hidden = true;
+        resolve(v);
+      };
+      const onChange = () => { ok.disabled = !admin || !agree.checked || busy; };
+      const onClick = async (e) => {
+        if (e.target.closest("#sqm-ookla-cancel, #sqm-ookla-close")) { finish(false); return; }
+        if (!e.target.closest("#sqm-ookla-ok") || ok.disabled) return;
+        busy = true; ok.disabled = true; hint.textContent = "Saving…";
+        try {
+          const r = await postJSON("/api/sqm/ookla/accept", { accept: true });
+          if (sqm.status) sqm.status.ookla = Object.assign({}, sqm.status.ookla || {}, { accepted: !!r.accepted, accepted_at: r.accepted_at });
+          finish(!!r.accepted);
+        } catch (err) {
+          busy = false; hint.textContent = err.message; onChange();
+        }
+      };
+      // Esc / backdrop close the dialog (enhance.js) -> a refusal
+      const obs = new MutationObserver(() => { if (modal.hidden) finish(false); });
+      modal.addEventListener("click", onClick);
+      agree.addEventListener("change", onChange);
+      modal.hidden = false;
+      obs.observe(modal, { attributes: true, attributeFilter: ["hidden"] });
+    });
   }
 
   function sqmSeg(id, attr, get, set) {
@@ -8196,6 +8252,7 @@
     sqm.charts.tests.setData(n ? view : null);
   }
 
+  const SQM_LINE_CONFIRM = "Uses the full internet connection for about a minute with traffic shaping off — others on the network may notice lag (video calls, games). Nobody is disconnected. Tip: \"With shaping\" is gentler and fine any time.";
   function sqmEngineName(t) { return t && t.engine === "cloudflare" ? "built-in (Cloudflare)" : "Ookla"; }
 
   // "Line: D → With shaping: A+" from the newest run of each kind
@@ -8312,11 +8369,8 @@
     els.sqmTest.addEventListener("click", async () => {
       const shaped = sqm.mode === "shaped";
       const engine = sqm.engine === "ookla" ? "ookla" : "cloudflare";
-      const via = engine === "ookla" ? "Ookla's speedtest" : "the built-in test (Cloudflare's speed test service)";
-      const msg = shaped
-        ? `Run a bufferbloat test with shaping on, using ${via}? Latency is measured for 5 s first, then while the line is filled through CAKE (~1 min). Shaping stays in place, so the speeds come out close to your limits.`
-        : `Run speedtest using ${via}? Latency is measured for 5 s first, then shaping is briefly removed for a clean measurement (~1 min) and restored automatically.`;
-      if (!(await window.twConfirm(msg))) return;
+      // Line speed fills the whole connection with shaping off: ask first. With shaping: no dialog
+      if (!shaped && !(await window.twConfirm(SQM_LINE_CONFIRM, { title: "Run a line-speed test?", ok: "Run test", danger: false }))) return;
       els.sqmTest.disabled = true;
       if (sqm.view !== "tests") sqmSetView("tests");
       els.sqmTestBox.hidden = false;

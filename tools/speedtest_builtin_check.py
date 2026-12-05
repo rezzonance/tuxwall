@@ -473,6 +473,34 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
     check(r.status == 403, "start: cross-site refused")
     r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body={"engine": "ookla"})
     check(r.status == 409 and "not installed" in r.json["error"], "start ookla, CLI absent -> 409 (%s)" % r.status)
+    # Ookla's licence + privacy terms (3.5.0): CLI present but not accepted -> 409; the accept route is admin + CSRF
+    path_saved = os.environ.get("PATH")
+    os.environ["PATH"] = os.path.join(TMP, "ookla")
+    try:
+        check(M.sqm_engines() == ["cloudflare", "ookla"] and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "gate: CLI there, not accepted")
+        r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body={"engine": "ookla"})
+        check(r.status == 409 and "not been accepted" in r.json["error"] and not M._sqm_test_job["running"],
+              "start ookla before acceptance -> 409 with a clear message (%s)" % r.status)
+        r = H.request("GET", "/api/sqm", role="viewer")
+        check(r.status == 200 and r.json["ookla"]["accepted"] is False and r.json["ookla"]["eula"] == M.SQM_OOKLA_EULA_URL
+              and r.json["ookla"]["privacy"] == M.SQM_OOKLA_PRIVACY_URL, "GET /api/sqm: ookla.accepted false + the links")
+        for role_, origin_, want in (("viewer", H.SAME, 403), (None, H.SAME, 401), ("admin", "https://evil.example", 403)):
+            r = H.request("POST", "/api/sqm/ookla/accept", role=role_, origin=origin_, body={"accept": True})
+            check(r.status == want and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE),
+                  "accept: %s / %s -> %s (%s), nothing recorded" % (role_, origin_, want, r.status))
+        for b_ in ({}, {"accept": "yes"}, {"accept": 1}, {"accept": True, "by": "x"}, {"accept": None}):
+            r = H.request("POST", "/api/sqm/ookla/accept", role="admin", origin=H.SAME, body=b_)
+            check(r.status == 400 and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "accept %s -> 400 (%s)" % (b_, r.status))
+        r = H.request("POST", "/api/sqm/ookla/accept", role="admin", origin=H.SAME, body={"accept": True})
+        acc = json.load(open(M.SQM_OOKLA_ACCEPT_FILE)) if os.path.exists(M.SQM_OOKLA_ACCEPT_FILE) else {}
+        check(r.status == 200 and r.json["accepted"] is True and acc.get("by") and acc.get("accepted") is True
+              and acc.get("tuxwall_version") == M.TUXWALL_VERSION, "accept: admin + same origin -> recorded (who, when, version)")
+        r = H.request("GET", "/api/sqm", role="viewer")
+        check(r.json["ookla"]["accepted"] is True and r.json["ookla"]["accepted_at"], "GET /api/sqm: accepted + when")
+        r = H.request("POST", "/api/sqm/ookla/accept", role="admin", origin=H.SAME, body={"accept": False})
+        check(r.status == 200 and r.json["accepted"] is False and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "accept false: withdrawn")
+    finally:
+        os.environ["PATH"] = path_saved
     M._sqm_test_job["running"] = True
     try:
         r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body={"engine": "cloudflare", "shaped": False})

@@ -89,6 +89,13 @@ def t_generated():
     check(all(r["effect"] == "ask" for r in rules if " restart " in r["resource"]), "restarts are ask")
     check(not [c for c in cmds if c.argv[:2] == (ac.SYSTEMCTL, "restart") and c.argv[2] == "systemd-networkd"],
           "no systemd-networkd restart")
+    # 3.5.0: the agent never accepts a licence on anyone's behalf (Ookla's speedtest is the admin's choice)
+    texts = [open(p).read() for p in CONFIGS] + [md, ac.sudoers_text(cmds)]
+    check(not [c for c in cmds if "speedtest" in " ".join(c.argv) or any("accept-license" in a or "accept-gdpr" in a
+                                                                         for a in c.argv)],
+          "no speedtest / licence-accepting command for the agent")
+    check(not any("speedtest" in t or "--accept-license" in t or "--accept-gdpr" in t for t in texts),
+          "opencode.json files + AGENTS.md: no speedtest / --accept-license line")
     need = {"tuxwall-nat", "kea-dhcp4-server", "unbound", "radvd", "wg-quick@wg0", "ssh.socket", "opencanary",
             "suricata", "crowdsec", "crowdsec-firewall-bouncer", "tuxwall-devicewatch", "tuxwall", "nginx"}
     have = {c.argv[2] for c in cmds if c.argv[:2] == (ac.SYSTEMCTL, "restart")}

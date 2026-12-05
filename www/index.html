@@ -2715,11 +2715,11 @@
             <span class="toolbar-spacer"></span>
             <div class="seg-btns twc-range sqm-mode" id="sqm-mode" role="radiogroup" aria-label="Speed test kind">
               <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-mode="line" title="Line speed (shaping off): shaping is lifted for about a minute, so the test measures the line itself - the speeds the suggested limits come from, and the line's own bufferbloat grade"><span class="sqm-long">Line speed</span><span class="sqm-short">Line</span></button>
-              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="shaped" title="Bufferbloat with shaping on: CAKE stays in place, so speeds come out close to the limits and the grade shows what shaping achieves"><span class="sqm-long">With shaping</span><span class="sqm-short">Shaped</span></button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="shaped" title="Bufferbloat with shaping on: CAKE stays in place, so speeds come out close to the limits and the grade shows what shaping achieves. Others keep their fair share during this test"><span class="sqm-long">With shaping</span><span class="sqm-short">Shaped</span></button>
             </div>
             <div class="seg-btns twc-range sqm-engine" id="sqm-engine" role="radiogroup" aria-label="Speed test engine" hidden>
               <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-engine="cloudflare" title="Built-in test: Cloudflare's speed test service (speed.cloudflare.com) - nothing to install">Built-in</button>
-              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-engine="ookla" title="Ookla's speedtest CLI - installed separately on this router, under Ookla's own licence">Ookla</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-engine="ookla" title="Ookla's speedtest CLI - installed separately on this router, under Ookla's own licence; an administrator accepts its licence and privacy terms once before the first test">Ookla</button>
             </div>
             <button id="sqm-test" class="btn" type="button" title="Measures idle latency for 5 s, then runs a speed test (built-in: Cloudflare's speed test service) while pinging (bufferbloat grade). Line speed lifts shaping for the test and restores it; With shaping keeps CAKE in place"><span class="sqm-long">Run speedtest</span><span class="sqm-short">Run test</span></button>
           </div>
@@ -2789,6 +2789,25 @@
       </div>
 
       <p class="muted bl-note bl-note-sm bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>
+
+      <!-- Ookla engine: its licence + privacy terms, accepted once by an admin (POST /api/sqm/ookla/accept) -->
+      <div class="modal" id="sqm-ookla-modal" hidden>
+        <div class="modal-box modal-s" role="dialog" aria-modal="true" aria-labelledby="sqm-ookla-title" aria-describedby="sqm-ookla-text">
+          <button type="button" class="modal-close" id="sqm-ookla-close" aria-label="Close">&times;</button>
+          <h3 id="sqm-ookla-title">Use Ookla's speedtest?</h3>
+          <div class="modal-body">
+            <p id="sqm-ookla-text">Ookla's speedtest CLI is not part of TuxWall. It is proprietary software that comes under Ookla's own licence, and Ookla processes data about each test (such as your IP address and the results) under its privacy policy. The built-in test needs none of this.</p>
+            <p class="sqm-ookla-links"><a id="sqm-ookla-eula" href="https://www.speedtest.net/about/eula" target="_blank" rel="noopener noreferrer">Ookla's licence (EULA)</a> · <a id="sqm-ookla-privacy" href="https://www.speedtest.net/about/privacy" target="_blank" rel="noopener noreferrer">Ookla's privacy policy</a></p>
+            <label class="alerts-check sqm-ookla-check"><input class="tw-check" type="checkbox" id="sqm-ookla-agree"> I accept Ookla's licence and privacy terms</label>
+            <p class="muted bl-note bl-note-sm" id="sqm-ookla-note">Recorded once for this router (who and when). Only an administrator can accept.</p>
+          </div>
+          <div class="modal-actions">
+            <button id="sqm-ookla-cancel" class="btn" type="button">Cancel</button>
+            <button id="sqm-ookla-ok" class="btn btn-primary" type="button" disabled>Accept and use Ookla</button>
+          </div>
+          <span class="muted modal-hint" id="sqm-ookla-hint"></span>
+        </div>
+      </div>
     </section>
     <section id="view-system" class="view" hidden>
 

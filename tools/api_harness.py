@@ -351,6 +351,7 @@ class Harness:
         mod.BW_CLIENTS_FILE = os.path.join(s, "bw-clients.json")
         mod.SQM_STATS_FILE = os.path.join(s, "sqm-stats.json")
         mod.SQM_TESTS_FILE = os.path.join(s, "sqm-tests.json")
+        mod.SQM_OOKLA_ACCEPT_FILE = os.path.join(s, "ookla-acceptance.json")
         os.makedirs(mod.AGENT_API_TOKEN_DIR, exist_ok=True)
         for path, val in ((mod.INTERNAL_TOKEN_FILE, INTERNAL_TOKEN), (mod.CANARY_TOKEN_FILE, CANARY_TOKEN),
                           (mod.AGENT_API_TOKEN_FILE, AGENT_TOKEN)):

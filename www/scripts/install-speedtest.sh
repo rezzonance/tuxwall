@@ -22,26 +22,34 @@
 # right architecture, and installs to /usr/local/bin/speedtest.
 #
 # Usage:
-#   sudo bash scripts/install-speedtest.sh [--check] [--version 1.2.0] [--force]
+#   sudo bash scripts/install-speedtest.sh [--accept-ookla-license] [--check] [--version=1.2.0] [--force]
+#   --accept-ookla-license  you have read and accept Ookla's licence (EULA)
+#             and privacy policy (links below); without it the script asks
+#             on a terminal and downloads nothing when there is none
 #   --check   exit 0 if a working `speedtest` is already on PATH, 1 otherwise
 #   --force   re-download even if a working binary exists
 #
-# Best-effort by design: never fail a larger installer over this — the
-# dashboard degrades to manual caps with an install hint when absent.
+# Neither the TuxWall package nor the installer runs this on its own (the
+# installer only with --with-ookla). Before the first Ookla test the
+# dashboard also asks an administrator to accept Ookla's terms once.
 set -euo pipefail
 
 VERSION="1.2.0"
 FORCE=0
 CHECK_ONLY=0
+ACCEPT=0
+EULA_URL="https://www.speedtest.net/about/eula"
+PRIVACY_URL="https://www.speedtest.net/about/privacy"
 for arg in "$@"; do
   case "$arg" in
     --version=*) VERSION="${arg#--version=}" ;;
-    --version) shift || true ;; # value handled positionally below if ever needed
     --force) FORCE=1 ;;
     --check) CHECK_ONLY=1 ;;
+    --accept-ookla-license) ACCEPT=1 ;;
     *) echo "Unknown arg: $arg (see header)" >&2; exit 2 ;;
   esac
 done
+[[ $VERSION =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || { echo "Bad --version: $VERSION" >&2; exit 2; }
 
 have_speedtest() {
   command -v speedtest >/dev/null 2>&1 && speedtest --version >/dev/null 2>&1
@@ -54,6 +62,19 @@ fi
 if [[ "$FORCE" -eq 0 ]] && have_speedtest; then
   echo "speedtest already installed: $(command -v speedtest) ($(speedtest --version 2>/dev/null | head -n1))"
   exit 0
+fi
+
+echo "Ookla's speedtest CLI is not part of TuxWall: proprietary software under Ookla's own licence."
+echo "  Licence (EULA):  $EULA_URL"
+echo "  Privacy policy:  $PRIVACY_URL"
+if [[ $ACCEPT -ne 1 ]]; then
+  if [[ -t 0 ]]; then
+    read -r -p "Do you accept Ookla's licence and privacy policy? Type yes to download: " ans || ans=""
+    [[ ${ans,,} == yes ]] || { echo "Not accepted - nothing downloaded. The built-in speed test needs nothing."; exit 3; }
+  else
+    echo "Not downloaded: run it on a terminal, or add --accept-ookla-license once you have read and accept both." >&2
+    exit 3
+  fi
 fi
 
 # Map dpkg arch -> Ookla tarball arch suffix.
@@ -71,7 +92,6 @@ URL="https://install.speedtest.net/app/cli/ookla-speedtest-${VERSION}-linux-${TA
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-echo "Ookla's speedtest CLI is not part of TuxWall: proprietary, under Ookla's own licence (https://www.speedtest.net/about/eula)."
 echo "Downloading official Ookla speedtest ${VERSION} (${TARCH})..."
 if ! curl -fsSL --max-time 120 --retry 3 -o "$TMP/speedtest.tgz" "$URL"; then
   echo "Download failed: $URL" >&2

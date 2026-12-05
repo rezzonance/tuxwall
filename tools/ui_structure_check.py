@@ -69,6 +69,10 @@ UI consistency pass (Dec 2026), so drift can't come back:
   /api/bandwidth/top (range + direction segmented controls, share bar,
   ordered list, tooltip); no inline <style> in the pane, no infinite
   animation, theme variables only, the old donut code is gone.
+3.5.0 Ookla's terms dialog (#sqm-ookla-modal: EULA + privacy links, "I
+  accept" tw-check, admin only, POST /api/sqm/ookla/accept) before the Ookla
+  engine is used; Line speed asks first ("Run a line-speed test?"), With
+  shaping starts directly.
 
     python3 tools/ui_structure_check.py
 """
@@ -310,6 +314,38 @@ def shaping_checks(t, html, dash):
     check("d.rings" in tw, "twchart.js: ring markers on stacked bars")
     check("function drawOverlay(" in tw and "if (!s.line)" in tw and "opts.xLabels === false" in tw and "bucket" in tw,
           "twchart.js: right-hand axis overlay, line series, no-time-axis option, re-bucketing")
+
+
+def ookla_timeline_checks(t, html, dash):
+    """3.5.0: Ookla's terms dialog, the line-speed confirm."""
+    ids = t.ids
+    m = ids.get("sqm-ookla-modal")
+    check(m is not None and "modal" in m.cls() and "hidden" in m.attrs, "index.html: #sqm-ookla-modal in the dialog family")
+    box = [n for n in (m.walk() if m else []) if True]
+    hrefs = [n.attrs.get("href") for n in box if n.tag == "a"]
+    check("https://www.speedtest.net/about/eula" in hrefs and "https://www.speedtest.net/about/privacy" in hrefs
+          and all(n.attrs.get("target") == "_blank" and "noopener" in (n.attrs.get("rel") or "") for n in box if n.tag == "a"),
+          "Ookla dialog: links to Ookla's EULA + privacy policy (new tab, noopener)")
+    ag = ids.get("sqm-ookla-agree")
+    check(ag is not None and ag.attrs.get("type") == "checkbox" and "tw-check" in ag.cls(), "Ookla dialog: the acceptance checkbox (tw-check)")
+    check("I accept Ookla's licence and privacy terms" in html, "Ookla dialog: \"I accept Ookla's licence and privacy terms\"")
+    ok = ids.get("sqm-ookla-ok")
+    check(ok is not None and "disabled" in ok.attrs and "btn-primary" in ok.cls(), "Ookla dialog: accept button disabled until ticked")
+    f = re.search(r"function sqmOoklaAccept\(\) \{(.*?)\n  \}", dash, re.S)
+    body = f.group(1) if f else ""
+    check('postJSON("/api/sqm/ookla/accept", { accept: true })' in body and 'state.role === "admin"' in body
+          and "agree.disabled = !admin" in body, "dashboard.js: accept = admin only -> POST /api/sqm/ookla/accept")
+    check('x === "ookla" && !(sqm.status && sqm.status.ookla && sqm.status.ookla.accepted) && !(await sqmOoklaAccept())' in dash,
+          "dashboard.js: choosing Ookla opens the terms dialog until accepted (also with the CLI already installed)")
+    check("--accept-license" not in dash and "accept-gdpr" not in dash, "dashboard.js: no licence flags in the UI code")
+    # line-speed confirm (owner, Dec 5)
+    check('const SQM_LINE_CONFIRM = "Uses the full internet connection for about a minute with traffic shaping off — others on the '
+          'network may notice lag (video calls, games). Nobody is disconnected. Tip: \\"With shaping\\" is gentler and fine any time.";' in dash,
+          "dashboard.js: the line-speed confirm text")
+    check('if (!shaped && !(await window.twConfirm(SQM_LINE_CONFIRM, { title: "Run a line-speed test?", ok: "Run test", danger: false }))) return;' in dash,
+          "dashboard.js: Line speed asks first (twConfirm: Run a line-speed test? / Cancel / Run test); With shaping starts directly")
+    check(dash.count("SQM_LINE_CONFIRM") == 2 and "Run a bufferbloat test with shaping on" not in dash,
+          "dashboard.js: no confirm for With shaping")
 
 
 def consistency_checks(t, html):
@@ -883,6 +919,7 @@ def main():
     graph_checks(t, html, dash)
     top_checks(t, html, dash)
     shaping_checks(t, html, dash)
+    ookla_timeline_checks(t, html, dash)
     consistency_checks(t, html)
 
     print("ui_structure_check: %d passed, %d failed" % (PASS, FAIL))

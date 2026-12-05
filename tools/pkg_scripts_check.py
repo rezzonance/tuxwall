@@ -818,6 +818,61 @@ def t_vnstat_track():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def t_ookla_optin():
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    step = body[body.index('step 17 "'):body.index("# optional extras, only when they are missing")]
+    check("install-speedtest.sh" in step and 'bash "$' not in step and "curl" not in step
+          and "SPEEDTEST_SETUP" not in step and "ui_tip" in step,
+          "postinst step 17: never downloads Ookla's speedtest (only a tip)")
+    check("accept-ookla-license" not in SRC and "--accept-license" not in SRC, "postinst accepts no licence")
+    # run the step body against a fake environment: no speedtest -> tip; present -> note; nothing executed
+    d = tempfile.mkdtemp(prefix="pkg-ookla-")
+    try:
+        fakebin(d, {"curl": FAKE})
+        script = ('step() { echo "STEP $*"; }\nui_tip() { echo "TIP $*"; }\nui_skip() { echo "SKIP $*"; }\n'
+                  + step + "\n")
+        rc, calls, out, err = bash_run(d, script, path_extra=False)
+        check(rc == 0 and calls == [] and "TIP Optional: Ookla" in out and "built-in test ready" in out,
+              "step 17 without speedtest: tip only, nothing run (%s)" % out.strip())
+        fakebin(d, {"speedtest": FAKE})
+        rc, calls, out, err = bash_run(d, script, path_extra=False)
+        check(rc == 0 and calls == [] and "accept its licence once" in out and "TIP" not in out,
+              "step 17 with speedtest: a note, the binary is not run (%s)" % calls)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    inst = open(os.path.join(ROOT_DIR, "tuxwall-install.sh")).read()
+    check(re.search(r"^WITH_CROWDSEC=1 WITH_AGENT=1 WITH_OOKLA=0 ", inst, re.M) and "WITH_SPEEDTEST" not in inst,
+          "installer: Ookla off by default")
+    pa = re.search(r"^parse_args\(\) \{.*?^\}\n", inst, re.M | re.S).group(0)
+    check("--with-ookla)        WITH_OOKLA=1; shift ;;" in pa, "installer: --with-ookla turns it on")
+    check(re.search(r"--no-speedtest\)\s+shift ;;", pa), "installer: --no-speedtest kept as a harmless no-op")
+    tc = re.search(r"^toggle_components\(\) \{.*?^\}\n", inst, re.M | re.S).group(0)
+    check("Speedtest" not in tc and "OOKLA" not in tc, "installer: Ookla is not in the interactive component menu")
+    ex = re.search(r"^step_extras\(\) \{.*?^\}\n", inst, re.M | re.S).group(0)
+    check("if (( WITH_OOKLA )); then" in ex and '"$s" --accept-ookla-license' in ex,
+          "installer: the download runs only with --with-ookla (which carries the acceptance)")
+    hs = re.search(r"^usage\(\) \{.*?^\}\n", inst, re.M | re.S)
+    check(hs and "https://www.speedtest.net/about/eula" in hs.group(0) and "https://www.speedtest.net/about/privacy" in hs.group(0),
+          "installer --help: --with-ookla shows the licence + privacy links")
+    # install-speedtest.sh: no terminal, no flag -> nothing downloaded
+    for sp in ("www/scripts/install-speedtest.sh", "scripts/install-speedtest.sh"):
+        d = tempfile.mkdtemp(prefix="pkg-ist-")
+        try:
+            fakebin(d, {"curl": FAKE, "dpkg": '#!/bin/sh\necho amd64\n', "install": FAKE, "tar": FAKE})
+            src = os.path.join(ROOT_DIR, sp)
+            rc, calls, out, err = bash_run(d, 'bash "%s" </dev/null\n' % src, path_extra=False)
+            check(rc == 3 and calls == [] and "speedtest.net/about/eula" in out and "speedtest.net/about/privacy" in out
+                  and "accept-ookla-license" in err, "%s: no flag, no terminal -> links shown, nothing downloaded (rc %s)" % (sp, rc))
+            rc, calls, out, err = bash_run(d, 'bash "%s" --accept-ookla-license </dev/null\n' % src, path_extra=False)
+            check(any(c.startswith("-fsSL") for c in calls), "%s: --accept-ookla-license -> downloads from Ookla" % sp)
+            rc, calls, out, err = bash_run(d, 'bash "%s" --accept-license\n' % src, path_extra=False)
+            check(rc == 2 and calls == [], "%s: unknown flags refused" % sp)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    check(open(os.path.join(ROOT_DIR, "www/scripts/install-speedtest.sh"), "rb").read()
+          == open(os.path.join(ROOT_DIR, "scripts/install-speedtest.sh"), "rb").read(), "both install-speedtest.sh copies identical")
+
+
 def t_firewall_fresh():
     fns = func("fw_lan_ifaces") + func("fw_ssh_ports") + func("fw_has_port_rule") + func("fw_fresh_allow")
     check(all(n + "()" in fns for n in ("fw_lan_ifaces", "fw_ssh_ports", "fw_has_port_rule", "fw_fresh_allow")),
@@ -2133,6 +2188,7 @@ def main():
     t_kea_retry()
     t_wait_lan()
     t_vnstat_track()
+    t_ookla_optin()
     print("pkg_scripts_check: %d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
 

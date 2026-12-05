@@ -119,7 +119,6 @@ COMMAND_PATHS = {
     "/usr/sbin/unbound-control": "unbound",
     "/usr/bin/cscli": "crowdsec",
     "/usr/bin/wg": "wireguard-tools",
-    "/usr/local/bin/speedtest": "Ookla speedtest (optional, installed by the postinst)",
 }
 
 
@@ -220,8 +219,6 @@ def commands(units=None):
         out.append(Cmd((SYSTEMCTL, "reload-or-restart", u), "ask", "ops"))
     out.append(Cmd((SYSTEMCTL, "daemon-reload"), "ask", "ops"))
     out.append(Cmd(("/usr/local/sbin/tuxwall-sqm.sh",), "ask", "ops", "re-apply traffic shaping"))
-    out.append(Cmd(("/usr/local/bin/speedtest", "--accept-license", "--accept-gdpr"), "ask", "ops",
-                   "one speed test (fills the WAN for ~30 s)"))
     return out
 
 

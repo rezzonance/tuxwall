@@ -72,7 +72,7 @@ WAN="" LAN=""
 WAN_MODE=""          # keep | dhcp
 LAN_SUBNET=""        # e.g. 192.168.1.1/24 (host part = gateway address)
 DOMAIN=""
-WITH_CROWDSEC=1 WITH_AGENT=1 WITH_SPEEDTEST=1 WITH_GEOIP=1 WITH_APT_REPO=1
+WITH_CROWDSEC=1 WITH_AGENT=1 WITH_OOKLA=0 WITH_GEOIP=1 WITH_APT_REPO=1
 ASSUME_YES=0 DRY_RUN=0 CONSOLE_STAGE=0 FROM_CONSOLE=0 DISABLE_MULTIPATH=0
 AGENT_EDIT_WEBROOT=0 FORCE_NET=0 SSH_WAN=0
 APPLY_NET="auto"     # auto | now | reboot
@@ -262,8 +262,18 @@ Role and network:
                            WireGuard is set up); an SSH session over the WAN
                            stays open, new logins must come from the LAN.
 
-Components (all on by default):
-  --no-crowdsec  --no-agent  --no-speedtest  --no-geoip  --no-apt-repo
+Components (on by default):
+  --no-crowdsec  --no-agent  --no-geoip  --no-apt-repo
+  (--no-speedtest is accepted and does nothing: Ookla is never installed
+  unless you ask for it)
+
+Optional, off by default:
+  --with-ookla             Also download Ookla's speedtest CLI from Ookla
+                           (proprietary, not part of TuxWall). By using this
+                           flag you accept Ookla's licence and privacy policy:
+                           https://www.speedtest.net/about/eula
+                           https://www.speedtest.net/about/privacy
+                           The built-in speed test needs nothing.
 
 Security:
   --agent-edit-webroot     Let the AI agent write to /var/www/html (legacy
@@ -297,7 +307,8 @@ parse_args() {
             --ssh-wan)           SSH_WAN=1; shift ;;
             --no-crowdsec)       WITH_CROWDSEC=0; shift ;;
             --no-agent)          WITH_AGENT=0; shift ;;
-            --no-speedtest)      WITH_SPEEDTEST=0; shift ;;
+            --no-speedtest)      shift ;;    # 3.5.0: Ookla is opt-in (--with-ookla); kept as a harmless no-op
+            --with-ookla)        WITH_OOKLA=1; shift ;;
             --no-geoip)          WITH_GEOIP=0; shift ;;
             --no-apt-repo)       WITH_APT_REPO=0; shift ;;
             --agent-edit-webroot) AGENT_EDIT_WEBROOT=1; shift ;;
@@ -604,31 +615,29 @@ default_lan_subnet() {
 
 toggle_components() {
     local ans
-    local -a names=("CrowdSec" "AI assistant" "Speedtest" "GeoIP attack map" "APT updates")
+    local -a names=("CrowdSec" "AI assistant" "GeoIP attack map" "APT updates")
     local -a descs=("community threat intelligence and automatic bans"
                     "opencode agent (downloads opencode from opencode.ai)"
-                    "Ookla CLI for guided traffic-shaping setup"
                     "DB-IP City Lite database (CC BY 4.0)"
                     "register the signed TuxWall repository for apt upgrade")
     while true; do
-        local -a vals=("$WITH_CROWDSEC" "$WITH_AGENT" "$WITH_SPEEDTEST" "$WITH_GEOIP" "$WITH_APT_REPO")
+        local -a vals=("$WITH_CROWDSEC" "$WITH_AGENT" "$WITH_GEOIP" "$WITH_APT_REPO")
         printf '\n  %sOptional components%s %s(type a number to toggle, Enter to continue)%s\n' "$C_BOLD" "$C_0" "$C_DIM" "$C_0"
         local i box
-        for i in 0 1 2 3 4; do
-            if [[ $i == 4 && $SOURCE == apt ]]; then continue; fi
+        for i in 0 1 2 3; do
+            if [[ $i == 3 && $SOURCE == apt ]]; then continue; fi
             box="${C_DIM}[ ]${C_0}"; [[ ${vals[$i]} == 1 ]] && box="${C_G}[x]${C_0}"
             printf '    %s%d)%s %s %-18s %s%s%s\n' "$C_C" "$((i + 1))" "$C_0" "$box" "${names[$i]}" "$C_DIM" "${descs[$i]}" "$C_0"
         done
-        ask ans "    Toggle (1-5) or Enter:"
+        ask ans "    Toggle (1-4) or Enter:"
         case "$ans" in
             "") return 0 ;;
             1) WITH_CROWDSEC=$((1 - WITH_CROWDSEC)) ;;
             2) WITH_AGENT=$((1 - WITH_AGENT)) ;;
-            3) WITH_SPEEDTEST=$((1 - WITH_SPEEDTEST)) ;;
-            4) WITH_GEOIP=$((1 - WITH_GEOIP)) ;;
-            5) WITH_APT_REPO=$((1 - WITH_APT_REPO)) ;;
+            3) WITH_GEOIP=$((1 - WITH_GEOIP)) ;;
+            4) WITH_APT_REPO=$((1 - WITH_APT_REPO)) ;;
             q|Q) user_abort ;;
-            *) printf '    %sType 1-5, or press Enter.%s\n' "$C_Y" "$C_0" ;;
+            *) printf '    %sType 1-4, or press Enter.%s\n' "$C_Y" "$C_0" ;;
         esac
     done
 }
@@ -877,7 +886,7 @@ review() {
         kv "Role"        "dashboard only (no WAN/LAN, DHCP or DNS setup by the installer)"
         kv "Firewall"    "SSH (${SSH_PORTS[*]:-none}) + dashboard from private networks; default deny in"
     fi
-    kv "Components"  "CrowdSec $(yesno $WITH_CROWDSEC)  AI agent $(yesno $WITH_AGENT)  Speedtest $(yesno $WITH_SPEEDTEST)  GeoIP $(yesno $WITH_GEOIP)  APT updates $(yesno $WITH_APT_REPO)"
+    kv "Components"  "CrowdSec $(yesno $WITH_CROWDSEC)  AI agent $(yesno $WITH_AGENT)  Ookla speedtest $(yesno $WITH_OOKLA)  GeoIP $(yesno $WITH_GEOIP)  APT updates $(yesno $WITH_APT_REPO)"
     kv "Web root"    "$( (( AGENT_EDIT_WEBROOT )) && echo 'writable by the AI agent (legacy)' || echo 'root-owned, read-only to every other user')"
     kv "Backups"     "$BACKUP_DIR"
     kv "Log"         "$LOG"
@@ -902,7 +911,9 @@ build_steps() {
     STEPS+=("step_post|Configure TuxWall")
     (( WITH_AGENT )) && STEPS+=("step_agent|AI assistant (opencode agent)")
     STEPS+=("step_harden|Lock down dashboard files and secrets")
-    (( WITH_SPEEDTEST || WITH_GEOIP )) && STEPS+=("step_extras|Speedtest and GeoIP map")
+    if (( WITH_GEOIP && WITH_OOKLA )); then STEPS+=("step_extras|GeoIP map and Ookla speedtest")
+    elif (( WITH_GEOIP )); then STEPS+=("step_extras|GeoIP map")
+    elif (( WITH_OOKLA )); then STEPS+=("step_extras|Ookla speedtest"); fi
     (( WITH_APT_REPO )) && [[ $SOURCE != apt ]] && STEPS+=("step_updates|Register the TuxWall update repository")
     [[ $ROLE == gateway ]] && STEPS+=("step_network_apply|Activate the network configuration")
     STEPS+=("step_services|Start services")
@@ -1731,16 +1742,19 @@ step_harden() {
 
 step_extras() {
     local s
-    if (( WITH_SPEEDTEST )); then
+    # Ookla's speedtest CLI only on request (--with-ookla = the admin accepts
+    # Ookla's licence + privacy policy for the download); the dashboard still
+    # asks an admin to accept them once before the first Ookla test.
+    if (( WITH_OOKLA )); then
         if command -v speedtest >/dev/null 2>&1; then
-            ok "Speedtest already installed"
+            ok "Ookla speedtest already installed"
         else
             s=/var/www/html/scripts/install-speedtest.sh
             [[ -f $s ]] || s="$REPO_DIR/scripts/install-speedtest.sh"
-            if [[ -f $s ]] && run_long "Installing the Ookla speedtest CLI" bash "$s"; then
-                ok "Speedtest installed"
+            if [[ -f $s ]] && run_long "Downloading Ookla's speedtest CLI (Ookla's licence, --with-ookla)" bash "$s" --accept-ookla-license; then
+                ok "Ookla speedtest installed (accept its licence once in Bandwidth > Traffic Shaping)"
             else
-                warn "Speedtest not installed; Traffic Shaping will show an install hint."
+                warn "Ookla speedtest not installed; the built-in speed test works without it."
             fi
         fi
     fi

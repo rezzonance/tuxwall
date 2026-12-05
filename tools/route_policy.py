@@ -209,6 +209,8 @@ NO_ORIGIN_OK = {
 # NO_ORIGIN_DEFAULT is "allow".
 ORIGIN_REQUIRED = {
     "POST /api/community/settings": "switches community reporting / sharing on; explicit Origin check in the handler",
+    "POST /api/sqm/ookla/accept": "an administrator accepts Ookla's licence + privacy terms in the dashboard (admin, "
+                                  "same Origin; explicit Origin check in the handler; 3.5.0)",
 }
 # An Origin on the same host but another port (e.g. the Ban Management page
 # on :8744) is accepted: the check compares host names only.

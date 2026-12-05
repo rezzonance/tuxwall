@@ -1983,23 +1983,17 @@ PY
       fi
     fi
 
-    step 17 "Speedtest for traffic shaping (optional)"
-    # Guided SQM speedtest: official Ookla tarball, no snap/apt repo.
-    # Ookla's packagecloud repo ends at jammy (404 on noble+); the snap is
-    # an unofficial wrapper. Best-effort tarball install; the dashboard
-    # degrades to manual caps with an install hint when absent.
-    SPEEDTEST_SETUP=""
-    for cand in /var/www/html/scripts/install-speedtest.sh \
-                /usr/local/share/tuxwall/scripts/install-speedtest.sh; do
-      [[ -f "$cand" ]] && SPEEDTEST_SETUP="$cand" && break
-    done
+    step 17 "Speed test for traffic shaping"
+    # The built-in speed test (Cloudflare's speed test service) needs nothing.
+    # Ookla's speedtest CLI is optional, proprietary and under Ookla's own
+    # licence: TuxWall never downloads it (3.5.0; earlier versions fetched it
+    # here). An administrator installs it by hand, and the dashboard asks an
+    # admin to accept Ookla's terms once before its first test.
     if command -v speedtest >/dev/null 2>&1; then
-      echo "   speedtest already present ($(speedtest --version 2>/dev/null | head -n1))"
-    elif [[ -n "$SPEEDTEST_SETUP" ]] && bash "$SPEEDTEST_SETUP" >/dev/null 2>&1; then
-      echo "   speedtest installed ($(speedtest --version 2>/dev/null | head -n1))"
+      echo "   built-in test ready; Ookla's speedtest is installed too (optional - accept its licence once in Traffic Shaping)"
     else
-      ui_skip "not installed"
-      ui_tip "Speedtest (traffic shaping): sudo bash /var/www/html/scripts/install-speedtest.sh"
+      echo "   built-in test ready (nothing to install)"
+      ui_tip "Optional: Ookla's speedtest CLI (Ookla's own licence): sudo bash /var/www/html/scripts/install-speedtest.sh"
     fi
 
     # optional extras, only when they are missing

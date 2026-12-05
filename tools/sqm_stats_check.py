@@ -493,6 +493,34 @@ try:
     M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
     M._SQM_TESTS = None
     check(M.sqm_speedtest_available(), "e2e: the fake speedtest is found on PATH")
+    # Ookla's licence gate (3.5.0): nothing runs before an admin accepted the terms
+    check(M.SQM_OOKLA_ACCEPT_FILE.startswith(TMP) and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE),
+          "ookla gate: acceptance file in the sandbox, none yet")
+    open(LOG, "w").close()
+    try:
+        M.sqm_speedtest_start(engine="ookla")
+        check(False, "ookla gate: start refused before acceptance")
+    except M.SqmTestRefused as exc:
+        check("not been accepted" in str(exc) and "Traffic Shaping" in str(exc) and not M.sqm_speedtest_status()["running"]
+              and not open(LOG).read(), "ookla gate: start refused before acceptance, nothing run (%s)" % exc)
+    try:
+        M.sqm_run_speedtest(dict(os.environ), timeout=5)
+        check(False, "ookla gate: sqm_run_speedtest refuses too")
+    except RuntimeError as exc:
+        check("not been accepted" in str(exc) and not open(LOG).read(), "ookla gate: no --accept-license without acceptance")
+    check(M.sqm_status()["ookla"]["accepted"] is False, "ookla gate: /api/sqm says not accepted")
+    r_ = M.sqm_ookla_accept({"username": "admin1"}, True)
+    acc = json.load(open(M.SQM_OOKLA_ACCEPT_FILE))
+    check(r_["accepted"] is True and acc["by"] == "admin1" and acc["v"] == 1 and acc["tuxwall_version"] == M.TUXWALL_VERSION
+          and acc["eula"].startswith("https://www.speedtest.net/") and isinstance(acc["ts"], int) and acc["at"],
+          "ookla gate: acceptance recorded (who, when, version) %s" % {k_: acc.get(k_) for k_ in ("by", "at", "speedtest_version")})
+    check(stat.S_IMODE(os.stat(M.SQM_OOKLA_ACCEPT_FILE).st_mode) == 0o600, "ookla gate: acceptance file is 0600")
+    check(M.sqm_status()["ookla"]["accepted"] is True and "by" not in M.sqm_status()["ookla"],
+          "ookla gate: /api/sqm says accepted (no user name in the view)")
+    with open(M.SQM_OOKLA_ACCEPT_FILE, "w") as f_:
+        f_.write('{"v":1,"accepted":"yes","by":"x","ts":1}')
+    check(M.sqm_ookla_acceptance() is None, "ookla gate: a malformed record is no acceptance")
+    M.sqm_ookla_accept({"username": "admin1"}, True)
     st_, log = run_test()
     res = st_["result"] or {}
     bb = res.get("bufferbloat") or {}
@@ -586,6 +614,13 @@ try:
         check(False, "e2e: speed test timeout")
     except RuntimeError as exc:
         check("timed out" in str(exc), "e2e: speed test killed at the timeout")
+    r_ = M.sqm_ookla_accept({"username": "admin1"}, False)
+    check(r_["accepted"] is False and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "ookla gate: acceptance withdrawn")
+    try:
+        M.sqm_speedtest_start(engine="ookla")
+        check(False, "ookla gate: refused again after withdrawal")
+    except M.SqmTestRefused as exc:
+        check("not been accepted" in str(exc), "ookla gate: refused again after withdrawal")
 finally:
     subprocess.Popen, subprocess.run, os.kill = saved[0], saved[1], saved[2]
     if "/dev/null" in api_harness._allowed_dirs:

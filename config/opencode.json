@@ -1490,16 +1490,6 @@
     },
     {
       "action": "shell",
-      "resource": "sudo speedtest --accept-license --accept-gdpr",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
-      "resource": "sudo /usr/local/bin/speedtest --accept-license --accept-gdpr",
-      "effect": "ask"
-    },
-    {
-      "action": "shell",
       "resource": "ss",
       "effect": "allow"
     },

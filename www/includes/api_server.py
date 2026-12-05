@@ -15944,17 +15944,103 @@ def _sqm_wan():
 # service, python3 stdlib only - see SQM_CF_BASE). Ookla's speedtest CLI is
 # an optional second engine: proprietary, under Ookla's own licence, NOT in
 # the Ubuntu archives and never shipped with TuxWall - scripts/install-
-# speedtest.sh fetches the official tarball from Ookla on this router
-# (the installer offers that; --no-speedtest skips it). Offered only when
-# the binary is present.
+# speedtest.sh fetches the official tarball from Ookla on this router, only
+# when an administrator asks for it (the installer's --with-ookla, or by
+# hand; the package never downloads it). Offered only when the binary is
+# present.
 SQM_SPEEDTEST_INSTALL = "sudo bash /var/www/html/scripts/install-speedtest.sh"
 SQM_SPEEDTEST_HINT = ("Ookla's speedtest CLI is not installed (optional - the built-in test needs nothing). "
                       "It is not shipped with TuxWall and comes under Ookla's own licence; to use it: `%s`"
                       % SQM_SPEEDTEST_INSTALL)
+# Ookla's CLI asks whoever runs it to accept Ookla's licence (EULA) and
+# privacy policy (GDPR). TuxWall never accepts them on anyone's behalf: an
+# administrator accepts them once in Bandwidth > Traffic Shaping (the Ookla
+# engine's dialog -> POST /api/sqm/ookla/accept), recorded in
+# SQM_OOKLA_ACCEPT_FILE (who, when, TuxWall + CLI version; root 0600). Only
+# then does the engine run, with --accept-license --accept-gdpr; before that
+# a start is refused (409). The built-in engine needs none of this.
+SQM_OOKLA_ACCEPT_FILE = "/var/lib/tuxwall/ookla-acceptance.json"
+SQM_OOKLA_EULA_URL = "https://www.speedtest.net/about/eula"
+SQM_OOKLA_PRIVACY_URL = "https://www.speedtest.net/about/privacy"
+SQM_OOKLA_NOT_ACCEPTED = ("Ookla's licence and privacy terms have not been accepted on this router. An administrator "
+                          "accepts them once in Bandwidth > Traffic Shaping (choose the Ookla engine). "
+                          "The built-in test needs nothing.")
 
 
 def sqm_speedtest_available():
     return shutil.which("speedtest") is not None
+
+
+def sqm_ookla_acceptance():
+    """The recorded acceptance of Ookla's terms (dict) or None."""
+    try:
+        with open(SQM_OOKLA_ACCEPT_FILE, "rb") as f:
+            raw = f.read(4097)
+        if len(raw) > 4096:
+            return None
+        doc = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if (not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("accepted") is not True
+            or not isinstance(doc.get("by"), str) or not doc["by"] or not isinstance(doc.get("ts"), (int, float))):
+        return None
+    return doc
+
+
+def sqm_ookla_state():
+    """Acceptance as the dashboard sees it (GET /api/sqm): no user names."""
+    acc = sqm_ookla_acceptance()
+    return {"accepted": acc is not None, "accepted_at": acc.get("at") if acc else None,
+            "eula": SQM_OOKLA_EULA_URL, "privacy": SQM_OOKLA_PRIVACY_URL}
+
+
+def sqm_ookla_options(body, raw=b""):
+    """POST /api/sqm/ookla/accept body: {"accept": true} records the
+    acceptance, {"accept": false} withdraws it. Anything else -> ValueError."""
+    if raw and raw.strip() and not (isinstance(body, dict) and body):
+        raise ValueError("Body must be a JSON object")
+    body = body if isinstance(body, dict) else {}
+    extra = sorted(str(k) for k in set(body) - {"accept"})
+    if extra:
+        raise ValueError("Unknown field: %s" % ", ".join(k[:20] for k in extra[:3]))
+    if not isinstance(body.get("accept"), bool):
+        raise ValueError("accept must be true or false")
+    return body["accept"]
+
+
+def _sqm_ookla_cli_version():
+    """First line of `speedtest --version` (prints the version, runs no test)."""
+    if not sqm_speedtest_available():
+        return None
+    try:
+        proc = subprocess.run(["speedtest", "--version"], capture_output=True, text=True, timeout=5,
+                              env=dict(os.environ, HOME=os.environ.get("HOME") or "/root"))
+        line = (proc.stdout or "").strip().splitlines()
+        return line[0][:80] if proc.returncode == 0 and line else None
+    except Exception:
+        return None
+
+
+def sqm_ookla_accept(identity, accept):
+    who = str((identity or {}).get("username") or "")[:64]
+    if not accept:
+        try:
+            os.unlink(SQM_OOKLA_ACCEPT_FILE)
+        except FileNotFoundError:
+            pass
+        print("[sqm] Ookla licence acceptance withdrawn by %s" % who, flush=True)
+        return {"ok": True, **sqm_ookla_state()}
+    if not who:
+        raise ValueError("no user")
+    now = time.time()
+    rec = {"v": 1, "accepted": True, "by": who, "ts": int(now),
+           "at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)),
+           "tuxwall_version": TUXWALL_VERSION, "speedtest_version": _sqm_ookla_cli_version(),
+           "eula": SQM_OOKLA_EULA_URL, "privacy": SQM_OOKLA_PRIVACY_URL}
+    if not _sqm_write_json(SQM_OOKLA_ACCEPT_FILE, json.dumps(rec, separators=(",", ":")), "sqm"):
+        raise OSError("could not record the acceptance")
+    print("[sqm] Ookla licence + privacy terms accepted by %s" % who, flush=True)
+    return {"ok": True, **sqm_ookla_state(), "accepted_by": who}
 
 
 def load_sqm_conf():
@@ -16025,7 +16111,7 @@ def sqm_status():
             "wan_shaped": wan_cake, "ifb_shaped": ifb_cake,
             "speedtest_available": sqm_speedtest_available(),
             "speedtest_hint": "" if sqm_speedtest_available() else SQM_SPEEDTEST_HINT,
-            "engines": sqm_engines(), "engine_default": "cloudflare",
+            "engines": sqm_engines(), "engine_default": "cloudflare", "ookla": sqm_ookla_state(),
             **drops}
 
 
@@ -16140,6 +16226,8 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
     try:
         if engine == "ookla" and not sqm_speedtest_available():
             raise RuntimeError(SQM_SPEEDTEST_HINT)
+        if engine == "ookla" and sqm_ookla_acceptance() is None:
+            raise RuntimeError(SQM_OOKLA_NOT_ACCEPTED)
         conf = load_sqm_conf()
         wan, ifb = conf["wan"], conf.get("ifb", SQM_DEFAULTS["ifb"])
         # Bufferbloat: ping the latency monitor's target ~4/s from here to the
@@ -16265,6 +16353,8 @@ def sqm_speedtest_start(shaped=False, engine="cloudflare"):
     if engine == "ookla" and not sqm_speedtest_available():
         raise SqmTestRefused("Ookla's speedtest is not installed here - use the built-in test (or install it: %s)"
                              % SQM_SPEEDTEST_INSTALL)
+    if engine == "ookla" and sqm_ookla_acceptance() is None:
+        raise SqmTestRefused(SQM_OOKLA_NOT_ACCEPTED)
     if shaped and not sqm_status().get("active"):
         raise SqmTestRefused("Shaping is off - apply limits first, or run the line-speed test")
     with _sqm_test_lock:
@@ -16945,9 +17035,13 @@ def sqm_run_speedtest(env, timeout=180, cmd=None):
     upload) arrive while it runs and are stamped on arrival -> phase marks
     {phase: [first, last]}; the "result" line is the document `-f json`
     prints. Returns (returncode, result | None, marks, text of the non-JSON /
-    error lines)."""
-    proc = subprocess.Popen(cmd or ["speedtest", "--accept-license", "--accept-gdpr", "-f", "jsonl"],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    error lines). Ookla's licence flags only after an administrator accepted
+    the terms (sqm_ookla_acceptance)."""
+    if cmd is None:
+        if sqm_ookla_acceptance() is None:
+            raise RuntimeError(SQM_OOKLA_NOT_ACCEPTED)
+        cmd = ["speedtest", "--accept-license", "--accept-gdpr", "-f", "jsonl"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     killed = threading.Event()
 
     def _kill():
@@ -21119,6 +21213,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send(500, {"ok": False, "error": str(exc)})
                 return
+            return
+
+        if path == "/api/sqm/ookla/accept":
+            # a person in the dashboard accepts a licence: refuse a POST without Origin/Referer too
+            if not (self.headers.get("Origin") or self.headers.get("Referer")):
+                self._send(403, {"ok": False, "error": "Origin header required"})
+                return
+            try:
+                accept = sqm_ookla_options(body, raw)
+            except ValueError as exc:
+                self._send(400, {"ok": False, "error": str(exc)})
+                return
+            try:
+                self._send(200, sqm_ookla_accept(identity, accept))
+            except Exception as exc:
+                self._send(500, {"ok": False, "error": str(exc)[:200]})
             return
 
         if path == "/api/dhcp/subnets":

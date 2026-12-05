@@ -220,7 +220,7 @@ the chat:
   `sudo systemctl reload-or-restart kea-dhcp4-server`,
   `sudo systemctl reload-or-restart unbound`,
   `sudo systemctl reload-or-restart nginx`, `sudo systemctl daemon-reload`,
-  `sudo tuxwall-sqm.sh`, `sudo speedtest --accept-license --accept-gdpr`
+  `sudo tuxwall-sqm.sh`
 
 Outage first steps:
 - LAN has no IPv4 internet (router itself pings out, or IPv6 still works):
