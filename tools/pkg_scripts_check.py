@@ -757,6 +757,67 @@ FW_FAKES = {
 }
 
 
+VN_FAKES = {
+    # vnstat: --dbiflist prints the database list, --add records the call (and the user running it)
+    "vnstat": '#!/bin/sh\n'
+              'if [ "$1" = "--dbiflist" ]; then [ -n "$FAKE_VN_FAIL" ] && exit 1; cat "$FAKE_VN_DB"; exit 0; fi\n'
+              'if [ "$1" = "--add" ]; then echo "add $3 as ${FAKE_AS:-root}" >> "$FAKE_LOG";'
+              ' [ "$3" = "$FAKE_VN_BAD" ] && exit 1; echo "$3" >> "$FAKE_VN_DB"; exit 0; fi\nexit 0\n',
+    "runuser": '#!/bin/sh\n[ "$1" = "-u" ] || exit 2; u=$2; shift 3; FAKE_AS=$u; export FAKE_AS; exec "$@"\n',
+    "ip": '#!/bin/sh\n# ip link show IFACE: present unless listed in FAKE_IP_ABSENT\n'
+          'for a in $FAKE_IP_ABSENT; do [ "$a" = "$3" ] && exit 1; done; exit 0\n',
+    "stat": '#!/bin/sh\necho "${FAKE_DB_OWNER:-vnstat}"\n',
+}
+
+
+def t_vnstat_track():
+    fn = func("vnstat_track_ifaces")
+    check(fn != "", "postinst defines vnstat_track_ifaces")
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    check('echo "   $(vnstat_track_ifaces)"' in body, "configure runs vnstat_track_ifaces")
+    d = tempfile.mkdtemp(prefix="pkg-vnstat-")
+    try:
+        fakebin(d, VN_FAKES)
+        roles = d + "/interfaces.json"
+        with open(roles, "w") as f:
+            json.dump({"wan": {"device": "enp5s0"}, "lan": {"device": "enp6s0"},
+                       "opt": [{"device": "enp6s0.10"}, {"device": "bad;name"}], "vpn": [{"device": "wg0"}]}, f)
+
+        def go(known, absent="", bad="", owner="vnstat", fail="", vnstat=True, wgconf="/nonexistent/wg0.conf", r=roles):
+            with open(d + "/db", "w") as f:
+                f.write("".join(k + "\n" for k in known))
+            vn = d + "/fbin/vnstat" if vnstat else d + "/fbin/no-vnstat"
+            rc, calls, out, err = bash_run(d, fn + 'vnstat_track_ifaces "%s" "%s" "%s/vnstat.db" "%s"\n' % (r, wgconf, d, vn),
+                                           {"FAKE_VN_DB": d + "/db", "FAKE_IP_ABSENT": absent, "FAKE_VN_BAD": bad,
+                                            "FAKE_DB_OWNER": owner, "FAKE_VN_FAIL": fail}, path_extra=False)
+            return rc, calls, out.strip()
+
+        rc, calls, out = go(["eno1", "enp5s0", "enp6s0"])
+        check(rc == 0 and calls == ["add enp6s0.10 as vnstat", "add wg0 as vnstat"],
+              "adds the missing VLAN + WireGuard, as the database owner (%s)" % calls)
+        check(out == "vnstat: now tracking enp6s0.10 wg0 (history appears within an hour)", "status line (%s)" % out)
+        rc, calls, out = go(["eno1", "enp5s0", "enp6s0", "enp6s0.10", "wg0"])
+        check(rc == 0 and calls == [] and "already tracked" in out, "idempotent: nothing to add")
+        rc, calls, out = go(["enp6s0"], absent="wg0 enp5s0")
+        check(calls == ["add enp6s0.10 as vnstat"], "interfaces that do not exist are skipped (%s)" % calls)
+        rc, calls, out = go(["enp5s0", "enp6s0"], owner="root")
+        check(calls == ["add enp6s0.10 as root", "add wg0 as root"], "root-owned database: plain vnstat --add")
+        rc, calls, out = go(["enp5s0", "enp6s0"], bad="wg0")
+        check(rc == 0 and "now tracking enp6s0.10" in out and "could not add wg0" in out, "a failed add is reported, never fatal")
+        rc, calls, out = go([], vnstat=False)
+        check(rc == 0 and calls == [] and "not installed" in out, "no vnstat: nothing done")
+        rc, calls, out = go([], fail="1")
+        check(rc == 0 and calls == [] and "left alone" in out, "unreadable database: left alone")
+        rc, calls, out = go(["enp5s0"], r=d + "/none", absent="wg0")
+        check(calls == [] and "already tracked" in out, "no interfaces.json and no wg0: nothing added")
+        open(d + "/wg0.conf", "w").close()
+        rc, calls, out = go(["enp5s0"], r=d + "/none", wgconf=d + "/wg0.conf")
+        check(calls == ["add wg0 as vnstat"], "wg0 from its config without interfaces.json")
+        check("bad;name" not in " ".join(calls), "invalid interface names never reach vnstat")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def t_firewall_fresh():
     fns = func("fw_lan_ifaces") + func("fw_ssh_ports") + func("fw_has_port_rule") + func("fw_fresh_allow")
     check(all(n + "()" in fns for n in ("fw_lan_ifaces", "fw_ssh_ports", "fw_has_port_rule", "fw_fresh_allow")),
@@ -2071,6 +2132,7 @@ def main():
     t_unbound_freebind()
     t_kea_retry()
     t_wait_lan()
+    t_vnstat_track()
     print("pkg_scripts_check: %d passed, %d failed" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)
 

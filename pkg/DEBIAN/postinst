@@ -867,6 +867,56 @@ PY
   done <<<"$out" | awk '!seen[$0]++'
   return 0
 }
+# Bandwidth > Interfaces long ranges (3.5.0) come from vnstat when it is
+# installed (TuxWall does not install it). vnstatd only tracks interfaces
+# that existed when its database was created, so a VLAN or WireGuard added
+# later has no history: add the TuxWall-managed interfaces (WAN, LAN,
+# OPT/VLAN and VPN devices of interfaces.json, wg0) that vnstat does not
+# know yet and that exist. Run as the database owner (vnstatd's user);
+# vnstatd picks them up within SaveInterval (RescanDatabaseOnSave). Never
+# installs vnstat, never fails the postinst. tools/pkg_scripts_check.py
+# runs this.
+vnstat_track_ifaces() {     # vnstat_track_ifaces [ROLES_JSON] [WG_CONF] [DB] [VNSTAT] -> one status line
+  local roles=${1:-/etc/tuxwall/interfaces.json} wgconf=${2:-/etc/wireguard/wg0.conf}
+  local db=${3:-/var/lib/vnstat/vnstat.db} vn=${4:-vnstat} known want="" i owner added=() failed=()
+  command -v "$vn" >/dev/null 2>&1 || { echo "vnstat: not installed (Bandwidth long ranges off)"; return 0; }
+  known="$("$vn" --dbiflist 1 2>/dev/null)" || { echo "vnstat: database not readable, left alone"; return 0; }
+  if [[ -s $roles ]]; then
+    want="$(python3 - "$roles" 2>/dev/null <<'PY' || true
+import json, sys
+d = json.load(open(sys.argv[1]))
+out = []
+for k in ("wan", "lan"):
+    v = d.get(k)
+    if isinstance(v, dict) and v.get("device"):
+        out.append(v["device"])
+for k in ("opt", "vpn"):
+    out += [v["device"] for v in d.get(k) or [] if isinstance(v, dict) and v.get("device")]
+print("\n".join(out))
+PY
+)"
+  fi
+  if [[ -e $wgconf ]] || ip link show wg0 >/dev/null 2>&1; then want+=$'\n'wg0; fi
+  owner="$(stat -c %U "$db" 2>/dev/null || echo root)"
+  while read -r i; do
+    [[ $i =~ ^[A-Za-z0-9_.:@-]{1,15}$ && $i != lo ]] || continue
+    grep -qxF -- "$i" <<<"$known" && continue
+    ip link show "$i" >/dev/null 2>&1 || continue
+    if [[ $owner != root ]] && command -v runuser >/dev/null 2>&1; then
+      runuser -u "$owner" -- "$vn" --add -i "$i" >/dev/null 2>&1 && added+=("$i") || failed+=("$i")
+    else
+      "$vn" --add -i "$i" >/dev/null 2>&1 && added+=("$i") || failed+=("$i")
+    fi
+  done < <(awk 'NF && !seen[$0]++' <<<"$want")
+  if (( ${#added[@]} )); then
+    echo "vnstat: now tracking ${added[*]} (history appears within an hour)${failed[*]:+; could not add ${failed[*]}}"
+  elif (( ${#failed[@]} )); then
+    echo "vnstat: could not add ${failed[*]}"
+  else
+    echo "vnstat: every TuxWall interface already tracked"
+  fi
+  return 0
+}
 fw_ssh_ports() {            # fw_ssh_ports [SSHD] -> sshd's ports (sshd -T), none without an SSH server
   local sshd=${1:-}
   [[ -n $sshd ]] || { [[ -x /usr/sbin/sshd ]] && sshd=/usr/sbin/sshd; } || sshd="$(command -v sshd 2>/dev/null)" || true
@@ -1880,6 +1930,7 @@ PY
     echo "   $(webroot_dir_perms)"
     echo "   $(alerts_json_perms)"
     systemctl restart tuxwall.service || true
+    echo "   $(vnstat_track_ifaces)"
 
     # Tripwire engine. Fresh installs start with every check Off (no
     # /etc/tuxwall/tripwire.json): the service idles with no detection
