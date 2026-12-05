@@ -142,7 +142,7 @@
             <label class="user-menu-item user-menu-toggle">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
               <span>Auto-refresh</span>
-              <input type="checkbox" id="auto-refresh" checked>
+              <input class="tw-toggle" type="checkbox" id="auto-refresh" checked>
             </label>
             <div class="user-menu-divider"></div>
             <button class="user-menu-item user-menu-logout" id="logout-btn" type="button" role="menuitem">
@@ -473,7 +473,7 @@
         <div class="vl-info" id="dev-src-hint" hidden></div>
         <div class="card-toolbar">
           <input type="search" id="search" placeholder="Filter by name, IP, MAC or vendor..." autocomplete="off">
-          <label class="alerts-check" id="dev-flagged-wrap" hidden><input type="checkbox" id="dev-flagged-only"> Flagged only</label>
+          <label class="alerts-check" id="dev-flagged-wrap" hidden><input class="tw-check" type="checkbox" id="dev-flagged-only"> Flagged only</label>
           <span class="muted" id="result-count"></span>
         </div>
         <div class="table-wrap">
@@ -736,12 +736,12 @@
             </table>
           </div>
           <div class="card-toolbar fw-form">
-            <label><input type="checkbox" id="dns-up-tls"> Encrypt upstream (DNS-over-TLS)</label>
+            <label><input class="tw-toggle" type="checkbox" id="dns-up-tls"> Encrypt upstream (DNS-over-TLS)</label>
             <span class="toolbar-spacer"></span>
             <span class="muted" id="dns-up-hint"></span>
             <button id="dns-up-save" class="btn btn-primary" type="button">Save &amp; reload Unbound</button>
           </div>
-          <p class="muted bl-note"><b>DNS-over-TLS</b> encrypts router→upstream queries (port 853, authenticated server certs). Providers carrying the green <span class="badge dns-up-tls">TLS</span> tag support it (AdGuard, CleanBrowsing, Cloudflare, OpenDNS, Quad9, Google — all verified reachable with valid certs from this router); untagged providers (Comodo, Control D, DNS.Watch) and Pi-hole/custom use plaintext port 53. Mullvad is marked <span class="badge badge-static">shutting down</span> — its public DNS service goes offline November 2, 2026, so don't pick it for new setups. TLS also requires the <b>Encrypt upstream</b> checkbox — the tag alone only marks support. LAN clients still query the router over plaintext 53 — DoT covers only the upstream hop.</p>
+          <p class="muted bl-note"><b>DNS-over-TLS</b> encrypts router→upstream queries (port 853, authenticated server certs). Providers carrying the green <span class="badge dns-up-tls">TLS</span> tag support it (AdGuard, CleanBrowsing, Cloudflare, OpenDNS, Quad9, Google — all verified reachable with valid certs from this router); untagged providers (Comodo, Control D, DNS.Watch) and Pi-hole/custom use plaintext port 53. Mullvad is marked <span class="badge badge-static">shutting down</span> — its public DNS service goes offline November 2, 2026, so don't pick it for new setups. TLS also requires the <b>Encrypt upstream</b> switch — the tag alone only marks support. LAN clients still query the router over plaintext 53 — DoT covers only the upstream hop.</p>
         </div>
       </div>
     </section>
@@ -887,11 +887,11 @@
         <div class="card-head"><h2>RPZ Policies</h2></div>
         <div class="card-toolbar bl-toolbar rpz-form">
           <input type="text" id="rpz-domain" placeholder="Domain, e.g. tracker.example.com (wildcard: covers subdomains too)" autocomplete="off" spellcheck="false" style="flex:1.6">
-          <select id="rpz-match" title="Match the query name, or any answer resolving into a bad IP range" style="flex:1">
+          <select class="tw-select" id="rpz-match" title="Match the query name, or any answer resolving into a bad IP range" style="flex:1">
             <option value="domain">Match: Domain</option>
             <option value="ip">Match: Answer IP</option>
           </select>
-          <select id="rpz-action" style="flex:1">
+          <select class="tw-select" id="rpz-action" style="flex:1">
             <option value="block">Block (NXDOMAIN)</option>
             <option value="drop">Drop (no answer)</option>
             <option value="redirect">Redirect</option>
@@ -1178,7 +1178,7 @@
           <div class="card-head">
             <h2>Live View</h2>
             <label class="fw-live-toggle">
-              <input type="checkbox" id="fw-live-toggle" checked>
+              <input class="tw-toggle" type="checkbox" id="fw-live-toggle" checked>
               <span>Auto-refresh</span>
             </label>
           </div>
@@ -1202,13 +1202,13 @@
           </div>
           <div class="card-toolbar bl-toolbar pf-form">
             <input type="number" id="pf-ext-port" placeholder="Ext port" min="1" max="65535" autocomplete="off" style="width:110px">
-            <select id="pf-proto">
+            <select class="tw-select" id="pf-proto">
               <option value="tcp">TCP</option>
               <option value="udp">UDP</option>
               <option value="both">TCP+UDP</option>
             </select>
             <span class="muted" style="padding:0 4px">→</span>
-            <select id="pf-int-ip" title="Internal host (from DHCP leases)"></select>
+            <select class="tw-select" id="pf-int-ip" title="Internal host (from DHCP leases)"></select>
             <input type="number" id="pf-int-port" placeholder="Int port" min="1" max="65535" autocomplete="off" style="width:110px">
             <input type="text"   id="pf-label"    placeholder="Label (optional)" autocomplete="off" style="width:160px" spellcheck="false">
             <button id="pf-add-btn" class="btn btn-primary" type="button">Add Rule</button>
@@ -1296,7 +1296,7 @@
                   <div class="fw-setting-title">Default Incoming Policy</div>
                   <div class="muted">Packets not matching any rule</div>
                 </div>
-                <select id="fw-def-incoming">
+                <select class="tw-select" id="fw-def-incoming">
                   <option value="deny">Deny</option>
                   <option value="reject">Reject</option>
                   <option value="allow">Allow</option>
@@ -1309,7 +1309,7 @@
                   <div class="fw-setting-title">Default Outgoing Policy</div>
                   <div class="muted">Packets not matching any rule</div>
                 </div>
-                <select id="fw-def-outgoing">
+                <select class="tw-select" id="fw-def-outgoing">
                   <option value="allow">Allow</option>
                   <option value="deny">Deny</option>
                   <option value="reject">Reject</option>
@@ -1322,7 +1322,7 @@
                   <div class="fw-setting-title">Logging</div>
                   <div class="muted">Log level for blocked packets</div>
                 </div>
-                <select id="fw-log-level">
+                <select class="tw-select" id="fw-log-level">
                   <option value="off">Off</option>
                   <option value="low">Low</option>
                   <option value="medium">Medium</option>
@@ -1348,7 +1348,7 @@
           <div class="fw-modal-grid">
             <label class="fw-field">
               <span>Action</span>
-              <select id="fw-action">
+              <select class="tw-select" id="fw-action">
                 <option value="allow">Allow (pass)</option>
                 <option value="deny">Deny (block)</option>
                 <option value="reject">Reject</option>
@@ -1357,20 +1357,20 @@
             </label>
             <label class="fw-field">
               <span>Direction</span>
-              <select id="fw-direction">
+              <select class="tw-select" id="fw-direction">
                 <option value="in">In</option>
                 <option value="out">Out</option>
               </select>
             </label>
             <label class="fw-field">
               <span>Interface</span>
-              <select id="fw-iface" title="Interface">
+              <select class="tw-select" id="fw-iface" title="Interface">
                 <option value="">any interface</option>
               </select>
             </label>
             <label class="fw-field">
               <span>Address family</span>
-              <select id="fw-family" title="Address family">
+              <select class="tw-select" id="fw-family" title="Address family">
                 <option value="both">both (v4+v6)</option>
                 <option value="v4">IPv4 only</option>
                 <option value="v6">IPv6 only</option>
@@ -1382,7 +1382,7 @@
             </label>
             <label class="fw-field">
               <span>Protocol</span>
-              <select id="fw-proto">
+              <select class="tw-select" id="fw-proto">
                 <option value="both">tcp+udp</option>
                 <option value="tcp">tcp</option>
                 <option value="udp">udp</option>
@@ -1789,9 +1789,9 @@
           <form class="trip-resolve" id="sec-trip-resolve" data-nosubmit hidden>
             <fieldset class="trip-checklist" id="sec-trip-checklist">
               <legend>Before restoring the network</legend>
-              <label class="trip-inline"><input type="checkbox" data-trip-ck="findings"> I reviewed the findings</label>
-              <label class="trip-inline"><input type="checkbox" data-trip-ck="cause"> The cause is fixed or understood</label>
-              <label class="trip-inline"><input type="checkbox" data-trip-ck="confirm"> I confirm restoring full network access</label>
+              <label class="trip-inline"><input class="tw-check" type="checkbox" data-trip-ck="findings"> I reviewed the findings</label>
+              <label class="trip-inline"><input class="tw-check" type="checkbox" data-trip-ck="cause"> The cause is fixed or understood</label>
+              <label class="trip-inline"><input class="tw-check" type="checkbox" data-trip-ck="confirm"> I confirm restoring full network access</label>
             </fieldset>
             <label class="fw-field trip-resolve-field trip-resolve-notefield"><span>Note (optional, kept in the audit log)</span><input type="text" id="sec-trip-note" maxlength="500" autocomplete="off" placeholder="e.g. false positive: Home Assistant update"></label>
             <label class="fw-field trip-resolve-field"><span>Admin password</span><input type="password" id="sec-trip-pass" autocomplete="off"></label>
@@ -1836,7 +1836,7 @@
             <span class="trip-set-note">A block always sends an urgent push first, before the network is cut; the push server stays reachable while tripped.</span>
           </div>
           <div class="trip-notify" id="sec-trip-notify">
-            <label class="trip-inline"><input type="checkbox" id="sec-trip-notify-log"> Push log-only events</label>
+            <label class="trip-inline"><input class="tw-toggle" type="checkbox" id="sec-trip-notify-log"> Push log-only events</label>
             <label class="trip-inline">at most one per check every <input type="number" id="sec-trip-notify-win" min="1" max="1440" inputmode="numeric"> min</label>
             <button type="button" class="btn btn-sm" id="sec-trip-notify-save" disabled>Save</button>
           </div>
@@ -1867,7 +1867,7 @@
           </div>
           <form class="trip-rec-form" id="sec-trip-rec-form" data-nosubmit>
             <label class="fw-field trip-rec-dur"><span>Duration</span>
-              <select id="sec-trip-rec-min">
+              <select class="tw-select" id="sec-trip-rec-min">
                 <option value="30">30 minutes</option>
                 <option value="60" selected>60 minutes</option>
                 <option value="90">90 minutes</option>
@@ -1876,7 +1876,7 @@
             </label>
             <label class="fw-field trip-rec-pass"><span>Admin password</span><input type="password" id="sec-trip-rec-pass" autocomplete="off"></label>
             <button id="sec-trip-rec-start" class="btn btn-sm btn-primary btn-act" type="button">Start recovery</button>
-            <label class="trip-inline trip-rec-localonly" id="sec-trip-rec-lo-wrap" hidden><input type="checkbox" id="sec-trip-rec-lo"> Use only the local model (no AI traffic to the internet)</label>
+            <label class="trip-inline trip-rec-localonly" id="sec-trip-rec-lo-wrap" hidden><input class="tw-check" type="checkbox" id="sec-trip-rec-lo"> Use only the local model (no AI traffic to the internet)</label>
           </form>
         </div>
         <div class="trip-rec-body" id="sec-trip-rec-active" hidden>
@@ -1924,8 +1924,8 @@
           <span class="muted" id="sec-trip-hist-note">Every evaluated event, kept 90 days.</span>
         </div>
         <div class="card-toolbar trip-hist-filters">
-          <label class="fw-field"><span>Check</span><select id="sec-trip-hist-check"><option value="">All checks</option></select></label>
-          <label class="fw-field"><span>Result</span><select id="sec-trip-hist-action">
+          <label class="fw-field"><span>Check</span><select class="tw-select" id="sec-trip-hist-check"><option value="">All checks</option></select></label>
+          <label class="fw-field"><span>Result</span><select class="tw-select" id="sec-trip-hist-action">
             <option value="">All results</option>
             <option value="block">Blocked</option>
             <option value="log">Logged</option>
@@ -1933,7 +1933,7 @@
             <option value="excluded">Excluded</option>
             <option value="absorb">Absorbed (deception)</option>
           </select></label>
-          <label class="fw-field"><span>Time</span><select id="sec-trip-hist-range-sel">
+          <label class="fw-field"><span>Time</span><select class="tw-select" id="sec-trip-hist-range-sel">
             <option value="86400">Last 24 hours</option>
             <option value="604800">Last 7 days</option>
             <option value="2592000">Last 30 days</option>
@@ -3140,19 +3140,19 @@
         </div>
         <div class="card-toolbar trip-hist-filters sys-alerts-filters">
           <label class="fw-field"><span>Search</span><input type="search" id="sys-alerts-q" placeholder="Title, detail or check" autocomplete="off" spellcheck="false"></label>
-          <label class="fw-field"><span>Status</span><select id="sys-alerts-status">
+          <label class="fw-field"><span>Status</span><select class="tw-select" id="sys-alerts-status">
             <option value="all">All</option>
             <option value="open">Open</option>
             <option value="resolved">Resolved</option>
             <option value="notice">Device alerts (push only)</option>
           </select></label>
-          <label class="fw-field"><span>Severity</span><select id="sys-alerts-sev">
+          <label class="fw-field"><span>Severity</span><select class="tw-select" id="sys-alerts-sev">
             <option value="">All severities</option>
             <option value="critical">Critical</option>
             <option value="warning">Warning</option>
             <option value="info">Info</option>
           </select></label>
-          <label class="fw-field"><span>Source</span><select id="sys-alerts-src"><option value="">All sources</option></select></label>
+          <label class="fw-field"><span>Source</span><select class="tw-select" id="sys-alerts-src"><option value="">All sources</option></select></label>
           <span class="toolbar-spacer"></span>
           <button type="button" class="btn btn-sm" id="sys-alerts-ack-all" hidden>Acknowledge all</button>
         </div>
@@ -3180,7 +3180,7 @@
           <span class="muted" id="alerts-hint">In-app timeline is always on</span>
         </div>
         <div class="alerts-grid">
-          <label class="alerts-check alerts-wide"><input type="checkbox" id="alerts-enabled"> Send external notifications</label>
+          <label class="alerts-check alerts-wide"><input class="tw-toggle" type="checkbox" id="alerts-enabled"> Send external notifications</label>
           <label class="fw-field alerts-wide">
             <span>Webhook URL</span>
             <input type="text" id="alerts-webhook" placeholder="https://example.com/tuxwall-hook" autocomplete="off" spellcheck="false">
@@ -3191,18 +3191,18 @@
           </label>
           <label class="fw-field">
             <span>Minimum severity</span>
-            <select id="alerts-severity">
+            <select class="tw-select" id="alerts-severity">
               <option value="info">Info</option>
               <option value="warning" selected>Warning</option>
               <option value="critical">Critical</option>
             </select>
           </label>
           <label class="alerts-check">
-            <input type="checkbox" id="alerts-resolved" checked>
+            <input class="tw-toggle" type="checkbox" id="alerts-resolved" checked>
             Notify when an incident resolves
           </label>
           <label class="alerts-check alerts-wide">
-            <input type="checkbox" id="alerts-webdown" checked>
+            <input class="tw-toggle" type="checkbox" id="alerts-webdown" checked>
             Push when the web server (nginx) is down
           </label>
         </div>
@@ -3223,7 +3223,7 @@
         <div class="alerts-grid">
           <label class="fw-field">
             <span>New device</span>
-            <select id="dev-al-new">
+            <select class="tw-select" id="dev-al-new">
               <option value="lan">On the main LAN</option>
               <option value="all">On any network (LAN, VLANs, VPN)</option>
               <option value="off">Off</option>
@@ -3231,14 +3231,14 @@
           </label>
           <label class="fw-field">
             <span>Findings from</span>
-            <select id="dev-al-sev">
+            <select class="tw-select" id="dev-al-sev">
               <option value="medium">Warning (medium) and above</option>
               <option value="high">High and above</option>
               <option value="critical">Critical only</option>
             </select>
           </label>
-          <label class="alerts-check"><input type="checkbox" id="dev-al-findings"> Notify when a device is flagged</label>
-          <label class="alerts-check"><input type="checkbox" id="dev-al-quar"> Notify on quarantine, release and expiry</label>
+          <label class="alerts-check"><input class="tw-toggle" type="checkbox" id="dev-al-findings"> Notify when a device is flagged</label>
+          <label class="alerts-check"><input class="tw-toggle" type="checkbox" id="dev-al-quar"> Notify on quarantine, release and expiry</label>
         </div>
         <div class="card-toolbar alerts-actions">
           <button class="btn btn-primary" id="dev-al-save" type="button">Save device alerts</button>
@@ -3255,8 +3255,8 @@
         </div>
         <div class="card-toolbar trip-hist-filters sys-atypes-filters">
           <label class="fw-field"><span>Search</span><input type="search" id="sys-atypes-q" placeholder="Alert or description" autocomplete="off" spellcheck="false"></label>
-          <label class="fw-field"><span>Source</span><select id="sys-atypes-src"><option value="">All sources</option></select></label>
-          <label class="fw-field"><span>Mode</span><select id="sys-atypes-mode">
+          <label class="fw-field"><span>Source</span><select class="tw-select" id="sys-atypes-src"><option value="">All sources</option></select></label>
+          <label class="fw-field"><span>Mode</span><select class="tw-select" id="sys-atypes-mode">
             <option value="">All modes</option>
             <option value="push">Push + dashboard</option>
             <option value="dashboard">Dashboard only</option>
@@ -3426,7 +3426,7 @@
         <input type="hidden" id="dhcp-f-key">
         <div class="fw-modal-grid">
           <label class="fw-field"><span>Interface</span>
-            <select id="dhcp-f-iface"></select></label>
+            <select class="tw-select" id="dhcp-f-iface"></select></label>
           <label class="fw-field"><span>Subnet (CIDR)</span>
             <input type="text" id="dhcp-f-subnet" placeholder="192.168.1.0/24" data-lan-placeholder="{lan_cidr}" autocomplete="off" spellcheck="false"></label>
           <label class="fw-field"><span>Lease time (seconds)</span>
@@ -3461,8 +3461,8 @@
           <label class="fw-field"><span>Port</span>
             <input type="number" id="unbound-f-port" min="1" max="65535" autocomplete="off"></label>
           <label class="fw-field"><span>Protocols</span>
-            <span><label><input type="checkbox" id="unbound-f-ip4"> IPv4</label>
-            &nbsp;<label><input type="checkbox" id="unbound-f-ip6"> IPv6</label></span></label>
+            <span><label><input class="tw-check" type="checkbox" id="unbound-f-ip4"> IPv4</label>
+            &nbsp;<label><input class="tw-check" type="checkbox" id="unbound-f-ip6"> IPv6</label></span></label>
           <label class="fw-field"><span>Upstream forwarders, one per line (empty = recursive)</span>
             <textarea id="unbound-f-fwd" rows="2" placeholder="1.1.1.1" spellcheck="false"></textarea></label>
         </div>
@@ -3579,9 +3579,9 @@
               </div>
               <div class="bk-fields">
                 <label class="fw-field"><span>Frequency</span>
-                  <select id="bk-sched-freq"><option value="daily">Every day</option><option value="weekly">Every week</option></select></label>
+                  <select class="tw-select" id="bk-sched-freq"><option value="daily">Every day</option><option value="weekly">Every week</option></select></label>
                 <label class="fw-field" id="bk-sched-wd-wrap" hidden><span>Weekday</span>
-                  <select id="bk-sched-wd"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></label>
+                  <select class="tw-select" id="bk-sched-wd"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select></label>
                 <label class="fw-field"><span>Time (router clock)</span>
                   <input type="time" id="bk-sched-time" value="03:30" step="60" required></label>
               </div>
@@ -3683,7 +3683,7 @@
           </div>
           <div class="card-toolbar bk-browse-bar">
             <label class="fw-field bk-browse-field"><span>Backup</span>
-              <select id="bk-browse-pick"><option value="">No backups yet</option></select></label>
+              <select class="tw-select" id="bk-browse-pick"><option value="">No backups yet</option></select></label>
             <button class="btn btn-sm" id="bk-browse-go" type="button">Browse</button>
             <span class="muted bk-hint bk-browse-empty" id="bk-browse-empty">Or use <b>Browse</b> in the list on the Backups tab.</span>
           </div>
@@ -3694,7 +3694,7 @@
             </div>
             <div class="card-toolbar bk-files-toolbar">
               <input type="search" id="bk-sys-files-search" placeholder="Filter files or services…" aria-label="Filter files or services" autocomplete="off" spellcheck="false">
-              <select id="bk-sys-svc" aria-label="Select every file of a service"><option value="">Select a service's files…</option></select>
+              <select class="tw-select" id="bk-sys-svc" aria-label="Select every file of a service"><option value="">Select a service's files…</option></select>
               <span class="toolbar-spacer"></span>
               <span class="muted" id="bk-sys-files-count"></span>
               <button class="btn btn-sm" id="bk-sys-pick-all" type="button" title="Select every file that matches the filter (and the chosen service)">Select all</button>
@@ -3745,7 +3745,7 @@
               <p class="bk-text">Only config files go in (no dashboard code, DHCP leases or binaries). Private keys, tokens, passwords, API keys, webhook URLs and plugin secrets are removed or redacted, and the export is re-scanned before it is written. Use it for support requests or to compare configs; it cannot fully restore this router.</p>
               <div class="bk-fields">
                 <label class="fw-field"><span>From backup</span>
-                  <select id="bk-san-pick"><option value="">No system backups yet</option></select></label>
+                  <select class="tw-select" id="bk-san-pick"><option value="">No system backups yet</option></select></label>
               </div>
             </div>
             <div class="card-toolbar bk-foot">
@@ -3794,9 +3794,9 @@
           <span class="log-live" id="log-live" role="status" aria-live="polite">Live</span>
         </div>
         <div class="card-toolbar log-toolbar">
-          <label class="log-ctl"><span>Source</span><select id="log-source"></select></label>
+          <label class="log-ctl"><span>Source</span><select class="tw-select" id="log-source"></select></label>
           <label class="log-ctl"><span>Level</span>
-            <select id="log-priority">
+            <select class="tw-select" id="log-priority">
               <option value="">All</option>
               <option value="notice">Notice+</option>
               <option value="warning">Warnings+</option>
@@ -3804,7 +3804,7 @@
             </select>
           </label>
           <label class="log-ctl"><span>Lines</span>
-            <select id="log-lines">
+            <select class="tw-select" id="log-lines">
               <option value="100">100</option>
               <option value="200" selected>200</option>
               <option value="500">500</option>
@@ -3813,7 +3813,7 @@
           </label>
           <button class="btn btn-sm" id="log-refresh" type="button">Refresh</button>
           <button class="btn btn-sm" id="log-copy" type="button">Copy</button>
-          <label class="log-ctl log-follow"><input type="checkbox" id="log-follow" checked> Auto-refresh</label>
+          <label class="log-ctl log-follow"><input class="tw-toggle" type="checkbox" id="log-follow" checked> Auto-refresh</label>
         </div>
         <pre class="log-view" id="log-view"></pre>
         <p class="muted log-meta" id="log-meta"></p>
@@ -4007,13 +4007,13 @@
             </label>
             <label class="fw-field" id="um-role-field">
               <span>Role</span>
-              <select id="um-role">
+              <select class="tw-select" id="um-role">
                 <option value="viewer">Viewer (read-only)</option>
                 <option value="admin">Admin (full control)</option>
               </select>
             </label>
             <label class="fw-field um-check" id="um-enabled-field">
-              <input type="checkbox" id="um-enabled" checked>
+              <input class="tw-toggle" type="checkbox" id="um-enabled" checked>
               <span>Account enabled</span>
             </label>
           </form>
@@ -4052,7 +4052,7 @@
             </div>
             <div class="ai-side-section">
               <div class="ai-side-label">Agent Model</div>
-              <select id="agent-model-select" class="ai-model-sel">
+              <select id="agent-model-select" class="ai-model-sel tw-select">
                 <option value="">Loading…</option>
               </select>
               <div id="agent-status" class="agent-status"></div>
@@ -4256,7 +4256,7 @@
     <div class="fw-field"><span>Target</span><div class="mono" id="cs-ban-target" style="padding:8px 0">—</div></div>
     <label class="fw-field">
       <span>Ban duration</span>
-      <select id="cs-ban-duration">
+      <select class="tw-select" id="cs-ban-duration">
         <option value="1h">1 hour</option>
         <option value="4h">4 hours</option>
         <option value="24h">24 hours</option>

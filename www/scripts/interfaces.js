@@ -359,16 +359,16 @@
   }
   function field(label, inner, cls) { return '<label class="if-f' + (cls ? " " + cls : "") + '"><span>' + esc(label) + "</span>" + inner + "</label>"; }
   function inp(k, v, ph, extra) { return '<input type="text" class="if-in" data-k="' + k + '" value="' + esc(v || "") + '" placeholder="' + esc(ph || "") + '" spellcheck="false" autocomplete="off"' + (extra || "") + ">"; }
-  function chk(k, v, label) { return '<label class="if-chk"><input type="checkbox" data-k="' + k + '"' + (v ? " checked" : "") + "> " + esc(label) + "</label>"; }
+  function chk(k, v, label) { return '<label class="if-chk"><input type="checkbox" class="tw-check" data-k="' + k + '"' + (v ? " checked" : "") + "> " + esc(label) + "</label>"; }
 
   function netFields(prefix, n, kind) {
     var h = "";
     if (kind !== "lan") h += field("Name", inp(prefix + ".name", n.name, "e.g. IoT"));
     if (n.vlan != null && kind === "opt") {
-      h += field("Parent port", '<select class="if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>");
+      h += field("Parent port", '<select class="tw-select if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>");
       h += field("VLAN id", inp(prefix + ".vlan", n.vlan, "1-4094", ' inputmode="numeric"'));
     } else {
-      h += field("Port", '<select class="if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>");
+      h += field("Port", '<select class="tw-select if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>");
     }
     h += field("Address / prefix", inp(prefix + ".address", n.address, "192.168.20.1/24"));
     h += '<div class="if-f if-f-row">' + chk(prefix + ".dhcp", n.dhcp, "DHCP server") + chk(prefix + ".ra", n.ra, "IPv6 RA") + "</div>";
@@ -383,8 +383,8 @@
     var cards = [];
     var w = d.wan || {};
     cards.push('<div class="if-ed-card"><div class="if-ed-head">' + roleChip("wan", "WAN") + ' <span class="if-sub">internet uplink</span></div>' +
-      field("Port", '<select class="if-in" data-k="wan.device">' + nicOptions(w.device, false) + "</select>") +
-      field("Mode", '<select class="if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") + '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>") +
+      field("Port", '<select class="tw-select if-in" data-k="wan.device">' + nicOptions(w.device, false) + "</select>") +
+      field("Mode", '<select class="tw-select if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") + '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>") +
       (w.mode === "static" ? field("Address / prefix", inp("wan.address", w.address, "203.0.113.2/24")) + field("Gateway", inp("wan.gateway", w.gateway, "203.0.113.1")) : "") +
       "</div>");
     cards.push('<div class="if-ed-card">' + '<div class="if-ed-head">' + roleChip("lan", "LAN") + ' <span class="if-sub">main network</span></div>' + netFields("lan", d.lan || {}, "lan") + "</div>");
@@ -394,7 +394,7 @@
         (o.vlan != null ? ' <span class="if-sub">VLAN</span>' : "") + (isNew ? ' <span class="if-new">new</span>' : "") +
         '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" data-rm-opt="' + k + '">Remove</button></div>' +
         netFields("opt." + k, o, "opt") +
-        field("Policy preset", '<select class="if-in" data-preset-new="' + k + '"><option value="">' + (isNew ? "Internet only (IoT) — default" : "keep current rules") + "</option>" +
+        field("Policy preset", '<select class="tw-select if-in" data-preset-new="' + k + '"><option value="">' + (isNew ? "Internet only (IoT) — default" : "keep current rules") + "</option>" +
           Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '"' + (o.__preset === p ? " selected" : "") + ">" + esc(PRESETS[p]) + "</option>"; }).join("") + "</select>") +
         "</div>");
     });
@@ -522,8 +522,8 @@
       return '<div class="if-apply"><button type="button" class="btn btn-sm" disabled aria-disabled="true">Apply plan</button>' +
         '<span class="if-sub">' + esc(p.lock_message || "Apply is switched off on this router.") + "</span></div>";
     }
-    return '<div class="if-apply">' + (p.lockout ? '<label class="if-chk hot"><input type="checkbox" id="if-ack"> I understand I may lose this session; it rolls back after 60 s unless confirmed.</label>' : "") +
-      '<label class="if-chk"><input type="checkbox" id="if-after-reboot"> Write files only; take effect after a reboot</label>' +
+    return '<div class="if-apply">' + (p.lockout ? '<label class="if-chk hot"><input type="checkbox" class="tw-check" id="if-ack"> I understand I may lose this session; it rolls back after 60 s unless confirmed.</label>' : "") +
+      '<label class="if-chk"><input type="checkbox" class="tw-check" id="if-after-reboot"> Write files only; take effect after a reboot</label>' +
       '<button type="button" class="btn btn-primary btn-sm" id="if-apply">Apply plan</button></div>';
   }
 
@@ -594,7 +594,7 @@
     var kind = sel.c === "gw" ? "gw" : "fwd";
     var cur = (state.pedits[sel.r] || {})[sel.c] || cell.state;
     var h = '<div class="if-pm-edit"><label class="if-f"><span>Set ' + esc(rn) + " → " + esc(cn) + "</span>" +
-      '<select class="if-in" id="if-cell-sel">' + CELL_CHOICES[kind].map(function (s) {
+      '<select class="tw-select if-in" id="if-cell-sel">' + CELL_CHOICES[kind].map(function (s) {
         return '<option value="' + s + '"' + (s === cur ? " selected" : "") + ">" + esc(STATE_LABEL[s]) + "</option>";
       }).join("") + (CELL_CHOICES[kind].indexOf(cur) < 0 ? '<option value="" selected>' + esc(STATE_LABEL[cur] || cur) + " (current)</option>" : "") + "</select></label>";
     if ((state.pedits[sel.r] || {})[sel.c]) h += '<button type="button" class="btn btn-sm" id="if-cell-undo">Undo this cell</button>';
@@ -613,8 +613,8 @@
     var n = peditCount();
     var nets = (state.policy.rows || []).filter(function (r) { return r.id !== "wan"; });
     bar.innerHTML = '<button type="button" class="btn btn-sm" id="if-pm-toggle" aria-pressed="' + state.pmEdit + '">' + (state.pmEdit ? "Done editing" : "Edit policy") + "</button>" +
-      (state.pmEdit ? '<span class="if-pm-preset"><select class="if-in" id="if-pm-net" aria-label="Network">' + nets.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; }).join("") +
-        '</select><select class="if-in" id="if-pm-preset" aria-label="Preset">' + Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '">' + esc(PRESETS[p]) + "</option>"; }).join("") +
+      (state.pmEdit ? '<span class="if-pm-preset"><select class="tw-select if-in" id="if-pm-net" aria-label="Network">' + nets.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; }).join("") +
+        '</select><select class="tw-select if-in" id="if-pm-preset" aria-label="Preset">' + Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '">' + esc(PRESETS[p]) + "</option>"; }).join("") +
         '</select><button type="button" class="btn btn-sm" id="if-pm-apply-preset">Use preset</button></span>' : "") +
       '<span class="toolbar-spacer"></span>' + (n ? '<span class="if-sub">' + n + " edited cell" + (n > 1 ? "s" : "") + '</span><button type="button" class="btn btn-sm" id="if-pm-discard">Discard edits</button>' : "") +
       '<button type="button" class="btn btn-primary btn-sm" id="if-pm-review">Review plan</button>';

@@ -236,7 +236,7 @@
       const req = f.required ? " required" : "";
       let input;
       if (f.options && f.options.length) {
-        input = '<select id="' + id + '" data-key="' + esc(f.key) + '"' + req + ">" +
+        input = '<select class="tw-select" id="' + id + '" data-key="' + esc(f.key) + '"' + req + ">" +
           f.options.map((o) => '<option value="' + esc(o.value) + '"' + (o.value === f.default ? " selected" : "") + ">" +
             esc(o.label) + (o.description ? " — " + esc(o.description) : "") + "</option>").join("") + "</select>";
       } else {
@@ -343,7 +343,7 @@
         '<label class="fw-field" for="aim-l-url"><span>Server URL</span><input type="text" inputmode="url" id="aim-l-url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.20:1234/v1" value="' + esc(c ? c.baseURL : "") + '"></label>' +
         secretField("aim-l-key", "API key (optional)", c && c.hasKey ? "Stored: leave empty to keep it" : "Only if the server needs one",
           "Saved in " + esc(S.data.keysDir || "/etc/tuxwall/agent/keys") + ", not in the config file.") +
-        (c && c.hasKey ? '<label class="fw-field aim-check"><input type="checkbox" id="aim-l-clear"> <span>Remove the stored key</span></label>' : "") +
+        (c && c.hasKey ? '<label class="fw-field aim-check"><input type="checkbox" class="tw-check" id="aim-l-clear"> <span>Remove the stored key</span></label>' : "") +
         '<label class="fw-field" for="aim-l-models"><span>Model IDs (one per line)</span>' +
           '<textarea id="aim-l-models" rows="4" spellcheck="false" placeholder="qwen3:8b">' + esc(models.join("\n")) + "</textarea></label>" +
         '<div class="aim-actions">' +
@@ -391,7 +391,7 @@
       '<dl class="aim-facts"><dt>In use now</dt><dd>' + esc(effName) + ' <code>' + esc(eff) + "</code></dd>" +
       "<dt>Configured</dt><dd>" + (conf ? "<code>" + esc(conf) + "</code>" : "automatic (opencode picks)") + "</dd></dl>" +
       '<form class="aim-form" data-form="default" novalidate>' +
-        '<label class="fw-field" for="aim-def"><span>Default model</span><select id="aim-def">' +
+        '<label class="fw-field" for="aim-def"><span>Default model</span><select class="tw-select" id="aim-def">' +
           '<option value="">Automatic (opencode picks)</option>' + opts + "</select></label>" +
         '<div class="aim-actions"><button type="submit" class="btn btn-sm btn-primary">Save default</button></div>' +
       "</form>";

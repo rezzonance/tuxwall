@@ -653,7 +653,7 @@
       '<div class="tl-chiprow" role="group" aria-label="Source">' +
         SOURCES.map(function (s) { return chip("src", s.id, s.label, srcCount[s.id] || 0, tl.src[s.id]); }).join("") +
       "</div>" +
-      '<label class="tl-group-toggle"><input type="checkbox"' + (tl.group ? " checked" : "") + '> Group by attacker</label>';
+      '<label class="tl-group-toggle"><input type="checkbox" class="tw-check"' + (tl.group ? " checked" : "") + '> Group by attacker</label>';
 
     var list = stories(filtered());
     var box = tl.root.querySelector(".tl-list");

@@ -159,7 +159,7 @@
       '<span class="aip-logo" aria-hidden="true">' + IC.spark + "</span>" +
       '<h2 class="aip-title" id="aip-title">Assistant</h2>' +
       '<label class="aip-sr" for="aip-model">Model</label>' +
-      '<select class="aip-model" id="aip-model" title="Model (shared with the AI Assistant page)"><option value="">Loading…</option></select>' +
+      '<select class="tw-select aip-model" id="aip-model" title="Model (shared with the AI Assistant page)"><option value="">Loading…</option></select>' +
       '<button type="button" class="aip-icon-btn" data-aip="new" aria-label="New chat" title="New chat">' + IC.plus + "</button>" +
       '<button type="button" class="aip-icon-btn" data-aip="full" aria-label="Open full view" title="Open full view (AI Assistant page)">' + IC.expand + "</button>" +
       '<button type="button" class="aip-icon-btn" data-aip="close" aria-label="Close assistant" title="Close (Esc)">' + IC.close + "</button>" +

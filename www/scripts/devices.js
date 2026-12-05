@@ -693,7 +693,7 @@
           <span><b>Isolate</b><br><span class="muted">Nothing is forwarded to or from the device — no internet, no other networks or VLANs, no VPN. Of the router it can only reach DNS, DHCP and ping, so it stays diagnosable and can be released.</span></span></label>
       </div>
       <div class="alerts-grid dev-q-grid">
-        <label class="fw-field"><span>Ends</span><select id="dev-q-exp">${opts}</select></label>
+        <label class="fw-field"><span>Ends</span><select class="tw-select" id="dev-q-exp">${opts}</select></label>
         <label class="fw-field"><span>Note (optional)</span><input type="text" id="dev-q-note" maxlength="200" autocomplete="off"></label>
       </div>
       <p class="vl-info">Matched by ${d.mac ? `its MAC address (<span class="mono">${esc(d.mac)}</span>) and ` : ""}its current addresses; the router keeps them up to date as they change. It survives reboots${d.private_mac ? ". This device uses a <b>private MAC</b>: if it picks a new one, only its current addresses stay blocked" : ""}.${d.kind === "wg" ? "" : " Devices on the same switch or Wi-Fi network still reach it directly."}</p>
@@ -783,12 +783,12 @@
         ${opt("kind", false, `Every “${esc(kl)}” on every device`, "Network-wide, for this finding kind")}
       </div>
       <div class="alerts-grid dev-q-grid">
-        <label class="fw-field"><span>Silence for</span><select id="dev-s-exp">${exp}</select></label>
+        <label class="fw-field"><span>Silence for</span><select class="tw-select" id="dev-s-exp">${exp}</select></label>
         <label class="fw-field"><span>Note (optional)</span><input type="text" id="dev-s-note" maxlength="200" autocomplete="off" placeholder="e.g. TV vendor telemetry"></label>
       </div>
       ${crit ? `<div class="vl-info dev-s-crit">
           <p><b>This finding is critical</b> (a botnet C2 connection or an attack response the device sent). Silencing it means a compromised device may go unnoticed.</p>
-          <label class="alerts-check"><input type="checkbox" id="dev-s-crit"> Including critical findings — I know the cause</label>
+          <label class="alerts-check"><input type="checkbox" class="tw-check" id="dev-s-crit"> Including critical findings — I know the cause</label>
         </div>`
         : `<p class="muted dev-small">Silenced findings stay recorded (Security → Local, “Show silenced”) but no longer count toward health or Flagged and send no alerts. Critical findings (botnet C2 connections, outbound attack responses) stay visible.</p>`}
       <div class="login-error dev-q-err" id="dev-s-err" hidden></div>
@@ -1220,7 +1220,7 @@
       ${items.length ? `<div class="table-wrap"><table class="dev-table"><thead><tr><th>Indicator</th><th>Type</th><th>Severity</th><th>Note</th><th>Added</th><th></th></tr></thead><tbody>${indRows}</tbody></table></div>` : ""}
       <form class="card-toolbar ti-add" id="ti-add" data-nosubmit>
         <input type="text" id="ti-add-val" placeholder="IP, CIDR or domain" autocomplete="off" spellcheck="false">
-        <select id="ti-add-sev" aria-label="Severity">
+        <select class="tw-select" id="ti-add-sev" aria-label="Severity">
           <option value="high" selected>High</option><option value="critical">Critical</option>
           <option value="medium">Medium</option><option value="low">Low</option>
         </select>

@@ -455,3 +455,73 @@ html.tw-mascots .fw-hero-sub #fw-logging-state { white-space: nowrap; }
 #totp-card > form { padding: 12px 16px 16px; }
 #totp-card > form > *:first-child { margin-top: 0; }
 #totp-card .login-input + .btn { margin-top: 12px; }
+
+/* ===========================================================================
+   Consistency pass (Dec 2026): one control style, one dialog family, one note.
+   Existing variables only; sizes chosen so rows keep their height.
+   ======================================================================== */
+
+/* --- Checkbox (list / filter selection): input.tw-check ------------------
+   Plugin pages (.plugin-view) get the same look without markup changes. */
+:is(input.tw-check, .plugin-view input[type="checkbox"]:not([role="switch"], .tw-toggle)) {
+  -webkit-appearance: none; appearance: none;
+  flex: none; width: 16px; height: 16px; margin: 0;
+  vertical-align: -3px;
+  border: 1.5px solid color-mix(in srgb, var(--muted) 55%, var(--border));
+  border-radius: 5px !important;   /* themes.css rounds every .card-toolbar input */
+  background: var(--bg-elev) no-repeat center / 12px 12px;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+:is(input.tw-check, .plugin-view input[type="checkbox"]:not([role="switch"], .tw-toggle)):hover:not(:disabled) { border-color: var(--tw-check-on, var(--accent)); }
+:is(input.tw-check, .plugin-view input[type="checkbox"]:not([role="switch"], .tw-toggle)):is(:checked, :indeterminate) {
+  border-color: var(--tw-check-on, var(--accent));
+  background-color: var(--tw-check-on, var(--accent));
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E");
+}
+:is(input.tw-check, .plugin-view input[type="checkbox"]:not([role="switch"], .tw-toggle)):indeterminate {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.2' stroke-linecap='round'%3E%3Cpath d='M6 12h12'/%3E%3C/svg%3E");
+}
+:is(input.tw-check, .plugin-view input[type="checkbox"]:not([role="switch"], .tw-toggle)):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(input.tw-check, .plugin-view input[type="checkbox"]:not([role="switch"], .tw-toggle)):disabled { opacity: .45; cursor: not-allowed; }
+#sec-trip-card .trip-checklist { --tw-check-on: var(--red); }
+
+/* --- Switch for on/off settings: input.tw-toggle (the small .fw-switch) -- */
+input.tw-toggle {
+  -webkit-appearance: none; appearance: none;
+  flex: none; width: 34px; height: 20px; margin: 0;
+  vertical-align: middle;
+  border: 0; border-radius: 999px !important;
+  background-color: var(--border);
+  background-image: radial-gradient(circle, #fff 0 6.5px, transparent 7.2px);
+  background-size: 20px 20px; background-repeat: no-repeat; background-position: 0 0;
+  cursor: pointer;
+  transition: background-color .2s ease, background-position .2s ease;
+}
+input.tw-toggle:checked { background-color: var(--green); background-position: 14px 0; }
+input.tw-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input.tw-toggle:disabled { opacity: .5; cursor: not-allowed; }
+
+/* The other switch markups share the .fw-switch colours */
+.tw-switch input:checked + .tw-switch-track { background: var(--green); border-color: var(--green); }
+.toggle { position: relative; }
+.toggle input { display: block; position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; pointer-events: none; }
+.toggle-track { background: var(--border); }
+.toggle input:checked + .toggle-track { background: var(--green); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .2); }
+.toggle input:focus-visible + .toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mapfx-toggle input:checked + .mapfx-switch { background: var(--green); border-color: var(--green); }
+
+/* --- Select + text fields: base field look where no card rule reaches ---- */
+:where(select.tw-select, .plugin-view select) {
+  background-color: var(--bg-elev); color: var(--text);
+  border: 1px solid var(--border); border-radius: 9px;
+  padding: 7px 10px; font: inherit; font-size: 13px;
+}
+select.tw-select { cursor: pointer; }
+select.tw-select:disabled { cursor: not-allowed; opacity: .6; }
+:where(.view, .modal-box, .tw-pal) :where(select, textarea,
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], .oc-input, .tw-pal-input)):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}

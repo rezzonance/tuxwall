@@ -2971,7 +2971,7 @@
         <div class="mapfx-row">
           <label class="mapfx-field">
             <span class="mapfx-field-label">Threat palette</span>
-            <select id="mapfx-palette">
+            <select class="tw-select" id="mapfx-palette">
               <option value="crimson">Crimson (default)</option>
               <option value="cyber">Cyber neon</option>
               <option value="matrix">Matrix</option>
@@ -2980,7 +2980,7 @@
           </label>
           <label class="mapfx-field">
             <span class="mapfx-field-label">Arc density</span>
-            <select id="mapfx-density">
+            <select class="tw-select" id="mapfx-density">
               <option value="calm">Calm — 16 arcs</option>
               <option value="normal">Normal — 40 arcs</option>
               <option value="intense">Intense — 80 arcs</option>
@@ -8599,7 +8599,7 @@
       return `
       <div class="bk-group${open ? " is-open" : ""}" data-group="${g.id}">
         <div class="bk-group-head">
-          <label class="bk-group-check"><input type="checkbox" class="bk-group-chk" data-group="${g.id}"><span class="bk-group-name">${esc(g.label)}</span></label>
+          <label class="bk-group-check"><input type="checkbox" class="tw-check bk-group-chk" data-group="${g.id}"><span class="bk-group-name">${esc(g.label)}</span></label>
           <button type="button" class="bk-group-toggle" aria-expanded="${open}" aria-controls="bk-grp-${g.id}" aria-label="${esc(g.label)}: show the ${its.length} items">
             <span class="bk-group-hint">${esc(g.hint)}</span>
             <span class="bk-group-meta" data-meta="${g.id}"></span>${BK_CHEVRON}
@@ -8609,7 +8609,7 @@
           ${its.map((it) => {
             const on = it.exists && (prev.has(it.arc) ? prev.get(it.arc) : true);
             return `<label class="bk-item${it.exists ? "" : " is-missing"}">
-              <input type="checkbox" class="bk-item-chk" data-arc="${esc(it.arc)}"${on ? " checked" : ""}${it.exists ? "" : " disabled"}>
+              <input type="checkbox" class="tw-check bk-item-chk" data-arc="${esc(it.arc)}"${on ? " checked" : ""}${it.exists ? "" : " disabled"}>
               <span class="bk-item-label"><span>${esc(it.label)}</span><span class="muted mono">${esc(it.arc)}</span></span>
               <span class="muted bk-item-size">${it.exists ? formatBytes(it.size) : "not present"}</span>
             </label>`;
@@ -8759,7 +8759,7 @@
     els.bkSysFiles.innerHTML = (data.files || []).map((f) => `
       <tr>
         <td class="mono bk-file-cell">${f.kind === "info" ? `<span class="bk-file-pick bk-file-info">${esc(f.name)}</span>`
-          : `<label class="bk-file-pick"><input type="checkbox" class="bk-file-chk" data-file="${esc(f.name)}" data-svc="${esc(f.service || "")}" aria-label="Select ${esc(f.name)}"><span>${esc(f.name)}</span></label>`}</td>
+          : `<label class="bk-file-pick"><input type="checkbox" class="tw-check bk-file-chk" data-file="${esc(f.name)}" data-svc="${esc(f.service || "")}" aria-label="Select ${esc(f.name)}"><span>${esc(f.name)}</span></label>`}</td>
         <td>${formatBytes(f.size)}</td>
         <td class="muted">${esc(f.service || "—")}</td>
         <td class="td-right"><div class="bk-acts">
@@ -13871,7 +13871,7 @@
     if (f.type === "bool") {
       return `<label class="fw-field"><span>${label}</span>
         <span class="log-ctl" style="display:flex;align-items:center;gap:8px">
-          <input type="checkbox" data-psf="${key}" ${value ? "checked" : ""}>
+          <input type="checkbox" class="tw-toggle" data-psf="${key}" ${value ? "checked" : ""}>
           <span class="muted">${help ? "enabled" : ""}</span>
         </span>${help}</label>`;
     }
@@ -13879,7 +13879,7 @@
       const opts = (f.options || []).map((o) =>
         `<option value="${esc(o.value)}" ${String(value) === String(o.value) ? "selected" : ""}>${esc(o.label || o.value)}</option>`).join("");
       return `<label class="fw-field"><span>${label}</span>
-        <select data-psf="${key}">${opts}</select>${help}</label>`;
+        <select class="tw-select" data-psf="${key}">${opts}</select>${help}</label>`;
     }
     const type = f.type === "password" ? "password" : "text";
     const ph = f.secret && secretConfigured
@@ -16896,7 +16896,7 @@
     return `<tr class="sys-atype-row${t.mode === "off" ? " is-off" : ""}" data-id="${esc(t.id)}" data-mode="${esc(t.mode)}">
         <td class="sys-alert-title"><div class="incident-item" data-sev="${esc(top)}"><span class="incident-dot" aria-hidden="true"></span><div class="incident-item-copy"><div class="incident-item-title">${esc(t.title)}</div><div class="incident-item-meta">${esc(t.description)}</div></div></div></td>
         <td class="sys-atype-sev">${tags}</td>
-        <td class="sys-atype-mode"><select class="sys-atype-sel" data-atype="${esc(t.id)}" aria-label="${esc("Mode: " + t.title)}"${dis}>${opts}</select>${notes.length ? `<span class="sys-atype-note muted">${esc(notes.join(" · "))}</span>` : ""}</td>
+        <td class="sys-atype-mode"><select class="tw-select sys-atype-sel" data-atype="${esc(t.id)}" aria-label="${esc("Mode: " + t.title)}"${dis}>${opts}</select>${notes.length ? `<span class="sys-atype-note muted">${esc(notes.join(" · "))}</span>` : ""}</td>
       </tr>`;
   }
 
