@@ -378,7 +378,7 @@ def main():
     m = re.search(r"function renderCanaryLibs\(l\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and 'state.role === "admin"' in m.group(1) and "chk.hidden = !isAdmin" in m.group(1)
           and "upd.hidden = !isAdmin" in m.group(1), "library buttons are admin-only")
-    check(re.search(r"twConfirm \|\| window\.confirm\)\(`Update the honeypot libraries\?", dash)
+    check(re.search(r"window\.twConfirm\(`Update the honeypot libraries\?", dash)
           and "{ confirm: true }" in dash, "update asks for confirmation and sends confirm: true")
 
     # 3.4.1 Clients: lease-less offline devices are "No lease" (not "Static IP"); admin Forget for offline ones
@@ -388,7 +388,7 @@ def main():
     check(re.search(r'if \(!l\.online && state\.role === "admin" && l\.dev\) \{\s*actions \+= ` \$\{actBtn\("delete", `Forget ', dash)
           and '"forget-btn act-danger"' in dash, "Clients: Forget button for offline devices, admins only")
     check("postJSON(`/api/devices/${encodeURIComponent(fb.dataset.devId)}/forget`" in dash
-          and re.search(r"twConfirm \|\| window\.confirm\)\(`Forget \$\{fb\.dataset\.name\}\?", dash)
+          and re.search(r"window\.twConfirm\(`Forget \$\{fb\.dataset\.name\}\?", dash)
           and "|forget)$" in api, "Forget asks for confirmation; POST /api/devices/<id>/forget is routed")
 
     # 3.4.1 fetchJSON: a 4xx with {"error"} shows the server's text (reservation dialogs); 401/404 keep "HTTP <n>"

@@ -7,7 +7,7 @@
 .ai-side-models-btn { width: 100%; margin-top: 8px; }
 
 /* header + tabs stay put, the pane scrolls */
-.aim .aim-box { max-width: 760px; height: min(700px, 92vh); display: flex; flex-direction: column; overflow: hidden; }
+.aim .aim-box { height: min(700px, 92vh); display: flex; flex-direction: column; overflow: hidden; }
 .aim .aim-box > * { flex: none; }
 .aim .aim-box > .aim-pane {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;

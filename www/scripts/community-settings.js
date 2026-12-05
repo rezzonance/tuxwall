@@ -36,7 +36,7 @@
     if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
     return `${Math.floor(d / 86400)} d ago`;
   }
-  const confirmDlg = (msg) => (window.twConfirm || ((m) => Promise.resolve(window.confirm(m))))(msg);
+  const confirmDlg = (msg) => window.twConfirm(msg);
 
   function readAutoCache() {
     try {

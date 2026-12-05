@@ -1597,7 +1597,6 @@ body.light-theme .sec-map .leaflet-container { background: #080d16; }
   color: var(--text); border-radius: 7px; padding: 10px 12px;
   font-family: var(--mono); font-size: 11.5px; resize: none; box-sizing: border-box;
 }
-.wg-modal-actions { display: flex; gap: 10px; margin-top: 14px; }
 .wg-actions { display: flex; gap: 6px; justify-content: flex-end; }
 .wg-actions .btn { margin-left: 0; }
 .peer-up { color: var(--green, #3fb950); }
@@ -3010,47 +3009,7 @@ body.light-theme .stat-card.stat-c:hover {
   box-shadow: 0 8px 24px color-mix(in srgb, var(--stat-c, var(--accent)) 15%, transparent);
 }
 
-/* ========== Edit modal (.vlan-modal: reservations and other small dialogs) ========== */
-.vlan-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 500;
-  background: rgba(0,0,0,0.65);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  backdrop-filter: blur(3px);
-}
-
-.vlan-modal[hidden] { display: none; }
-
-.vlan-modal-box {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  width: min(460px, 94vw);
-  box-shadow: 0 20px 60px rgba(0,0,0,0.5);
-  overflow: hidden;
-}
-
-.vlan-modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.85rem 1.2rem;
-  background: linear-gradient(135deg, color-mix(in srgb, var(--border) 30%, var(--card)) 0%, var(--card) 100%);
-  border-bottom: 1px solid var(--border);
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
-.vlan-modal-body {
-  padding: 1.2rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.9rem;
-}
-
+/* ========== Edit dialog fields (reservation dialog) ========== */
 .vlan-field {
   display: flex;
   flex-direction: column;
@@ -3063,12 +3022,6 @@ body.light-theme .stat-card.stat-c:hover {
   width: 100%;
 }
 
-.vlan-modal-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-  margin-top: 0.4rem;
-}
 
 /* ========== PORT FORWARDING ========== */
 .pf-form { flex-wrap: wrap; gap: 6px; }
@@ -3449,7 +3402,6 @@ body.light-theme .stat-card.stat-c:hover {
 .fw-raw-details summary { color: var(--muted); cursor: pointer; font-size: 13px; }
 .fw-raw-row { display: flex; gap: 8px; margin-top: 8px; }
 .fw-raw-row input { flex: 1; }
-.fw-modal-actions { display: flex; gap: 10px; margin-top: 16px; }
 .fw-modal-hint { display: block; margin-top: 10px; min-height: 16px; font-size: 12px; }
 
 /* Settings pane */

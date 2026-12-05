@@ -37,7 +37,7 @@
     });
   }
   function confirmBox(msg) {
-    return Promise.resolve((window.twConfirm || window.confirm)(msg));
+    return window.twConfirm(msg);
   }
 
   // ── Rules tab: owner chips, locks, group filter ─────────────────────────

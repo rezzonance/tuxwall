@@ -53,7 +53,7 @@
   root.className = "modal aim";
   root.hidden = true;
   root.innerHTML =
-    '<div class="modal-box modal-box-wide aim-box" role="dialog" aria-modal="true" aria-labelledby="aim-title" aria-describedby="aim-sub">' +
+    '<div class="modal-box modal-m aim-box" role="dialog" aria-modal="true" aria-labelledby="aim-title" aria-describedby="aim-sub">' +
       '<button type="button" class="modal-close" aria-label="Close" title="Close (Esc)">&times;</button>' +
       '<h3 id="aim-title">Models &amp; providers</h3>' +
       '<p class="aim-sub" id="aim-sub">Connect AI providers, add a local server and choose the default model. Keys stay on the router and are never shown again.</p>' +
@@ -563,8 +563,7 @@
   }
 
   async function confirmBox(text) {
-    if (window.twConfirm) return window.twConfirm(text);
-    return window.confirm(text);
+    return window.twConfirm(text);
   }
 
   pane.addEventListener("click", async (e) => {

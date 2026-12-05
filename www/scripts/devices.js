@@ -37,7 +37,7 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
-  const confirmDlg = (msg) => (window.twConfirm || ((m) => Promise.resolve(window.confirm(m))))(msg);
+  const confirmDlg = (msg) => window.twConfirm(msg);
   const SEV_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
   const SEV_CLASS = { critical: "badge-err", high: "sev-HIGH", medium: "sev-MEDIUM", low: "badge-static", info: "badge-static" };
   const HEALTH = {
@@ -698,9 +698,9 @@
       </div>
       <p class="vl-info">Matched by ${d.mac ? `its MAC address (<span class="mono">${esc(d.mac)}</span>) and ` : ""}its current addresses; the router keeps them up to date as they change. It survives reboots${d.private_mac ? ". This device uses a <b>private MAC</b>: if it picks a new one, only its current addresses stay blocked" : ""}.${d.kind === "wg" ? "" : " Devices on the same switch or Wi-Fi network still reach it directly."}</p>
       <div class="login-error dev-q-err" id="dev-q-err" hidden></div>
-      <div class="vlan-modal-actions dev-q-actions">
-        <button class="btn btn-danger" type="button" id="dev-q-go">Quarantine</button>
+      <div class="modal-actions dev-q-actions">
         <button class="btn" type="button" id="dev-q-cancel">Cancel</button>
+        <button class="btn btn-danger" type="button" id="dev-q-go">Quarantine</button>
       </div>`;
     m.hidden = false;
     $("dev-q-cancel").addEventListener("click", () => { m.hidden = true; });
@@ -792,9 +792,9 @@
         </div>`
         : `<p class="muted dev-small">Silenced findings stay recorded (Security → Local, “Show silenced”) but no longer count toward health or Flagged and send no alerts. Critical findings (botnet C2 connections, outbound attack responses) stay visible.</p>`}
       <div class="login-error dev-q-err" id="dev-s-err" hidden></div>
-      <div class="vlan-modal-actions dev-q-actions">
-        <button class="btn btn-primary" type="button" id="dev-s-go">Silence</button>
+      <div class="modal-actions dev-q-actions">
         <button class="btn" type="button" id="dev-s-cancel">Cancel</button>
+        <button class="btn btn-primary" type="button" id="dev-s-go">Silence</button>
       </div>`;
     m.hidden = false;
     const sfx = $("dev-s-suffix");

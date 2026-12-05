@@ -818,7 +818,7 @@
   // Rules made on the former VLANs page (vlans.json __policies__): removable here
   function legacyRemove(btn) {
     var id = btn.getAttribute("data-vl-legacy-rm"), rule = btn.getAttribute("data-rule") || id;
-    var ask = window.twConfirm || function (m) { return Promise.resolve(window.confirm(m)); };
+    var ask = window.twConfirm;
     Promise.resolve(ask("Remove the rule " + rule + "? Its ufw rule is deleted now (no plan step)."))
       .then(function (ok) {
         if (!ok) return;

@@ -76,47 +76,179 @@
     return t;
   }
   window.twToast = toast;
-  window.alert = function (msg) {
+  // themed alert: a toast (window.alert stays mapped to it for plugin pages)
+  function twAlert(msg) {
     var s = String(msg == null ? "" : msg);
     toast(s, /fail|error|invalid|denied|could not|cannot|unable/i.test(s) ? "error" : "info");
-  };
+  }
+  window.twAlert = twAlert;
+  window.alert = twAlert;
 
-  window.twConfirm = function (msg) {
+  /* ==========================================================================
+     Dialog family: every pop-up is .modal > .modal-box (.modal-s|m|l) with an
+     h3 title, a .modal-close button and a .modal-actions footer. This manager
+     gives all of them the same behaviour: Esc and a click on the backdrop
+     close the top dialog through its own close button (so each dialog's own
+     close handler runs), unless it carries data-modal-static; a drag that
+     starts inside the box never closes it; Tab stays inside the top dialog;
+     focus moves into a dialog when it opens and back to the opener when it
+     closes. twConfirm / twPrompt are built on the same markup.
+     ======================================================================= */
+  var FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  function openModals() {
+    return $$(".modal").filter(function (m) { return !m.hidden && m.isConnected && getComputedStyle(m).display !== "none"; });
+  }
+  function topModal() {
+    var list = openModals();
+    if (!list.length) return null;
+    list.sort(function (a, b) {
+      var za = parseInt(getComputedStyle(a).zIndex, 10) || 0, zb = parseInt(getComputedStyle(b).zIndex, 10) || 0;
+      if (za !== zb) return za - zb;
+      return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+    });
+    return list[list.length - 1];
+  }
+  function focusables(box) {
+    return $$(FOCUSABLE, box).filter(function (x) { return x.offsetParent !== null || x === document.activeElement; });
+  }
+  function closeModal(m) {
+    if (!m || m.hidden || m.hasAttribute("data-modal-static")) return;
+    var x = m.querySelector(".modal-close");
+    if (x) x.click(); else m.hidden = true;
+  }
+  var escSnapshot = null, downOnBackdrop = null;
+  window.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { escSnapshot = openModals(); return; }
+    if (e.key !== "Tab") return;
+    var m = topModal();
+    if (!m) return;
+    var box = m.querySelector(".modal-box") || m;
+    var f = focusables(box);
+    if (!f.length) { e.preventDefault(); return; }
+    var first = f[0], last = f[f.length - 1], a = document.activeElement;
+    if (!box.contains(a)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (e.shiftKey && a === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && a === last) { e.preventDefault(); first.focus(); }
+  }, true);
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    var before = escSnapshot; escSnapshot = null;
+    var now = openModals();
+    // a dialog's own Esc handler already closed one: leave the rest open
+    if (!before || now.length !== before.length) return;
+    var m = topModal();
+    if (!m || m.classList.contains("tw-dialog-backdrop")) return;
+    if (m.hasAttribute("data-modal-static")) return;
+    e.preventDefault();
+    closeModal(m);
+  });
+  window.addEventListener("mousedown", function (e) {
+    downOnBackdrop = e.target && e.target.classList && e.target.classList.contains("modal") ? e.target : null;
+  }, true);
+  window.addEventListener("click", function (e) {
+    var t = e.target;
+    if (!(t && t.classList && t.classList.contains("modal"))) return;
+    // text selected by dragging out of the box ends on the backdrop: not a close
+    if (downOnBackdrop !== t || t.hasAttribute("data-modal-static")) { e.stopPropagation(); return; }
+  }, true);
+  document.addEventListener("click", function (e) {
+    var t = e.target;
+    if (!(t && t.classList && t.classList.contains("modal")) || t.hidden) return;
+    if (t.classList.contains("tw-dialog-backdrop")) return;
+    closeModal(t);
+  });
+  var openers = new WeakMap();
+  function onModalOpen(m) {
+    var a = document.activeElement;
+    if (a && a !== document.body && !m.contains(a)) openers.set(m, a);
+    requestAnimationFrame(function () {
+      if (m.hidden || m.contains(document.activeElement)) return;
+      var box = m.querySelector(".modal-box") || m;
+      // forms: the first field; panels and lists: the close button
+      var form = box.querySelector(".modal-actions");
+      var target = box.querySelector("[autofocus]") ||
+        (form && focusables(box).filter(function (x) { return /^(INPUT|SELECT|TEXTAREA)$/.test(x.tagName); })[0]) ||
+        box.querySelector(".modal-close");
+      if (target) { try { target.focus({ preventScroll: true }); } catch (_) { } }
+    });
+  }
+  function onModalClose(m) {
+    var back = openers.get(m);
+    openers.delete(m);
+    var a = document.activeElement;
+    if (back && back.isConnected && back.offsetParent !== null && (!a || a === document.body || m.contains(a))) {
+      try { back.focus({ preventScroll: true }); } catch (_) { }
+    }
+  }
+  new MutationObserver(function (recs) {
+    recs.forEach(function (r) {
+      var m = r.target;
+      if (r.type !== "attributes" || !m.classList || !m.classList.contains("modal")) return;
+      if (m.hidden) onModalClose(m); else onModalOpen(m);
+    });
+  }).observe(document.body, { attributes: true, attributeFilter: ["hidden"], subtree: true });
+
+  var dlgSeq = 0;
+  function twDialog(opts) {
     return new Promise(function (resolve) {
-      var prev = document.activeElement;
-      var wrap = el("div", "tw-dialog-backdrop");
+      var n = ++dlgSeq, prev = document.activeElement;
+      var wrap = el("div", "modal tw-dialog-backdrop");
+      var danger = opts.danger != null ? opts.danger
+        : /\b(delete|remove|revoke|disable|reboot|reset|stop|unban|wipe|purge|uninstall|erase|destroy|overwrite|permanently)\b/i.test(String(opts.msg));
       wrap.innerHTML =
-        '<div class="tw-dialog" role="alertdialog" aria-modal="true" aria-labelledby="tw-dlg-title" aria-describedby="tw-dlg-msg">' +
-        '<div class="tw-dialog-head"><span class="tw-dialog-ico">' + ICON('<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>') + '</span>' +
-        '<h3 id="tw-dlg-title">Please confirm</h3></div>' +
-        '<p class="tw-dialog-msg" id="tw-dlg-msg"></p>' +
-        '<div class="tw-dialog-actions"><button type="button" class="btn tw-dlg-cancel">Cancel</button>' +
-        '<button type="button" class="btn btn-primary tw-dlg-ok">OK</button></div></div>';
-      wrap.querySelector(".tw-dialog-msg").textContent = String(msg == null ? "" : msg);
-      if (/\b(delete|remove|revoke|disable|reboot|reset|stop|unban|wipe|purge|uninstall|erase|destroy|overwrite|permanently)\b/i.test(String(msg)))
-        wrap.querySelector(".tw-dlg-ok").classList.replace("btn-primary", "btn-danger");
+        '<div class="modal-box modal-s tw-dialog" role="' + (opts.input ? "dialog" : "alertdialog") + '" aria-modal="true" aria-labelledby="tw-dlg-title-' + n + '" aria-describedby="tw-dlg-msg-' + n + '">' +
+        '<button type="button" class="modal-close tw-dlg-x" aria-label="Close">&times;</button>' +
+        '<h3 id="tw-dlg-title-' + n + '"><span class="tw-dialog-ico" aria-hidden="true">' +
+        (opts.input ? ICON('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>') : ICON('<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/>')) +
+        '</span><span class="tw-dlg-title"></span></h3>' +
+        '<p class="tw-dialog-msg" id="tw-dlg-msg-' + n + '"></p>' +
+        (opts.input ? '<label class="fw-field"><span class="tw-dlg-label"></span><input type="text" class="tw-dlg-input" autocomplete="off" spellcheck="false"></label>' : "") +
+        '<div class="modal-actions"><button type="button" class="btn tw-dlg-cancel">Cancel</button>' +
+        '<button type="button" class="btn ' + (danger ? "btn-danger" : "btn-primary") + ' tw-dlg-ok"></button></div></div>';
+      wrap.querySelector(".tw-dlg-title").textContent = opts.title || (opts.input ? "Enter a value" : "Please confirm");
+      wrap.querySelector(".tw-dialog-msg").textContent = String(opts.msg == null ? "" : opts.msg);
+      var ok = wrap.querySelector(".tw-dlg-ok"), cancel = wrap.querySelector(".tw-dlg-cancel");
+      ok.textContent = opts.ok || "OK";
+      var input = wrap.querySelector(".tw-dlg-input");
+      if (input) {
+        wrap.querySelector(".tw-dlg-label").textContent = opts.label || "Value";
+        input.value = opts.value == null ? "" : String(opts.value);
+        if (opts.placeholder) input.placeholder = opts.placeholder;
+        if (opts.maxlength) input.maxLength = opts.maxlength;
+      }
+      var finished = false;
       var done = function (v) {
+        if (finished) return;
+        finished = true;
         document.removeEventListener("keydown", onKey, true);
         wrap.classList.add("out");
         setTimeout(function () { wrap.remove(); }, 160);
-        if (prev && prev.focus) { try { prev.focus(); } catch (_) { } }
+        if (prev && prev.focus && prev.isConnected) { try { prev.focus({ preventScroll: true }); } catch (_) { } }
         resolve(v);
       };
-      var ok = wrap.querySelector(".tw-dlg-ok"), cancel = wrap.querySelector(".tw-dlg-cancel");
+      var accept = function () { done(input ? input.value : true); };
+      var refuse = function () { done(input ? null : false); };
       var onKey = function (e) {
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); }
-        else if (e.key === "Tab") {
-          e.preventDefault();
-          (document.activeElement === ok ? cancel : ok).focus();
-        }
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); refuse(); }
+        else if (e.key === "Enter" && input && document.activeElement === input) { e.preventDefault(); accept(); }
       };
-      ok.addEventListener("click", function () { done(true); });
-      cancel.addEventListener("click", function () { done(false); });
-      wrap.addEventListener("mousedown", function (e) { if (e.target === wrap) done(false); });
+      ok.addEventListener("click", accept);
+      cancel.addEventListener("click", refuse);
+      wrap.querySelector(".tw-dlg-x").addEventListener("click", refuse);
+      wrap.addEventListener("mousedown", function (e) { wrap._down = e.target === wrap; });
+      wrap.addEventListener("click", function (e) { if (e.target === wrap && wrap._down) refuse(); });
       document.addEventListener("keydown", onKey, true);
       document.body.appendChild(wrap);
-      ok.focus();
+      if (input) { input.focus(); input.select(); } else ok.focus();
     });
+  }
+  // twConfirm(message[, {title, ok, danger}]) -> Promise<boolean>
+  window.twConfirm = function (msg, opts) {
+    return twDialog(Object.assign({}, opts || {}, { msg: msg }));
+  };
+  // twPrompt(message[, {title, label, value, placeholder, ok, maxlength}]) -> Promise<string|null>
+  window.twPrompt = function (msg, opts) {
+    return twDialog(Object.assign({ ok: "OK" }, opts || {}, { msg: msg, input: true, danger: false }));
   };
 
   /* ==========================================================================
@@ -773,14 +905,14 @@
   var sheet = null;
   function openSheet() {
     if (!sheet) {
-      sheet = el("div", "tw-pal-backdrop tw-sheet-backdrop");
+      sheet = el("div", "modal tw-sheet-backdrop");
       var rows = Object.keys(GO_KEYS).map(function (k) {
         var it = nav.querySelector('.nav-item[data-view="' + GO_KEYS[k] + '"]');
         return it ? "<li><span>" + esc(navLabel(it)) + '</span><span><kbd class="tw-kbd">g</kbd> <kbd class="tw-kbd">' + esc(k) + "</kbd></span></li>" : "";
       }).join("");
       sheet.innerHTML =
-        '<div class="tw-pal tw-sheet" role="dialog" aria-modal="true" aria-labelledby="tw-sheet-t">' +
-        '<div class="tw-sheet-head"><h3 id="tw-sheet-t">Keyboard shortcuts</h3><button type="button" class="tw-sheet-x" aria-label="Close">&times;</button></div>' +
+        '<div class="modal-box modal-m tw-sheet" role="dialog" aria-modal="true" aria-labelledby="tw-sheet-t">' +
+        '<button type="button" class="modal-close tw-sheet-x" aria-label="Close">&times;</button><h3 id="tw-sheet-t">Keyboard shortcuts</h3>' +
         '<div class="tw-sheet-cols"><div><h4>General</h4><ul>' +
         '<li><span>Command palette</span><span><kbd class="tw-kbd">Ctrl</kbd> <kbd class="tw-kbd">K</kbd> or <kbd class="tw-kbd">/</kbd></span></li>' +
         '<li><span>This cheat-sheet</span><span><kbd class="tw-kbd">?</kbd></span></li>' +
@@ -790,7 +922,6 @@
         '</ul></div><div><h4>Go to</h4><ul>' + rows + "</ul></div></div></div>";
       document.body.appendChild(sheet);
       $(".tw-sheet-x", sheet).addEventListener("click", closeSheet);
-      sheet.addEventListener("mousedown", function (e) { if (e.target === sheet) closeSheet(); });
     }
     sheet.hidden = false;
     $(".tw-sheet-x", sheet).focus();

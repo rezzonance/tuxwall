@@ -810,12 +810,6 @@ body.light-theme .topbar {
   #view-blocklists .rpzf-remove::after { content: "Remove"; }
 }
 
-/* Edit modals (.vlan-modal, e.g. the reservation dialog) on phones: wrap the actions instead of squeezing them */
-@media (max-width: 560px) {
-  .vlan-modal-actions { flex-wrap: wrap; }
-  .vlan-modal-actions .btn { flex: 1 1 auto; justify-content: center; }
-}
-
 /* ── WireGuard: peer cards on tablet/phone ──────────────────────────────── */
 @media (max-width: 900px) {
   #view-wireguard .table-wrap { overflow: visible; }

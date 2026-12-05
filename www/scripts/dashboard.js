@@ -1179,7 +1179,7 @@
     // Delete buttons
     document.querySelectorAll(".res-del-btn").forEach(btn => {
       btn.addEventListener("click", async () => {
-        if (!(await (window.twConfirm || window.confirm)(`Delete reservation for ${btn.dataset.ip}?\nThe device will fall back to a dynamic lease.`))) return;
+        if (!(await window.twConfirm(`Delete reservation for ${btn.dataset.ip}?\nThe device will fall back to a dynamic lease.`))) return;
         btn.disabled = true;
         try {
           const r = await fetchJSON("/api/reservations/delete", {
@@ -1188,7 +1188,7 @@
           if (!r.ok) throw new Error(r.error || "Failed");
           renderReservations(r.reservations || []);
         } catch (err) {
-          alert("Error: " + err.message);
+          window.twAlert("Error: " + err.message);
           btn.disabled = false;
         }
       });
@@ -1542,7 +1542,7 @@
     els.dmCancel.addEventListener("click", resetDomainForm);
 
     els.dmImportAll.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Import all existing records into the tuxwall-managed list?"))) return;
+      if (!(await window.twConfirm("Import all existing records into the tuxwall-managed list?"))) return;
       els.dmImportAll.disabled = true;
       try {
         const data = await postJSON("/api/domains/import-all", {});
@@ -1593,7 +1593,7 @@
         const msg = managed
           ? `Delete local domain "${del.dataset.domain}"? It will stop resolving on your LAN.`
           : `Delete local domain "${del.dataset.domain}"? It will be removed from your unbound config file.`;
-        if (!(await (window.twConfirm || window.confirm)(msg))) return;
+        if (!(await window.twConfirm(msg))) return;
         del.disabled = true;
         try {
           const data = await postJSON("/api/domains/delete", { id: del.dataset.id });
@@ -1804,13 +1804,13 @@
             });
             if (!r.ok) throw new Error(r.error || "Failed");
             refreshPortForward();
-          } catch (err) { alert("Error: " + err.message); btn.disabled = false; }
+          } catch (err) { window.twAlert("Error: " + err.message); btn.disabled = false; }
         });
       });
 
       document.querySelectorAll(".pf-del-btn").forEach(btn => {
         btn.addEventListener("click", async () => {
-          if (!(await (window.twConfirm || window.confirm)("Delete this port forward rule?"))) return;
+          if (!(await window.twConfirm("Delete this port forward rule?"))) return;
           btn.disabled = true;
           try {
             const r = await fetchJSON("/api/portforward/delete", {
@@ -1818,7 +1818,7 @@
             });
             if (!r.ok) throw new Error(r.error || "Failed");
             refreshPortForward();
-          } catch (err) { alert("Error: " + err.message); btn.disabled = false; }
+          } catch (err) { window.twAlert("Error: " + err.message); btn.disabled = false; }
         });
       });
 
@@ -1914,7 +1914,7 @@
           const action  = enabled ? "disable" : "enable";
 
           if (!enabled) {
-            const confirmed = (await (window.twConfirm || window.confirm)(`Enable DMZ isolation for ${ip}?\n\n` +
+            const confirmed = (await window.twConfirm(`Enable DMZ isolation for ${ip}?\n\n` +
               `This will:\n` +
               `  • Block ${ip} from reaching other LAN hosts\n` +
               `  • Allow ${ip} to reach the gateway and internet\n` +
@@ -1922,7 +1922,7 @@
               `The rest of your network will NOT be able to initiate connections to ${ip}.`));
             if (!confirmed) return;
           } else {
-            if (!(await (window.twConfirm || window.confirm)(`Disable DMZ isolation for ${ip}? The client will regain full LAN access.`))) return;
+            if (!(await window.twConfirm(`Disable DMZ isolation for ${ip}? The client will regain full LAN access.`))) return;
           }
 
           btn.disabled = true;
@@ -1933,7 +1933,7 @@
             if (!r.ok) throw new Error(r.error || "Failed");
             refreshDmz();
           } catch (err) {
-            alert("Error: " + err.message);
+            window.twAlert("Error: " + err.message);
             btn.disabled = false;
           }
         });
@@ -2083,7 +2083,7 @@
       if (moveBtn) {
         // ufw evaluates top-down, so reordering past a rule with a
         // different action (allow vs deny) changes what traffic matches.
-        if (!(await (window.twConfirm || window.confirm)(`Move rule ${moveBtn.dataset.num} ${moveBtn.dataset.dir === "up" ? "above" : "below"} its neighbour? ` +
+        if (!(await window.twConfirm(`Move rule ${moveBtn.dataset.num} ${moveBtn.dataset.dir === "up" ? "above" : "below"} its neighbour? ` +
           "Rules are evaluated top-down — if the two rules overlap with different actions, the effective outcome changes."))) return;
         moveBtn.disabled = true;
         try {
@@ -2103,7 +2103,7 @@
       }
       const btn = e.target.closest(".fw-remove");
       if (!btn) return;
-      if (!(await (window.twConfirm || window.confirm)("Remove this firewall rule?"))) return;
+      if (!(await window.twConfirm("Remove this firewall rule?"))) return;
       btn.disabled = true;
       try {
         const row = btn.closest("tr");
@@ -2147,7 +2147,7 @@
 
     // ── One-click block on traffic views ────────────────────────────────
     async function blockSource(ip) {
-      if (!(await (window.twConfirm || window.confirm)(`Add a firewall rule blocking all traffic from ${ip}?`))) return;
+      if (!(await window.twConfirm(`Add a firewall rule blocking all traffic from ${ip}?`))) return;
       try {
         await postJSON("/api/firewall/allow", { rule: `deny from ${ip}` });
         els.fwHint.textContent = "Blocked source: " + ip;
@@ -2186,7 +2186,7 @@
       const lv = document.getElementById("fw-log-level").value;
       hint.textContent = "";
       if (!wantEnabled && wasEnabled &&
-          !(await (window.twConfirm || window.confirm)("Disable the firewall?\n\nThis turns off ALL packet filtering until re-enabled."))) {
+          !(await window.twConfirm("Disable the firewall?\n\nThis turns off ALL packet filtering until re-enabled."))) {
         return;
       }
       btn.disabled = true;
@@ -2214,7 +2214,7 @@
     });
 
     els.fwBaseline.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Save the current live ruleset as the restore baseline?"))) return;
+      if (!(await window.twConfirm("Save the current live ruleset as the restore baseline?"))) return;
       els.fwBaseline.disabled = true;
       try {
         const res = await postJSON("/api/firewall/reset", { action: "save" });
@@ -2228,7 +2228,7 @@
     });
 
     els.fwReset.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Restore the saved baseline?\n\n" +
+      if (!(await window.twConfirm("Restore the saved baseline?\n\n" +
         "This atomically replaces all IPv4/IPv6 tables " +
         "(filter/nat/mangle/raw) with the saved baseline rules. " +
         "Any rules added since the baseline was saved will be lost. " +
@@ -3952,7 +3952,7 @@
       }
     });
     els.secAideUpdate.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Re-baseline the AIDE database? This records every current file state as trusted — only do this after reviewing changes or intentional upgrades (~25 min)."))) return;
+      if (!(await window.twConfirm("Re-baseline the AIDE database? This records every current file state as trusted — only do this after reviewing changes or intentional upgrades (~25 min)."))) return;
       try {
         await postJSON("/api/security/aide/update", {});
         await refreshAide();
@@ -4958,7 +4958,7 @@
     };
     let r = await send(body);
     if (r.status === 409 && r.data.confirm_required && !body.confirm) {
-      if (!(await (window.twConfirm || window.confirm)(confirmText || r.data.error))) return null;
+      if (!(await window.twConfirm(confirmText || r.data.error))) return null;
       r = await send(Object.assign({}, body, { confirm: true }));
     }
     if (!r.data.ok) throw new Error(r.data.error || ("HTTP " + r.status));
@@ -5132,7 +5132,7 @@
     if (action === "block") {
       let text = `Set “${c.label || id}” to BLOCK?\n\nA matching event will cut the network at the current block strength — ${tripStrengthText()}\n\nIt never restores itself: an admin must resolve it with a password.`;
       if (!(tripLast || {}).enabled) text += "\n\nThe master switch is off, so this takes effect when it is turned on.";
-      if (!(await (window.twConfirm || window.confirm)(text))) return;
+      if (!(await window.twConfirm(text))) return;
       confirm = true;
     }
     const btns = Array.from(row.querySelectorAll("[data-trip-act]"));
@@ -5153,7 +5153,7 @@
     const c = tripCheck(id) || {};
     const on = input.checked;
     if (!on && c.action === "block") {
-      const ok = await (window.twConfirm || window.confirm)(
+      const ok = await window.twConfirm(
         `Let LAN and VPN traffic count for “${c.label || id}”?\n\nThis check is set to BLOCK: an event from inside your network will then cut the network too — ${tripStrengthText()}`);
       if (!ok) { input.checked = true; return; }
     }
@@ -5267,7 +5267,7 @@
           : "\n\nChecks set to Log only will record and push; none is set to Block.")
       : "Turn the tripwire OFF?\n\nNo check runs while it is off (the per-check settings are kept).";
     if (!on && d.tripped) text += "\n\nThe tripwire is TRIPPED right now. Turning it off does NOT lift the lockdown — resolve it with your admin password.";
-    if (!(await (window.twConfirm || window.confirm)(text))) { els.secTripMaster.checked = !on; return; }
+    if (!(await window.twConfirm(text))) { els.secTripMaster.checked = !on; return; }
     els.secTripMaster.disabled = true;
     try {
       const res = await tripPost("/api/security/tripwire/config", { enabled: on, confirm: on && blocking.length > 0 });
@@ -5291,7 +5291,7 @@
     text += blocking.length
       ? `\n\nApplies to the ${blocking.length} check(s) set to Block: ${blocking.map((c) => c.label).join(", ")}.`
       : "\n\nNo check is set to Block right now; this applies once one is.";
-    if (!(await (window.twConfirm || window.confirm)(text))) return;
+    if (!(await window.twConfirm(text))) return;
     try {
       await tripPost("/api/security/tripwire/config", { strength, confirm: true });
     } catch (err) {
@@ -5534,7 +5534,7 @@
   if (els.secTripResolveBtn) els.secTripResolveBtn.addEventListener("click", async () => {
     if (!els.secTripPass.value) { els.secTripPass.focus(); return; }
     if (!tripResolveReady()) { const b = tripCkBoxes().find((x) => !x.checked); if (b) b.focus(); return; }
-    if (!(await (window.twConfirm || window.confirm)("Resolve the trip and restore network access now?\nTriggered by: " +
+    if (!(await window.twConfirm("Resolve the trip and restore network access now?\nTriggered by: " +
         (els.secTripMsgReason && els.secTripMsgReason.textContent || "unknown") +
         (tripRec.phase === "recovery" ? "\n\nThis also ends recovery mode." : "") +
         "\n\nOnly resolve after investigating."))) return;
@@ -5725,7 +5725,7 @@
     const minutes = parseInt(recEl("min").value, 10) || 60;
     const localOnly = !!(recEl("lo") && recEl("lo").checked && !recEl("lo-wrap").hidden);
     const hosts = ((tripRec.preview || {}).hosts || []).filter((h) => !localOnly || h.kind === "notify").map((h) => h.host);
-    if (!(await (window.twConfirm || window.confirm)(`Start a ${minutes}-minute recovery window?\n\nThe LAN stays cut off from the internet. The router may additionally reach (HTTPS): ${hosts.join(", ") || "nothing on the internet"}; DNS answers only these names.\nWhen the timer runs out it returns to the tripped policy (DNS, time and push only) on its own.`))) return;
+    if (!(await window.twConfirm(`Start a ${minutes}-minute recovery window?\n\nThe LAN stays cut off from the internet. The router may additionally reach (HTTPS): ${hosts.join(", ") || "nothing on the internet"}; DNS answers only these names.\nWhen the timer runs out it returns to the tripped policy (DNS, time and push only) on its own.`))) return;
     recStart.disabled = true;
     tripRecMsg("Starting recovery …");
     try {
@@ -5756,7 +5756,7 @@
   }));
   const recEnd = recEl("end");
   if (recEnd) recEnd.addEventListener("click", async () => {
-    if (!(await (window.twConfirm || window.confirm)("End recovery now?\n\nThe router's AI allowlist closes and the full block returns: the router may only reach DNS, time and your push server again. The LAN stays cut off from the internet until you resolve the trip."))) return;
+    if (!(await window.twConfirm("End recovery now?\n\nThe router's AI allowlist closes and the full block returns: the router may only reach DNS, time and your push server again. The LAN stays cut off from the internet until you resolve the trip."))) return;
     recEnd.disabled = true;
     try {
       await postJSON("/api/security/tripwire/recovery/end", {});
@@ -5782,7 +5782,7 @@
     if (libsUpdate) libsUpdate.addEventListener("click", async () => {
       const specs = (libsUpdate.dataset.specs || "").split(" ").filter(Boolean);
       if (!specs.length) return;
-      if (!(await (window.twConfirm || window.confirm)(`Update the honeypot libraries?\n\n${specs.join("\n")}\n\nA backup is taken and the new versions are tested on a copy first (127.0.0.1, test SSH login and Redis command). Then the canary restarts with them (a few seconds without emulators) and is checked on the WAN; on any failure the backup is restored automatically.`))) return;
+      if (!(await window.twConfirm(`Update the honeypot libraries?\n\n${specs.join("\n")}\n\nA backup is taken and the new versions are tested on a copy first (127.0.0.1, test SSH login and Redis command). Then the canary restarts with them (a few seconds without emulators) and is checked on the WAN; on any failure the backup is restored automatically.`))) return;
       libsUpdate.disabled = true;
       try {
         await postJSON("/api/security/canary/libs/update", { confirm: true });
@@ -5794,8 +5794,8 @@
     });
     els.secCanaryToggle.addEventListener("click", async () => {
       const enabling = els.secCanaryToggle.dataset.on !== "1";
-      if (enabling && !(await (window.twConfirm || window.confirm)("Enable the deception canary? Starts the emulators (SSH 22, VNC 5900, MSSQL 1433, Redis 6379) on the WAN IPv4 address and opens IPv4 WAN rules only for the ports they bind."))) return;
-      if (!enabling && !(await (window.twConfirm || window.confirm)("Disable the deception canary? Stops the emulators and closes their WAN ports (the tarpit is unaffected)."))) return;
+      if (enabling && !(await window.twConfirm("Enable the deception canary? Starts the emulators (SSH 22, VNC 5900, MSSQL 1433, Redis 6379) on the WAN IPv4 address and opens IPv4 WAN rules only for the ports they bind."))) return;
+      if (!enabling && !(await window.twConfirm("Disable the deception canary? Stops the emulators and closes their WAN ports (the tarpit is unaffected)."))) return;
       els.secCanaryToggle.disabled = true;
       try {
         await postJSON("/api/security/canary/config", { enabled: enabling });
@@ -5844,8 +5844,8 @@
     els.secHoneyApply.addEventListener("click", () => applyConf());
     els.secHoneyToggle.addEventListener("click", async () => {
       const enabling = els.secHoneyToggle.dataset.on !== "1";
-      if (enabling && !(await (window.twConfirm || window.confirm)("Enable the honeypot? It binds the listed decoy ports on the WAN addresses (IPv4 + IPv6, the WAN interface is detected automatically), opens WAN allow rules only for the ports it bound, and traps anything that connects. Catches are banned locally if auto-ban is on and reported to the community while reporting is on."))) return;
-      if (!enabling && !(await (window.twConfirm || window.confirm)("Disable the honeypot? Stops the tarpit and closes its WAN allow rules (the canary is unaffected)."))) return;
+      if (enabling && !(await window.twConfirm("Enable the honeypot? It binds the listed decoy ports on the WAN addresses (IPv4 + IPv6, the WAN interface is detected automatically), opens WAN allow rules only for the ports it bound, and traps anything that connects. Catches are banned locally if auto-ban is on and reported to the community while reporting is on."))) return;
+      if (!enabling && !(await window.twConfirm("Disable the honeypot? Stops the tarpit and closes its WAN allow rules (the canary is unaffected)."))) return;
       await applyConf({ enabled: enabling });
     });
   }
@@ -6424,7 +6424,8 @@
   }
 
   async function wgAddClient() {
-    const name = window.prompt("Name for this client (e.g. Jeff Phone):", "phone");
+    const name = await window.twPrompt("A name helps you tell the clients apart.",
+      { title: "Add WireGuard client", label: "Client name", value: "phone", placeholder: "e.g. Work laptop", maxlength: 40, ok: "Add client" });
     if (name === null) return;
     try {
       const data = await postJSON("/api/wireguard/peer/add", { name });
@@ -6447,7 +6448,8 @@
   async function wgRename(pk) {
     const row = els.wgPeersBody.querySelector(`tr[data-pk="${CSS.escape(pk)}"]`);
     const current = row ? row.querySelector("b").textContent : "client";
-    const name = window.prompt("New name:", current);
+    const name = await window.twPrompt(`Rename the WireGuard client “${current}”.`,
+      { title: "Rename client", label: "New name", value: current, maxlength: 40, ok: "Rename" });
     if (name === null) return;
     try {
       await postJSON("/api/wireguard/peer/rename", { public_key: pk, name });
@@ -6458,7 +6460,7 @@
   }
 
   async function wgRemove(pk, name) {
-    if (!(await (window.twConfirm || window.confirm)(`Remove client “${name}”? This immediately revokes its access.`))) return;
+    if (!(await window.twConfirm(`Remove client “${name}”? This immediately revokes its access.`))) return;
     try {
       await postJSON("/api/wireguard/peer/remove", { public_key: pk });
       await refreshWireguard();
@@ -6488,7 +6490,7 @@
         await refreshWireguard();
         if (data.public_key) {
           els.wgSetupError.textContent = "";
-          alert(`WireGuard is set up. Server public key: ${data.public_key.slice(0, 12)}…\nAdd a client to generate a config to scan.`);
+          window.twAlert(`WireGuard is set up. Server public key: ${data.public_key.slice(0, 12)}…\nAdd a client to generate a config to scan.`);
         }
       } catch (err) {
         els.wgSetupError.textContent = "Setup failed: " + err.message;
@@ -6842,7 +6844,7 @@
         .slice(0, communityBans.shown)
         .map((b) => b.ip);
       if (!ips.length) return;
-      if (!(await (window.twConfirm || window.confirm)(`Ban all ${ips.length} shown community IPs for 90 days? (local bans - nothing is reported to tuxwall.org)`))) return;
+      if (!(await window.twConfirm(`Ban all ${ips.length} shown community IPs for 90 days? (local bans - nothing is reported to tuxwall.org)`))) return;
       els.cbanBanAll.disabled = true;
       let ok = 0;
       let failed = 0;
@@ -6911,7 +6913,7 @@
       const btn = e.target.closest(".cbl-remove");
       if (!btn) return;
       const entry = btn.dataset.entry;
-      if (!(await (window.twConfirm || window.confirm)(`Remove ${entry} from the blocklist and lift its ban?`))) return;
+      if (!(await window.twConfirm(`Remove ${entry} from the blocklist and lift its ban?`))) return;
       btn.disabled = true;
       els.cblStatus.textContent = "Removing…";
       try {
@@ -7156,7 +7158,7 @@
     } else {
       forwarders = dnsUpCompose(choice, useTls);
     }
-    if (!(await (window.twConfirm || window.confirm)("Change upstream DNS (" + (useTls ? "DNS-over-TLS" : "plaintext port 53") + ") and hot-reload Unbound? A backup of router-dns.conf is made first; LAN DNS blips for a second."))) return;
+    if (!(await window.twConfirm("Change upstream DNS (" + (useTls ? "DNS-over-TLS" : "plaintext port 53") + ") and hot-reload Unbound? A backup of router-dns.conf is made first; LAN DNS blips for a second."))) return;
     hint.textContent = "Saving…";
     dnsUpSaveBtn.disabled = true;
     try {
@@ -7308,7 +7310,7 @@
     els.blBody.addEventListener("click", async (e) => {
       const btn = e.target.closest(".bl-remove");
       if (!btn) return;
-      if (!(await (window.twConfirm || window.confirm)("Remove this blocklist source?"))) return;
+      if (!(await window.twConfirm("Remove this blocklist source?"))) return;
       try {
         await postJSON("/api/blocklists/remove", { url: btn.dataset.url });
         await refreshBlocklists();
@@ -7350,7 +7352,7 @@
     els.wlBody.addEventListener("click", async (e) => {
       const btn = e.target.closest(".wl-remove");
       if (!btn) return;
-      if (!(await (window.twConfirm || window.confirm)(`Remove "${btn.dataset.domain}" from the whitelist?`))) return;
+      if (!(await window.twConfirm(`Remove "${btn.dataset.domain}" from the whitelist?`))) return;
       try {
         await postJSON("/api/blocklists/whitelist/remove", { domain: btn.dataset.domain });
         await refreshBlocklists();
@@ -7504,7 +7506,7 @@
     els.rpzBody.addEventListener("click", async (e) => {
       const btn = e.target.closest(".rpz-remove");
       if (!btn) return;
-      if (!(await (window.twConfirm || window.confirm)(`Remove the RPZ policy for "${btn.dataset.domain}"?`))) return;
+      if (!(await window.twConfirm(`Remove the RPZ policy for "${btn.dataset.domain}"?`))) return;
       try {
         await postJSON("/api/rpz/remove", { domain: btn.dataset.domain });
         await refreshBlocklists();
@@ -7551,7 +7553,7 @@
     els.rpzfBody.addEventListener("click", async (e) => {
       const btn = e.target.closest(".rpzf-remove");
       if (!btn) return;
-      if (!(await (window.twConfirm || window.confirm)("Remove this RPZ feed? Its zone is removed from Unbound on the next reload."))) return;
+      if (!(await window.twConfirm("Remove this RPZ feed? Its zone is removed from Unbound on the next reload."))) return;
       try {
         await postJSON("/api/rpz/feed/remove", { url: btn.dataset.url });
         await refreshBlocklists();
@@ -7932,7 +7934,7 @@
       }
     };
     els.sqmTest.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Run speedtest? Shaping is briefly removed for a clean measurement (~1 min), then restored automatically."))) return;
+      if (!(await window.twConfirm("Run speedtest? Shaping is briefly removed for a clean measurement (~1 min), then restored automatically."))) return;
       els.sqmTest.disabled = true;
       els.sqmTestBox.hidden = false;
       els.sqmTestResult.innerHTML = "";
@@ -8181,7 +8183,7 @@
     els.cfgModalSave.addEventListener("click", async () => {
       const kind = state.cfgTarget;
       if (!kind) return;
-      if (!(await (window.twConfirm || window.confirm)("Save changes and restart the service? A backup of the current file is made first."))) return;
+      if (!(await window.twConfirm("Save changes and restart the service? A backup of the current file is made first."))) return;
       els.cfgModalSave.disabled = true;
       try {
         const data = await postJSON(`/api/system/${kind}-config`, { content: els.cfgModalText.value });
@@ -8954,7 +8956,7 @@
   };
 
   async function bkSanitize(name, btn) {
-    if (!(await (window.twConfirm || window.confirm)(`Create a sanitized export of "${name}"?\n\n` +
+    if (!(await window.twConfirm(`Create a sanitized export of "${name}"?\n\n` +
       "Only config files go in (no dashboard code, DHCP leases or binaries). Private keys, tokens, " +
       "passwords, API keys, webhook URLs and plugin secrets are removed or redacted, and the export is " +
       "re-scanned before it is written. The export downloads automatically and a copy stays on this server."))) return;
@@ -8978,7 +8980,7 @@
   }
 
   function bindBackupSettings() {
-    const ask = window.twConfirm || window.confirm;
+    const ask = window.twConfirm;
     els.bkSched.addEventListener("input", () => { bkSchedDirty = true; syncBkSchedForm(); });
     els.bkSched.addEventListener("change", () => { bkSchedDirty = true; syncBkSchedForm(); });
     els.bkStaleDays.addEventListener("input", () => { bkStaleDirty = true; });
@@ -9280,7 +9282,7 @@
       const del = e.target.closest(".bk-sys-del");
       if (del) {
         const kind = bkKindOf(del.dataset.name);
-        if (!(await (window.twConfirm || window.confirm)(`Delete ${kind === "system" ? "system backup" : kind === "sanitized" ? "sanitized export" : "uploaded backup"} "${del.dataset.name}"?` +
+        if (!(await window.twConfirm(`Delete ${kind === "system" ? "system backup" : kind === "sanitized" ? "sanitized export" : "uploaded backup"} "${del.dataset.name}"?` +
           (kind === "system" ? "\n\nThe file is removed from this router; downloaded and USB copies are not affected." : "")))) return;
         try {
           await postJSON("/api/backups/system/delete", { name: del.dataset.name });
@@ -9513,7 +9515,7 @@
   }
 
   async function onBkUnitClick(b) {
-    const ask = window.twConfirm || window.confirm;
+    const ask = window.twConfirm;
     const u = bkUnits.find((x) => x.unit === b.dataset.unit);
     if (!u) return;
     if (!(await ask(`${bkUnitLabel(u)}?\n\n${u.warning || ""}${u.check ? `\n\n"${u.check}" runs first; nothing happens if it fails.` : ""}`))) return;
@@ -9535,7 +9537,7 @@
   }
 
   async function onBkMultiApply(b) {
-    const ask = window.twConfirm || window.confirm;
+    const ask = window.twConfirm;
     const { name, p } = bkMulti;
     const changing = (p.items || []).filter((i) => i.restorable && (i.kind === "new" || i.kind === "modified"));
     if (!changing.length) return;
@@ -9577,7 +9579,7 @@
     if (act === "fwimport" && bkMulti && !bkPreview) bkPreview = { name: bkMulti.name, file: "", p: {} };
     if (!bkPreview) return;
     const { name, file, p } = bkPreview;
-    const ask = window.twConfirm || window.confirm;
+    const ask = window.twConfirm;
     if (act === "fwimport") {
       try {
         b.disabled = true;
@@ -9729,7 +9731,7 @@
       }
     });
     els.sysUpdApply.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Install all available system updates now? This can take several minutes. A reboot may be recommended afterwards."))) return;
+      if (!(await window.twConfirm("Install all available system updates now? This can take several minutes. A reboot may be recommended afterwards."))) return;
       try {
         await postJSON("/api/system/updates/apply", {});
         startUpdPoll();
@@ -9739,8 +9741,8 @@
       }
     });
     els.sysReboot.addEventListener("click", async () => {
-      if (!(await (window.twConfirm || window.confirm)("Reboot the router now? The dashboard and network go offline for about a minute."))) return;
-      if (!(await (window.twConfirm || window.confirm)("Are you sure? All connections through this router will drop."))) return;
+      if (!(await window.twConfirm("Reboot the router now? The dashboard and network go offline for about a minute."))) return;
+      if (!(await window.twConfirm("Are you sure? All connections through this router will drop."))) return;
       try {
         await postJSON("/api/system/reboot", {});
         els.sysReboot.textContent = "Rebooting…";
@@ -9771,7 +9773,7 @@
         reload: `Reload ${unit}?`,
         start: `Start ${unit}?`,
       }[action];
-      if (!(await (window.twConfirm || window.confirm)(warn))) return;
+      if (!(await window.twConfirm(warn))) return;
       btn.disabled = true;
       try {
         await postJSON("/api/system/services/action", { unit, action });
@@ -11840,7 +11842,7 @@
     if (!btn || btn.hidden) return;
     if (state.role !== "admin") return;
     const on = btn.dataset.on === "1";
-    if (!(await (window.twConfirm || window.confirm)(on
+    if (!(await window.twConfirm(on
       ? "Disable WireGuard?\n\nAll VPN peers disconnect immediately. If you are connected through WireGuard, " +
         "you will lose access to this dashboard until the tunnel is enabled again."
       : "Enable WireGuard?\n\nThe wg0 interface will start with the saved configuration."))) return;
@@ -12532,7 +12534,7 @@
           restart: `Restart ${unit}? Active connections through it may drop.`,
           start: `Start ${unit}?`,
         }[action];
-        if (warn && !(await (window.twConfirm || window.confirm)(warn))) return;
+        if (warn && !(await window.twConfirm(warn))) return;
         btn.disabled = true;
         try {
           await postJSON("/api/system/services/action", { unit, action });
@@ -13094,7 +13096,7 @@
         e.stopPropagation();
         const id = del.dataset.del;
         const t = findTheme(id);
-        if (!(await (window.twConfirm || window.confirm)(`Delete custom theme "${t ? t.name : id}"?`))) return;
+        if (!(await window.twConfirm(`Delete custom theme "${t ? t.name : id}"?`))) return;
         del.disabled = true;
         try {
           await postJSON("/api/themes/delete", { id });
@@ -13750,7 +13752,7 @@
         if (d.confirm_required) {
           // Update of an installed plugin: show what would change (exact
           // commit + content hash) and install only that content.
-          if (!(await (window.twConfirm || window.confirm)(pluginUpdateSummary(d)))) {
+          if (!(await window.twConfirm(pluginUpdateSummary(d)))) {
             btn.disabled = false;
             btn.textContent = label;
             return;
@@ -13828,21 +13830,21 @@
           const msg = `Pin the files of ${pid} as they are on disk now?\n\n`
             + `Content hash now: ${q.content_sha256.slice(0, 16)}\nPinned before: ${(q.pinned_sha256 || "none").slice(0, 16)}\n\n`
             + "Only do this after reviewing /etc/tuxwall/plugins/" + pid + " - pinned code runs on this router and in your browser session.";
-          if (!(await (window.twConfirm || window.confirm)(msg))) { btn.disabled = false; return; }
+          if (!(await window.twConfirm(msg))) { btn.disabled = false; return; }
           const d = await postJSON("/api/plugins/" + encodeURIComponent(pid) + "/pin", { confirm_sha256: q.content_sha256 });
           if (!d.ok) throw new Error(d.error || "Pin failed");
           await loadPluginsView();
           await loadPluginHost();
         } catch (err) {
           btn.disabled = false;
-          alert("Pin failed: " + err.message);
+          window.twAlert("Pin failed: " + err.message);
         }
       });
     });
     listEl.querySelectorAll("[data-plugin-uninstall]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const pid = btn.dataset.pluginUninstall;
-        if (!(await (window.twConfirm || window.confirm)(`Uninstall ${pid}? This removes the plugin, its settings and any stored credentials. The plugin's nav entry disappears after the list reloads.`))) return;
+        if (!(await window.twConfirm(`Uninstall ${pid}? This removes the plugin, its settings and any stored credentials. The plugin's nav entry disappears after the list reloads.`))) return;
         btn.disabled = true;
         try {
           const d = await postJSON("/api/plugins/" + encodeURIComponent(pid) + "/uninstall", {});
@@ -13854,7 +13856,7 @@
           await loadPluginHost();
         } catch (err) {
           btn.disabled = false;
-          alert("Uninstall failed: " + err.message);
+          window.twAlert("Uninstall failed: " + err.message);
         }
       });
     });
@@ -15376,7 +15378,7 @@
           del.textContent = "delete";
           del.addEventListener("click", async (e) => {
             e.stopPropagation();
-            if (!(await (window.twConfirm || window.confirm)("Delete this agent session?"))) return;
+            if (!(await window.twConfirm("Delete this agent session?"))) return;
             try {
               await postJSON("/api/agent/session/delete", { sessionID: s.id });
               row.remove();
@@ -15873,7 +15875,7 @@
     els.body.addEventListener("click", async (e) => {
       const fb = e.target.closest(".forget-btn");
       if (fb) {
-        if (!(await (window.twConfirm || window.confirm)(`Forget ${fb.dataset.name}?\n\nDevice monitoring removes this offline device with its traffic and address history. If it connects again, it shows up as a new device.`))) return;
+        if (!(await window.twConfirm(`Forget ${fb.dataset.name}?\n\nDevice monitoring removes this offline device with its traffic and address history. If it connects again, it shows up as a new device.`))) return;
         fb.disabled = true;
         try {
           await postJSON(`/api/devices/${encodeURIComponent(fb.dataset.devId)}/forget`, {});
@@ -15888,7 +15890,7 @@
       if (!btn) return;
       const banning = btn.classList.contains("ban-btn");
       const label = btn.dataset.hostname || btn.dataset.ip;
-      if (!(await (window.twConfirm || window.confirm)(banning
+      if (!(await window.twConfirm(banning
           ? `Ban ${label}? This blocks all internet access (firewall + DNS).`
           : `Unban ${label}?`))) return;
       btn.disabled = true;
@@ -16338,7 +16340,7 @@
       try {
         if (del) {
           const username = del.dataset.del;
-          if (!(await (window.twConfirm || window.confirm)(`Remove user "${username}"? Their session ends immediately.`))) return;
+          if (!(await window.twConfirm(`Remove user "${username}"? Their session ends immediately.`))) return;
           await postJSON("/api/auth/users/delete", { username });
           els.usersMsg.textContent = `Removed ${username}.`;
           await loadUsers();
@@ -16350,7 +16352,7 @@
             const msg = self
               ? `Disable user "${username}"? This is YOUR account - your session ends immediately and you must sign in as another admin.`
               : `Disable user "${username}"? Their session ends immediately.`;
-            if (!(await (window.twConfirm || window.confirm)(msg))) return;
+            if (!(await window.twConfirm(msg))) return;
           }
           await postJSON("/api/auth/users/enabled", { username, enabled: !enabled });
           els.usersMsg.textContent = `${username} ${enabled ? "disabled" : "enabled"}.`;
@@ -16840,7 +16842,7 @@
       if (act) {
         const dismiss = act.hasAttribute("data-alert-dismiss");
         const id = act.getAttribute(dismiss ? "data-alert-dismiss" : "data-alert-ack");
-        if (dismiss && !(await (window.twConfirm || window.confirm)("Remove this resolved alert from the history? It disappears from the bell too."))) return;
+        if (dismiss && !(await window.twConfirm("Remove this resolved alert from the history? It disappears from the bell too."))) return;
         act.disabled = true;
         try {
           await postJSON(dismiss ? "/api/incidents/dismiss" : "/api/incidents/ack", { id });
@@ -16940,7 +16942,7 @@
     if (!t) return;
     const mode = sel.value;
     const msg = alertsEl("sys-atypes-msg");
-    if (mode === "off" && !(await (window.twConfirm || window.confirm)(`Switch off "${t.title}"? The router stops raising it; an open one closes without a push.`))) {
+    if (mode === "off" && !(await window.twConfirm(`Switch off "${t.title}"? The router stops raising it; an open one closes without a push.`))) {
       sel.value = t.mode;
       return;
     }

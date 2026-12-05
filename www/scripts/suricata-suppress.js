@@ -18,7 +18,7 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
-  const confirmDlg = (msg) => (window.twConfirm || ((m) => Promise.resolve(window.confirm(m))))(msg);
+  const confirmDlg = (msg) => window.twConfirm(msg);
   const num = (n) => (Number(n) || 0).toLocaleString();
   const when = (ts) => (ts ? new Date(ts * 1000).toLocaleString() : "—");
   // the classes device monitoring ignores as noise (suricata_suppress.LOW_RISK_PREFIXES)
@@ -78,9 +78,9 @@
       </div>
       <p class="muted dev-small">Suricata stops raising this alert everywhere (this table, device monitoring, Tripwire). TuxWall tests the change with <span class="mono">suricata -T</span>, writes it to its own block in threshold.config and reloads the rules (about a minute on a full ruleset); if Suricata does not take it, the previous file is restored. Undo it any time under <b>Suppressed rules</b>.</p>
       <div class="login-error dev-q-err" id="sur-s-err" hidden></div>
-      <div class="vlan-modal-actions dev-q-actions">
-        <button class="btn btn-primary" type="button" id="sur-s-go">Suppress</button>
+      <div class="modal-actions dev-q-actions">
         <button class="btn" type="button" id="sur-s-cancel">Cancel</button>
+        <button class="btn btn-primary" type="button" id="sur-s-go">Suppress</button>
       </div>`;
     m.hidden = false;
     $("sur-s-cancel").addEventListener("click", close);
