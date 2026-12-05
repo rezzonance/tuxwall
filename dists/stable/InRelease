@@ -4,43 +4,43 @@ Hash: SHA512
 Architectures: all amd64
 Codename: stable
 Components: main
-Date: Sat, 05 Dec 2026 00:51:30 +0000
+Date: Sat, 05 Dec 2026 02:09:09 +0000
 Description: TuxWall network firewall dashboard
 Label: TuxWall APT Repository
 Origin: TuxWall
 Suite: stable
 MD5Sum:
- de8ca124fca7f869e051dd1072163d69              205 Release
- 0e7e80200849cbcc1fb94b9455961d7d            40744 main/binary-all/Packages
- e2d2a0c5abe99c8395bc407c8fe962ea            17206 main/binary-all/Packages.gz
- 0e7e80200849cbcc1fb94b9455961d7d            40744 main/binary-amd64/Packages
- e2d2a0c5abe99c8395bc407c8fe962ea            17206 main/binary-amd64/Packages.gz
+ 61f5790d03987bd36c2d139ac4a67d9f              205 Release
+ e6ea2fd9fc050eb5ab2d524cffc45121            40744 main/binary-all/Packages
+ 308098c837371fd5929c243274289633            17210 main/binary-all/Packages.gz
+ e6ea2fd9fc050eb5ab2d524cffc45121            40744 main/binary-amd64/Packages
+ 308098c837371fd5929c243274289633            17210 main/binary-amd64/Packages.gz
 SHA1:
- 95744d2a125626ab14bfc897b3b5af17457044ef              205 Release
- cc19d18caef7c1e8e53fe06ef7453ecddd1f1fd9            40744 main/binary-all/Packages
- 641fffebed9806917479bcbc590223aa26ff2378            17206 main/binary-all/Packages.gz
- cc19d18caef7c1e8e53fe06ef7453ecddd1f1fd9            40744 main/binary-amd64/Packages
- 641fffebed9806917479bcbc590223aa26ff2378            17206 main/binary-amd64/Packages.gz
+ 20d2bc3b915b1930f0709f0e26607959d088c2cb              205 Release
+ a9c8cc8b3d72d805b2d34c9d3d686051451ae646            40744 main/binary-all/Packages
+ b26e28b3d2f18e4a7286fc1eacb12078a6a307a4            17210 main/binary-all/Packages.gz
+ a9c8cc8b3d72d805b2d34c9d3d686051451ae646            40744 main/binary-amd64/Packages
+ b26e28b3d2f18e4a7286fc1eacb12078a6a307a4            17210 main/binary-amd64/Packages.gz
 SHA256:
- d87f81e94ed73ab4deb3f35365a7be3f28ae885b4e429a4918121b791ffc1e68              205 Release
- 7275580760e0841e3aacbe39cca3e57deea9071fc1019435952f2a1e72654826            40744 main/binary-all/Packages
- b366dee4924700bc41fd454593e62c9e867dedd9f0b9708339d2bba4fe93fa6c            17206 main/binary-all/Packages.gz
- 7275580760e0841e3aacbe39cca3e57deea9071fc1019435952f2a1e72654826            40744 main/binary-amd64/Packages
- b366dee4924700bc41fd454593e62c9e867dedd9f0b9708339d2bba4fe93fa6c            17206 main/binary-amd64/Packages.gz
+ 58ed5788f45cc5cd68b861472082226afa32fe3186a371ffd1f0a78e93b0d5e6              205 Release
+ 741dd51f8707936de4280afc8dbd94c6fb61f8a97914b636883f9efce6ce4a7f            40744 main/binary-all/Packages
+ a5d847614f1547782fce5477718c5cea5e35f0cf815f468825ca66540adb4fcd            17210 main/binary-all/Packages.gz
+ 741dd51f8707936de4280afc8dbd94c6fb61f8a97914b636883f9efce6ce4a7f            40744 main/binary-amd64/Packages
+ a5d847614f1547782fce5477718c5cea5e35f0cf815f468825ca66540adb4fcd            17210 main/binary-amd64/Packages.gz
 SHA512:
- 4fa3a0e6e2c66b58912bfb5f4f43cc618d5b3de61021fc2583df01f20c4316ff23a9b055934a35c4c09f4afbc399d9abfb40e17dbc35515f609446e35c723cd7              205 Release
- 0049a3d3a8a94a0ee64441fad1839b92e969f418d3a56e67623ca268f176feb7d2500b3856dd2c54ba6f36a8a0c95cddee85b52b17df2493d0950d4b058af179            40744 main/binary-all/Packages
- 1af4ee1358129e17e967a4e21785be4aeee6c307af66faf553bed15cfc8e31d215f8471d94a231f716099a2638079e2174217ba76fb3031655a6f73a16093770            17206 main/binary-all/Packages.gz
- 0049a3d3a8a94a0ee64441fad1839b92e969f418d3a56e67623ca268f176feb7d2500b3856dd2c54ba6f36a8a0c95cddee85b52b17df2493d0950d4b058af179            40744 main/binary-amd64/Packages
- 1af4ee1358129e17e967a4e21785be4aeee6c307af66faf553bed15cfc8e31d215f8471d94a231f716099a2638079e2174217ba76fb3031655a6f73a16093770            17206 main/binary-amd64/Packages.gz
+ 53e8533d42d563319661b77ba9e9412949debaa21ca5fae2c8360513129aff8630c2f530f5a5cb15f0f8191c5fc04fbfc8b3c9e9b1775fd356b0f8442793f11c              205 Release
+ fd7c9e5f22dfef0c3e2ea89c1b0d65ceb7c594976e2792d3ccccc6b0d52c99d56a28412b580e25dcf04e62c7c96e0e6f653978f7ad5c45d3d67143fc9303acae            40744 main/binary-all/Packages
+ 668fd8bc7ae7550e62a8875bb602066a11a43b87c954b796547c8a68d30d9a24baf965f3cf5bda38346942a8b5d0834205c8817c4d769d201d54edf89916f13a            17210 main/binary-all/Packages.gz
+ fd7c9e5f22dfef0c3e2ea89c1b0d65ceb7c594976e2792d3ccccc6b0d52c99d56a28412b580e25dcf04e62c7c96e0e6f653978f7ad5c45d3d67143fc9303acae            40744 main/binary-amd64/Packages
+ 668fd8bc7ae7550e62a8875bb602066a11a43b87c954b796547c8a68d30d9a24baf965f3cf5bda38346942a8b5d0834205c8817c4d769d201d54edf89916f13a            17210 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQEzBAEBCgAdFiEEXXm5CC3K65zLcxOC9dgjVxa9vdEFAmsTYBIACgkQ9dgjVxa9
-vdGZFAf/dmVLuRZLxXxgKc81UPgUcgZ7YxswWVqUozcJZ7quryIdK/BXsBSFGq78
-enNhQLZvCRtpeY1TZEhJcFdr6WXyc+EbkCdZS+5K6/E5hqXjIuf7VxzGQn/G1w53
-zNIs0FEyCcZpfCrMpMa6itzKieINRvWSOyGlYPsVcOq7WGopr5WRj5Mlnc8ddnH7
-CiWz5Bc03X9bIQsMhxT9NHzuIxBcnLScGKIyrmUMkCI8uGDxtSvU4RFinpA8fkuk
-1WGIQxr4WxCkPs2iF5E5pbuUHpI7q6qWr2aEbl7E3P6/lw1IHSVyXleL5YkXRPtj
-tCCE7pYMMolmZZt2AenAyb0qR1UsvQ==
-=NTa5
+iQEzBAEBCgAdFiEEXXm5CC3K65zLcxOC9dgjVxa9vdEFAmsTckUACgkQ9dgjVxa9
+vdGKYgf/f6XOFQ6eGuf0uoL/CvLGrAYG/OsgOzrbTBZ1N3Ns7DRlvuTGZGwPGg0E
+n6+rhAJj/z+mKYe7nt3NOPbRBbl+sCWVeVBQ6YlZPUDdFU5lmTaHvy2UC5mi/mrx
+LiC9FMzq7RaLCd7NvGHDVMmgdVf22w/0fdVyBIdcwg4v65J+jTNWuqg0gWnlpINj
+ch81HEvwabRu3tyBYsUV81K/rW1YcFl8bbHuHkJhv+8k5Xn9Ga7idD951LAjP6bj
+Z6TQS6cBzJs6Eu1USRE7lzZu0mgm0E4nscJm2or2PcXphxsAN+7kwHgUNcqA1ueM
+wB2CKTzEIqVYrZrASu6TRcK87Z/dzg==
+=Bb7W
 -----END PGP SIGNATURE-----
