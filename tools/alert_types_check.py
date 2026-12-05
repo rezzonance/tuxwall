@@ -24,7 +24,12 @@
 - silence: 1 h / 8 h / 24 h / until resolved; no push while silenced (opened,
   resolved, re-opened inside the time), expiry, "until resolved" ends with
   the incident (its resolve not pushed), bell annotation + badge count,
-  history row, 0600 bounded state, POST /api/incidents/silence roles + CSRF.
+  history row, 0600 bounded state, POST /api/incidents/silence roles + CSRF;
+- attention count: GET /api/incidents attention_degraded (the "Degraded"
+  label) / attention (bell badge, unacknowledged) count only open
+  warning/critical alerts not silenced and not "Dashboard only" (core,
+  plugin and untyped keys); the rest are "notices"; active/unacknowledged
+  unchanged.
 
     python3 tools/alert_types_check.py
 """
@@ -553,6 +558,75 @@ def t_silence_api():
         h.close()
 
 
+def t_attention_count():
+    """GET /api/incidents attention_degraded / notices / attention: the
+    "Degraded" label and the bell badge count only open warning/critical
+    alerts that are not silenced and whose type is "Push + dashboard"."""
+    import api_harness
+    h = api_harness.Harness()
+    try:
+        A = h.mod
+        s = h.scratch
+        A.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
+        A.INCIDENTS_FILE = os.path.join(s, "incidents.json")
+        T.SILENCE_FILE = os.path.join(s, "alert-silences.json")
+        with open(A.ALERT_CONFIG_FILE, "w") as f:
+            json.dump(dict(OLD_ALERTS, types={"memory": "dashboard",
+                                              "plugin:alpha:weak-signal-clients": "dashboard"}), f)
+        A._alert_registry_plugins = lambda: [plugin("alpha", "Alpha APs", [
+            {"type": "flapping-client", "title": "Flapping", "severity": "warning"},
+            {"type": "weak-signal-clients", "title": "Weak", "severity": "warning"},
+            {"type": "tx-failed-clients", "title": "Tx", "severity": "info", "default": "dashboard"}])]
+        A._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
+        now = time.time()
+
+        def inc(n, key, sev, **kw):
+            return dict({"id": "i%d" % n, "key": key, "severity": sev, "status": "active", "title": key,
+                         "detail": "", "first_seen": now, "last_seen": now - n}, **kw)
+        items = [
+            inc(1, "disk:root", "critical"),                                  # counts
+            inc(2, "lan:eth9", "warning", acknowledged=True),                 # counts (label), not the badge
+            inc(3, "wan:unstable", "warning"),                                # silenced -> notice
+            inc(4, "memory:root", "critical"),                                # Dashboard only -> notice
+            inc(5, "plugin:alpha:flapping-client:aa:bb:cc:00:00:01", "warning"),   # plugin push -> counts
+            inc(6, "plugin:alpha:weak-signal-clients", "warning"),            # plugin Dashboard only -> notice
+            inc(7, "plugin:alpha:tx-failed-clients", "info"),                 # info + default dashboard -> notice
+            inc(8, "plugin:alpha:something-else", "info"),                    # info, push -> notice
+            inc(9, "plugin:zeta:gone", "warning"),                            # untyped (no plugin) -> push -> counts
+            inc(10, "vlan:eth0.5", "warning", status="resolved"),             # resolved -> nothing
+        ]
+        with open(A.INCIDENTS_FILE, "w") as f:
+            json.dump({"items": items}, f)
+        sil = {}
+        T.add_silence(sil, items[2], "8h", "boss", now)
+        T.save_silences(sil)
+        b = A.build_incidents()
+        check(b["active"] == 9 and b["unacknowledged"] == 8, "active / unacknowledged unchanged (%r)" %
+              {k: b[k] for k in ("active", "unacknowledged")})
+        check(b["attention_degraded"] == 4 and b["notices"] == 5,
+              "attention_degraded: warning/critical, not silenced, not Dashboard only (%r)" %
+              {k: b[k] for k in ("attention_degraded", "notices")})
+        check(b["attention"] == 3, "bell badge: the same rule, acknowledged ones left out (%r)" % b["attention"])
+        check(b["silenced"] == 1 and b["critical"] == 2 and b["warning"] == 5, "silenced / critical / warning counts")
+
+        # only notices -> 0 (the label says Healthy, tooltip "N notices")
+        with open(A.INCIDENTS_FILE, "w") as f:
+            json.dump({"items": [items[2], items[3], items[5], items[6], items[7]]}, f)
+        b = A.build_incidents()
+        check(b["attention_degraded"] == 0 and b["attention"] == 0 and b["notices"] == 5 and b["active"] == 5,
+              "only silenced / Dashboard only / info alerts: 0 degraded, 5 notices")
+        T.save_silences({})
+        b = A.build_incidents()
+        check(b["attention_degraded"] == 1 and b["notices"] == 4, "unsilenced warning counts again")
+        with open(A.INCIDENTS_FILE, "w") as f:
+            json.dump({"items": []}, f)
+        b = A.build_incidents()
+        check(b["attention_degraded"] == 0 and b["notices"] == 0 and b["attention"] == 0, "no alerts: all 0")
+    finally:
+        T.SILENCE_FILE = "/var/lib/tuxwall/alert-silences.json"
+        h.close()
+
+
 def main():
     t_registry()
     t_core_keys_covered()
@@ -561,6 +635,7 @@ def main():
     t_api()
     t_silence_pure()
     t_silence_api()
+    t_attention_count()
     print("alert_types_check: %d passed, %d failed" % (PASS, FAIL))
     return 1 if FAIL else 0
 

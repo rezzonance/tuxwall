@@ -268,11 +268,17 @@
         if (sys.latency && sys.latency.loss_1h_pct > 5) reasons.push("Packet loss " + sys.latency.loss_1h_pct.toFixed(1) + "% (1h)");
         if (sys.usage && sys.usage.disk_pct > 92) reasons.push("Disk " + Math.round(sys.usage.disk_pct) + "% full");
       }
-      if (inc && inc.active) reasons.push(inc.active + " active incident" + (inc.active > 1 ? "s" : ""));
+      // only open warning/critical alerts that are not silenced or "Dashboard only" degrade; the rest are notices
+      var notices = 0;
+      if (inc && typeof inc.attention_degraded === "number") {
+        var nAtt = inc.attention_degraded;
+        if (nAtt) reasons.push(nAtt + " open alert" + (nAtt > 1 ? "s" : ""));
+        notices = inc.notices || 0;
+      } else if (inc && inc.active) reasons.push(inc.active + " active incident" + (inc.active > 1 ? "s" : ""));
       if (level !== "bad" && reasons.length) level = "warn";
-      if (level !== "bad" && inc && inc.critical) level = "warn";
       health.level = level;
-      health.reason = reasons.length ? reasons.join(" · ") : "All checks passing";
+      health.reason = (reasons.length ? reasons.join(" · ") : "All checks passing")
+        + (notices ? " · " + notices + " notice" + (notices > 1 ? "s" : "") : "");
       paintHealth();
 
       // --- System: failed services, else updates

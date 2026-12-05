@@ -23980,6 +23980,8 @@ def build_incidents(limit=120):
     items = _alert_silence_annotate(items)
     active = [i for i in items if i.get("status") == "active"]
     unack = [i for i in active if not i.get("acknowledged")]
+    needs = _incident_attention_fn()
+    degraded = [i for i in active if needs(i)]
     return {
         "ok": True,
         "incidents": items[:limit],
@@ -23987,11 +23989,32 @@ def build_incidents(limit=120):
         "unacknowledged": len(unack),
         # 3.4.3: silenced alerts are greyed in the bell and left out of its badge
         "silenced": len([i for i in active if i.get("silenced")]),
-        "attention": len([i for i in unack if not i.get("silenced")]),
+        # bell badge and the "Degraded" label: open warning/critical alerts
+        # that are not silenced and not "Dashboard only" (the rest are notices)
+        "attention": len([i for i in degraded if not i.get("acknowledged")]),
+        "attention_degraded": len(degraded),
+        "notices": len(active) - len(degraded),
         "critical": len([i for i in active if i.get("severity") == "critical"]),
         "warning": len([i for i in active if i.get("severity") == "warning"]),
         "checked_at": int(time.time()),
     }
+
+
+def _incident_attention_fn():
+    """incident -> True when an open alert needs attention: warning or
+    critical, not silenced, its alert type in "Push + dashboard" mode."""
+    mode = _alert_mode_fn()
+
+    def needs(i):
+        if i.get("status") != "active" or i.get("silenced"):
+            return False
+        if i.get("severity") not in ("warning", "critical"):
+            return False
+        try:
+            return mode(i.get("key")) == "push"
+        except Exception:
+            return True
+    return needs
 
 
 def _ack_incidents(incident_id=None, user="", all_active=False):

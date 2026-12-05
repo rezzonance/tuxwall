@@ -514,7 +514,16 @@ def main():
           "bell: silenced alerts greyed with their end")
     m = re.search(r"function renderIncidents\(d\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and "d.attention" in m.group(1) and "String(attention)" in m.group(1),
-          "bell badge counts unacknowledged alerts that are not silenced")
+          "bell badge counts unacknowledged alerts that need attention (server-side rule)")
+    # status label next to the logo: "Degraded" only for alerts that need attention, the rest are notices
+    m = re.search(r"function tick\(\) \{(.*?)\n  \}", enh, re.S)
+    tk = m.group(1) if m else ""
+    check("inc.attention_degraded" in tk and "inc.notices" in tk and '" notice"' in tk
+          and "inc.critical" not in tk and '"All checks passing"' in tk,
+          "status label: Degraded from attention_degraded, tooltip adds N notices")
+    check('"attention_degraded": len(degraded)' in api and '"notices": len(active) - len(degraded)' in api
+          and '"attention": len([i for i in degraded if not i.get("acknowledged")])' in api,
+          "api: /api/incidents attention_degraded / notices / attention share one rule")
     check(".incident-item.is-silenced" in read(os.path.join(CSS_DIR, "bento.css")), "CSS for silenced alerts")
     check('fetchJSON("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,
           "Alerts page reads GET /api/incidents/history (routed)")
