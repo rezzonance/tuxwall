@@ -1020,5 +1020,127 @@ class TxAlertEndToEndTests(StateDirMixin, unittest.TestCase):
         self.assertIn("junk", kinds["settings"]["detail"])
 
 
+# ── 0.5.3: "Don't warn about these devices" covers every client alert ───────
+
+class MuteAllClientAlertsTests(StateDirMixin, unittest.TestCase):
+    M1 = "00:00:5E:00:53:41"
+    M2 = "00:00:5E:00:53:42"
+
+    def data(self, flaps=(), clients=(), problems=()):
+        return {"errors": [], "aps": [], "parity": {}, "flaps": [dict(f) for f in flaps],
+                "clients": [dict(c) for c in clients], "problems": list(problems)}
+
+    def keys(self, data, mute=""):
+        cfg = main._cfg({"config": {"hosts": "192.0.2.10", "ssh_key": "k", "tx_mute": mute}})
+        with mock.patch.object(main, "_overview", return_value=data):
+            return {i["key"]: i for i in main._incidents(cfg)["incidents"]}
+
+    def test_flapping_muted_no_incident_open_one_resolves(self):
+        d = self.data(flaps=[{"mac": self.M1, "disconnects": 9, "connects": 9, "ap": "ap1"},
+                             {"mac": self.M2, "disconnects": 7, "connects": 7, "ap": "ap1"}])
+        got = self.keys(d)
+        self.assertIn("flapping-client:" + self.M1, got)
+        self.assertIn("flapping-client:" + self.M2, got)
+        # muted (any case, "-" separators): its key is no longer raised -> the open incident resolves
+        got = self.keys(d, mute=self.M1.lower().replace(":", "-"))
+        self.assertNotIn("flapping-client:" + self.M1, got)
+        self.assertIn("flapping-client:" + self.M2, got)
+        got = self.keys(d, mute="%s, %s" % (self.M1, self.M2))
+        self.assertFalse([k for k in got if k.startswith("flapping-client")], got)
+        # the overview's own flag is honoured too
+        d["flaps"][1]["muted"] = True
+        self.assertNotIn("flapping-client:" + self.M2, self.keys(d))
+
+    def test_weak_signal_muted_excluded_resolves_when_none_left(self):
+        d = self.data(clients=[{"mac": self.M1, "name": "doorbell", "signal": -82},
+                               {"mac": self.M2, "name": "phone", "signal": -79},
+                               {"mac": "00:00:5E:00:53:43", "name": "tv", "signal": -50}])
+        got = self.keys(d)
+        self.assertIn("2 WiFi clients", got["weak-wifi-clients"]["title"])
+        got = self.keys(d, mute=self.M1)
+        self.assertIn("1 WiFi client ", got["weak-wifi-clients"]["title"])
+        self.assertNotIn("doorbell", got["weak-wifi-clients"]["detail"])
+        self.assertIn("phone", got["weak-wifi-clients"]["detail"])
+        self.assertNotIn("weak-wifi-clients", self.keys(d, mute="%s %s" % (self.M1, self.M2)))
+        # the overview's tx_muted flag (set from the same list) also counts
+        d["clients"][0]["tx_muted"] = d["clients"][1]["tx_muted"] = True
+        self.assertNotIn("weak-wifi-clients", self.keys(d))
+
+    def test_sticky_muted_excluded(self):
+        now = 10_000
+        s = st.update_sightings({}, [{"mac": self.M1, "ap": "ap-two", "signal_avg": -58},
+                                     {"mac": self.M2, "ap": "ap-two", "signal_avg": -55}], now - 600)
+        cur = [{"mac": self.M1, "ap": "ap-one", "signal_avg": -80, "name": "doorbell"},
+               {"mac": self.M2, "ap": "ap-one", "signal_avg": -81, "name": "phone"}]
+        s = st.update_sightings(s, cur, now)
+
+        def sticky(mute):
+            out = [p for p in main._problems([], cur, [], {}, s, now, [], mute) if p["kind"] == "sticky"]
+            return out[0] if out else None
+        self.assertEqual(sticky(set())["macs"], [self.M1, self.M2])
+        p = sticky({self.M1})
+        self.assertEqual((p["macs"], p["title"]), ([self.M2], "1 possibly sticky client"))
+        self.assertNotIn("doorbell", p["detail"])
+        self.assertIsNone(sticky({self.M1, self.M2}))          # none left -> no incident: an open one resolves
+
+    def test_tx_failed_unstable_and_clients_muted(self):
+        now = 5000.0
+        streaks = {self.M1: {"n": 3, "over": now, "pct": 60.0},
+                   self.M2: {"n": 3, "over": now, "pct": 60.0}}
+        clients = [{"mac": self.M1, "band": "2g", "ap": "ap1"}, {"mac": self.M2, "band": "2g", "ap": "ap1"}]
+        unstable = {self.M1: "flapping: 9 disconnects"}
+        out = {p["key"]: p for p in st.tx_alerts(clients, streaks, now, unstable=unstable)}
+        self.assertEqual((out["tx-failed-unstable"]["macs"], out["tx-failed-clients"]["macs"]), ([self.M1], [self.M2]))
+        out = {p["key"]: p for p in st.tx_alerts(clients, streaks, now, mute={self.M1}, unstable=unstable)}
+        self.assertEqual(list(out), ["tx-failed-clients"])
+        self.assertEqual(st.tx_alerts(clients, streaks, now, mute={self.M1, self.M2}, unstable=unstable), [])
+
+    def test_other_alerts_untouched(self):
+        d = self.data(flaps=[{"mac": self.M1, "disconnects": 9, "connects": 9, "ap": "ap1"}],
+                      problems=[{"incident": True, "key": "congested:ap1:radio0", "severity": "warning",
+                                 "title": "c", "detail": ""}])
+        d["errors"] = [{"host": "192.0.2.5", "error": "timeout", "hostkey_changed": False}]
+        got = self.keys(d, mute=self.M1)
+        self.assertEqual(set(got), {"ap-offline:192.0.2.5", "congested:ap1:radio0"})
+
+    def test_end_to_end_flapping_muted_still_shown(self):
+        iot = "00:00:5e:00:53:22"
+        log = "\n".join("Wed Dec  2 03:%02d:00 2026 daemon.notice hostapd: phy0-ap0: AP-STA-%s %s"
+                        % (m, ev, iot) for m in range(10, 58, 4)
+                        for ev in ("DISCONNECTED", "CONNECTED"))
+        e2e = TxAlertEndToEndTests()
+        texts = e2e.texts(0, {}, log=log)
+
+        def run(action, mute):
+            with mock.patch.object(main, "_gather", return_value=texts), \
+                    mock.patch.object(main, "_enriched_names", return_value={}), \
+                    mock.patch.object(main, "_local_arp", return_value={}), \
+                    mock.patch.object(main.time, "time", return_value=2_000_000):
+                return main.handle({"action": action, "config": {
+                    "hosts": " ".join(TxAlertEndToEndTests.HOSTS), "ssh_key": "k", "tx_mute": mute}})
+        key = "flapping-client:" + iot.upper()
+        self.assertIn(key, [i["key"] for i in run("incidents", "")["incidents"]])
+        self.assertNotIn(key, [i["key"] for i in run("incidents", iot)["incidents"]])
+        d = run("overview", iot)
+        flap = [f for f in d["flaps"] if f["mac"] == iot.upper()]
+        self.assertTrue(flap and flap[0]["muted"])               # still listed on the WiFi page, marked muted
+        c = {x["mac"]: x for x in d["clients"]}[iot.upper()]
+        self.assertTrue(c["tx_muted"])
+        self.assertTrue(c["grade"])                              # stats / grade still shown
+        self.assertFalse([f for f in run("overview", "")["flaps"] if f.get("muted")])
+
+    def test_setting_text(self):
+        with open(os.path.join(PLUGIN, "plugin.json")) as f:
+            man = json.load(f)
+        field = {x["key"]: x for x in man["settings"]}["tx_mute"]
+        self.assertEqual(field["label"], "Don't warn about these devices: no failed-transmission, flapping, "
+                                         "weak-signal or sticky alerts")
+        self.assertIn("flapping", field["help"])
+        with open(os.path.join(PLUGIN, "web", "plugin.js")) as f:
+            js = f.read()
+        self.assertIn("No failed-transmission, flapping, weak-signal or sticky alerts for this device.", js)
+        self.assertIn("f.muted ?", js)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

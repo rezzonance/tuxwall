@@ -5,6 +5,17 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.3
+
+- **Muting a device silences all its client alerts.** A device in *Don't
+  warn about these devices* (or muted with the button in its details on
+  the WiFi page) no longer raises any client alert: failed transmissions
+  (also with dropped connections), flapping, weak signal or possibly
+  sticky. It is left out of the weak-signal and sticky lists, gets no
+  flapping alert, and an alert that is open for it resolves on the next
+  check (the weak-signal alert resolves when no unmuted client is left).
+  Its stats, grade and badges stay on the WiFi page, marked *muted*.
+
 ## What's new in 0.5.2
 
 - **Alert types.** The plugin lists the alerts it raises (access point
@@ -236,7 +247,8 @@ actions need the root user on the access point* — and **RF scans** (need
 unit tests for the parsers (iw dev / station dump / survey dump, ubus
 board / info, thermal, /proc/stat, LEDs), airtime and tx-failure deltas,
 quality grading (with per-band limits), failed-transmission streaks, alert
-severity / escalation / mute / ESP32 hint and settings validation, the
+severity / escalation / ESP32 hint, the per-device mute (failed
+transmissions, flapping, weak signal, sticky clients) and settings validation, the
 history ring buffer bounds, problem rules, firmware
 version comparison, action script building (validation, shell syntax and a
 stub run proving no injection), host-key pinning (TOFU, strict checking,
@@ -285,7 +297,7 @@ authentication, connect timeout, AP management, pinned host keys):
 | Failed-transmission limit, 2.4 GHz (%) | `40` | 5–95 |
 | Failed-transmission limit, 5/6 GHz (%) | `25` | 5–95 |
 | Minimum packets per poll | `500` | 100–100000; quieter polls are not judged |
-| Don't warn about these devices | empty | MAC addresses, comma / space separated |
+| Don't warn about these devices | empty | MAC addresses, comma / space separated; no failed-transmission, flapping, weak-signal or sticky alerts for them |
 
 Invalid values fall back to the default and are listed under *Highlights*
 on the WiFi page. A client is reported when it is over its band's limit in

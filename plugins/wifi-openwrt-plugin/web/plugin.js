@@ -972,7 +972,7 @@
         <td class="wifi-client-name">
           <b>${esc(c.hostname || c.name || "Unknown device")}</b>
           ${flapping ? '<span class="wifi-pill is-warn">flapping</span>' : ""}
-          ${c.tx_muted ? '<span class="wifi-pill" title="No failed-transmission alerts for this device">muted</span>' : ""}
+          ${c.tx_muted ? '<span class="wifi-pill" title="No failed-transmission, flapping, weak-signal or sticky alerts for this device">muted</span>' : ""}
           <small class="mono">${esc(c.mac || "")}</small>
         </td>
         <td class="mono">${esc(c.ip || "—")}</td>
@@ -1012,7 +1012,7 @@
     const g = c.grade;
     const mute = c.mac ? `
       <div class="wifi-kick">
-        <span>${c.tx_muted ? "Failed-transmission alerts are off for this device." : "Retries are normal for some IoT devices."}</span>
+        <span>${c.tx_muted ? "No failed-transmission, flapping, weak-signal or sticky alerts for this device." : "Retries, reconnects and a weak signal are normal for some IoT devices."}</span>
         <button class="btn btn-sm" type="button" data-mute="${esc(c.mac)}" data-muted="${c.tx_muted ? "1" : "0"}">${c.tx_muted ? "Warn about this device again" : "Don't warn about this device"}</button>
       </div>` : "";
     const kick = manageOn() && c.ap_ip ? `
@@ -1270,7 +1270,7 @@
       const r = await state.api.saveConfig({ tx_mute: value });
       if (!r || !r.ok) throw new Error((r && r.error) || "Could not save the setting");
       if (state.cfg) state.cfg.tx_mute = value;
-      showToast(unmute ? "Alerts for this device are on again." : "No failed-transmission alerts for this device.");
+      showToast(unmute ? "Alerts for this device are on again." : "No failed-transmission, flapping, weak-signal or sticky alerts for this device.");
       refreshData();
     } catch (err) {
       showToast(err.message, true);
@@ -1753,7 +1753,7 @@
           <div class="table-wrap"><table class="wifi-table wifi-flap-table">
             <thead><tr><th>Client</th><th>AP</th><th>Disconnects</th><th>Connects</th></tr></thead>
             <tbody>${flaps.map((f) => `<tr>
-              <td class="mono" data-label="Client"><b>${state.api.esc(f.mac)}</b></td>
+              <td class="mono" data-label="Client"><b>${state.api.esc(f.mac)}</b>${f.muted ? ' <span class="wifi-pill" title="No alerts for this device">muted</span>' : ""}</td>
               <td data-label="AP">${state.api.esc(f.ap)}</td>
               <td data-label="Disconnects"><b>${fmtNum(f.disconnects)}</b></td>
               <td data-label="Connects">${fmtNum(f.connects)}</td>

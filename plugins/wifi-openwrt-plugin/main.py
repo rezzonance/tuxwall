@@ -1983,12 +1983,14 @@ def _process_stats(aps, clients, now, alerts=None):
                 if r.get("busy") is not None}
     tx = st.tx_alerts(clients, streaks, now, aset["limits"], aset["mute"],
                       alerts.get("unstable"), alerts.get("esp"))
-    return _problems(aps, clients, history, busy_now, sightings, now, tx)
+    return _problems(aps, clients, history, busy_now, sightings, now, tx, aset["mute"])
 
 
-def _problems(aps, clients, history, busy_now, sightings, now, tx_problems=None):
+def _problems(aps, clients, history, busy_now, sightings, now, tx_problems=None, mute=None):
     """Problem highlights. `incident: True` ones are raised as TuxWall
-    incidents; the rest are dashboard hints only."""
+    incidents; the rest are dashboard hints only. Muted MACs ("Don't warn
+    about these devices") are left out of the sticky-client list."""
+    mute = mute or set()
     out = []
     radio_info = {"%s|%s" % (ap["ip"], r["name"]): (ap, r) for ap in aps for r in ap["radios"]}
     for item in st.congested_radios(history, busy_now):
@@ -2031,7 +2033,7 @@ def _problems(aps, clients, history, busy_now, sightings, now, tx_problems=None)
 
     # sustained failed transmissions: info alone, warning with dropped connections
     out.extend(tx_problems or [])
-    sticky = st.sticky_clients(clients, sightings, now)
+    sticky = [x for x in st.sticky_clients(clients, sightings, now) if x["mac"] not in mute]
     if sticky:
         out.append({"kind": "sticky", "severity": "info", "incident": True, "key": "sticky-clients",
                     "title": "%d possibly sticky client%s" % (len(sticky), "" if len(sticky) == 1 else "s"),
@@ -2145,6 +2147,8 @@ def _overview(cfg):
             "network": c.get("network") or "",
         })
     out_clients.sort(key=lambda x: (x["name"] or "").lower())
+    for f in flaps:
+        f["muted"] = f["mac"] in aset["mute"]
     return {"ok": not errors, "aps": aps, "clients": out_clients,
             "errors": errors, "parity": parity, "flaps": flaps,
             "problems": problems,
@@ -2156,6 +2160,12 @@ def _overview(cfg):
 
 def _incidents(cfg):
     data = _overview(cfg)
+    # "Don't warn about these devices": no flapping, weak-signal, sticky or
+    # failed-transmission alerts for them (an open one resolves)
+    mute = (cfg.get("tx_alerts") or st.alert_settings(cfg))["mute"]
+
+    def muted(mac, flag=False):
+        return bool(flag) or str(mac or "").upper() in mute
     incidents = []
     for err in data.get("errors") or []:
         if err.get("hostkey_changed"):
@@ -2182,7 +2192,8 @@ def _incidents(cfg):
                     "detail": "%s (%s) is not up." % (radio["name"], radio.get("radio") or "radio"),
                 })
     weak = [c["name"] for c in data.get("clients") or []
-            if isinstance(c.get("signal"), int) and c["signal"] <= WEAK_SIGNAL_DBM]
+            if isinstance(c.get("signal"), int) and c["signal"] <= WEAK_SIGNAL_DBM
+            and not muted(c.get("mac"), c.get("tx_muted"))]
     if weak:
         incidents.append({
             "key": "weak-wifi-clients",
@@ -2201,6 +2212,8 @@ def _incidents(cfg):
             "detail": "; ".join(mism[:6]) + ("…" if len(mism) > 6 else ""),
         })
     for flap in data.get("flaps") or []:
+        if muted(flap.get("mac"), flap.get("muted")):
+            continue
         incidents.append({
             "key": "flapping-client:" + flap["mac"],
             "severity": "warning",
