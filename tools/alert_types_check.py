@@ -234,6 +234,21 @@ def t_api():
         check(code == 200 and all(r["mode"] == r["default"] == "push" for r in v["types"]),
               "old alerts.json: every type keeps push")
         check(not [r for r in v["types"] if r["customised"]], "old alerts.json: nothing customised")
+        before = json.load(open(A.ALERT_CONFIG_FILE))
+        os.chmod(A.ALERT_CONFIG_FILE, 0o644)
+        A.save_alert_config({})
+        check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
+              "alerts.json written 0600 (was 0644), same settings")
+        A.save_device_alert_config({})
+        check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600, "device alert save keeps 0600")
+        with open(A.ALERT_CONFIG_FILE + ".tmp", "w") as f:
+            f.write("{}")
+        os.chmod(A.ALERT_CONFIG_FILE + ".tmp", 0o666)
+        A.save_alert_config({})
+        check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
+              "a leftover world-readable temp file does not widen it")
+        check(os.stat(A.INCIDENTS_FILE).st_mode & 0o777 == 0o644 if os.path.exists(A.INCIDENTS_FILE) else True,
+              "incidents.json stays 0644")
         before = open(A.ALERT_CONFIG_FILE).read()
         A._reconcile_incidents({})
         check(open(A.ALERT_CONFIG_FILE).read() == before, "the incident check never writes alerts.json")

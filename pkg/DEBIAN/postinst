@@ -1073,6 +1073,28 @@ webroot_dir_perms() {       # webroot_dir_perms [DIR] [OWNER] -> one status line
   return 0
 }
 
+# Alert settings root-only (3.4.3): /etc/tuxwall/alerts.json holds the ntfy
+# topic / webhook URLs (tokens). Older versions wrote it 0644; the API now
+# writes it 0600 and this sets an existing file to root:root 0600 (only this
+# file; the content is not read or changed). Readers: the API and the
+# tripwire, both root. Symlink or missing -> left alone. Never fails the
+# postinst. tools/pkg_scripts_check.py runs it.
+ALERTS_JSON=/etc/tuxwall/alerts.json
+alerts_json_perms() {       # alerts_json_perms [FILE] [OWNER] -> one status line, never fails
+  local f=${1:-$ALERTS_JSON} owner=${2:-root:root} was
+  if [[ -L $f ]]; then echo "alert settings: $f is a symlink - left alone"; return 0; fi
+  [[ -f $f ]] || { echo "alert settings: $f not present yet (written 0600 when saved)"; return 0; }
+  was="$(stat -c '%U:%G %a' "$f" 2>/dev/null || echo '?')"
+  if [[ $was == "${owner} 600" || "$(stat -c '%u:%g %a' "$f" 2>/dev/null)" == "${owner} 600" ]]; then
+    echo "alert settings: $f already $owner 0600"; return 0
+  fi
+  if ! chmod 0600 "$f" 2>/dev/null || ! chown "$owner" "$f" 2>/dev/null; then
+    echo "alert settings: could not set $f to $owner 0600 (was $was)"; return 0
+  fi
+  echo "alert settings: $f set to $owner 0600 (was $was) - the notification URLs are root-only"
+  return 0
+}
+
 # Plugin code belongs to root (3.3.3): /etc/tuxwall/plugins is set to
 # root:root 0755 - it used to be group-writable by tuxwall-agent, so the agent
 # could add, rename or swap plugin directories. Inside each plugin the API's
@@ -1851,6 +1873,7 @@ PY
     # plugin code root-only before the API (re)starts and verifies the pins
     echo "   $(plugins_dir_perms)"
     echo "   $(webroot_dir_perms)"
+    echo "   $(alerts_json_perms)"
     systemctl restart tuxwall.service || true
 
     # Tripwire engine. Fresh installs start with every check Off (no

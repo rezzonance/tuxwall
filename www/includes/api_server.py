@@ -23935,10 +23935,15 @@ def _incident_read_json(path, fallback):
 
 
 def _incident_write_json(path, data):
+    """Atomic write. alerts.json holds the ntfy / webhook URLs (tokens):
+    root-only 0600 (3.4.3), also its temp file from the first byte."""
+    mode = 0o600 if path == ALERT_CONFIG_FILE else 0o644
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
-        with open(tmp, "w") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), mode)
             json.dump(data, f, indent=2)
         os.replace(tmp, path)
     except Exception as exc:

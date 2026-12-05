@@ -31,6 +31,8 @@ a fake `systemctl` (first in PATH, records its calls) and a temp marker:
   never fails the postinst.
 - webroot_dir_perms (3.4.2): /var/www/html itself root:root 0755 (the agent
   could rename includes/ away), subdirectories untouched.
+- alerts_json_perms (3.4.3): /etc/tuxwall/alerts.json (ntfy / webhook URLs)
+  root:root 0600, content untouched, before the API restarts; nothing else.
 - plugins_dir_perms (3.3.3): /etc/tuxwall/plugins 0755 (no group write),
   plugin dirs 0755, files 0644, settings/pin/secret data 0600; hidden
   entries and symlinks untouched, a missing dir is not created.
@@ -948,6 +950,44 @@ def t_webroot_dir_perms():
         check(rc == 0 and "symlink" in out, "symlinked dir -> left alone")
         os.chmod(w, 0o775)
         rc, calls, out, err = bash_run(d, fn + 'webroot_dir_perms "%s" "nosuchuser:nosuchgroup"\n' % w)
+        check(rc == 0 and "could not set" in out, "chown failure -> message, no failure (%s)" % out.strip())
+    finally:
+        shutil.rmtree(d)
+
+
+def t_alerts_json_perms():
+    fn = func("alerts_json_perms")
+    check("alerts_json_perms()" in fn and "ALERTS_JSON=/etc/tuxwall/alerts.json" in SRC,
+          "postinst defines alerts_json_perms for /etc/tuxwall/alerts.json")
+    body = SRC.split('case "$1" in\n  configure)', 1)[1]
+    check("alerts_json_perms" in body and body.index("alerts_json_perms") < body.index("systemctl restart tuxwall.service"),
+          "configure sets alerts.json 0600 before the API restarts")
+    check(not re.search(r"chmod[^\n]*alerts\.json", SRC.replace(fn, "")), "no other chmod of alerts.json")
+    import hashlib
+    d = tempfile.mkdtemp(prefix="pkg-alerts-")
+    try:
+        me = "%d:%d" % (os.getuid(), os.getgid())
+        f = d + "/alerts.json"
+        other = d + "/incidents.json"
+        for p in (f, other):
+            with open(p, "w") as fh:
+                fh.write('{"ntfy_url": "https://ntfy.example/topic-x"}\n')
+            os.chmod(p, 0o644)
+        h0 = hashlib.sha256(open(f, "rb").read()).hexdigest()
+        rc, calls, out, err = bash_run(d, fn + 'alerts_json_perms "%s" "%s"\n' % (f, me))
+        check(rc == 0 and os.stat(f).st_mode & 0o777 == 0o600 and "644" in out and "topic-x" not in out,
+              "0644 -> 0600, previous mode reported, content never printed (%s)" % out.strip())
+        check(hashlib.sha256(open(f, "rb").read()).hexdigest() == h0, "content unchanged (hash)")
+        check(os.stat(other).st_mode & 0o777 == 0o644, "only that file changes")
+        rc, calls, out, err = bash_run(d, fn + 'alerts_json_perms "%s" "%s"\n' % (f, me))
+        check(rc == 0 and "already" in out, "second run -> already (%s)" % out.strip())
+        rc, calls, out, err = bash_run(d, fn + 'alerts_json_perms "%s/none.json" "%s"\n' % (d, me))
+        check(rc == 0 and "not present" in out and not os.path.exists(d + "/none.json"), "missing -> nothing created")
+        os.symlink(other, d + "/link.json")
+        rc, calls, out, err = bash_run(d, fn + 'alerts_json_perms "%s/link.json" "%s"\n' % (d, me))
+        check(rc == 0 and "symlink" in out and os.stat(other).st_mode & 0o777 == 0o644, "symlink -> left alone")
+        os.chmod(f, 0o644)
+        rc, calls, out, err = bash_run(d, fn + 'alerts_json_perms "%s" "nosuchuser:nosuchgroup"\n' % f)
         check(rc == 0 and "could not set" in out, "chown failure -> message, no failure (%s)" % out.strip())
     finally:
         shutil.rmtree(d)
@@ -2017,6 +2057,7 @@ def main():
     t_nginx_listen_render()
     t_plugins_dir_perms()
     t_webroot_dir_perms()
+    t_alerts_json_perms()
     t_nat_ensure()
     t_agent_setup_step()
     t_agents_md_install()
