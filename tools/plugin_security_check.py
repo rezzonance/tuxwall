@@ -647,6 +647,35 @@ def t_repo_plugin_declarations():
               "%s: check-error typed" % name)
 
 
+def t_wifi_plugin_pages():
+    """OpenWrt 0.5.4 / UniFi 0.11.3 pages: password fields inside <form data-nosubmit> with a (hidden)
+    username field, the plugin's own submit guard (older cores), confirms via the core twConfirm with the
+    native dialog only as the fallback, no alert/prompt."""
+    import re as _re
+    for name, pw_ids, min_confirms in (("wifi-openwrt-plugin", ("wifi-pass", "wifi-net-key"), 9),
+                                       ("wifi-unifi-plugin", ("wifi-pass", "wifi-key"), 0)):
+        js = open(os.path.join(ROOT, "plugins", name, "web", "plugin.js")).read()
+        for pid in pw_ids:
+            i = js.find('id="%s" type="password"' % pid)
+            start = js.rfind("<form ", 0, i)
+            ok = i > 0 and start > js.rfind("</form>", 0, i) and "data-nosubmit" in js[start:js.find(">", start)]
+            check(ok and 'autocomplete="username"' in js[start:i], "%s: #%s in a data-nosubmit form with a username field" % (name, pid))
+        check(js.count("<input") and len(_re.findall(r'type="password"', js)) == len(pw_ids), "%s: every password field checked" % name)
+        check('e.target.closest("form[data-nosubmit]")) e.preventDefault();' in js and 'type="submit"' not in js,
+              "%s: own submit guard (works on cores without one), no submit button" % name)
+        code = "\n".join(ln for ln in js.split("\n") if not ln.lstrip().startswith("//"))
+        natives = _re.findall(r"(?<![\w.$])(?:window\.)?(confirm|alert|prompt)\(", code)
+        if min_confirms:
+            check(natives == ["confirm"] and "return Promise.resolve(window.confirm(msg));" in js
+                  and 'if (typeof window.twConfirm === "function") return window.twConfirm(msg, opts || {});' in js
+                  and js.count("await askConfirm(") >= min_confirms,
+                  "%s: confirms via twConfirm, native only as the fallback (%s)" % (name, natives))
+        else:
+            check(not natives, "%s: no native confirm/alert/prompt (%s)" % (name, natives))
+        css = open(os.path.join(ROOT, "plugins", name, "web", "plugin.css")).read()
+        check(".wifi-sr {" in css, "%s: visually hidden username style" % name)
+
+
 t_alert_type_manifest()
 t_alert_type_registry()
 t_repo_plugin_declarations()
@@ -656,5 +685,6 @@ t_update_flow()
 t_tamper_and_repin()
 t_tofu_and_v1()
 t_hash_and_worker()
+t_wifi_plugin_pages()
 print("plugin security: %d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

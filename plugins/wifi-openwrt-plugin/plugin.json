@@ -1,7 +1,7 @@
 {
   "id": "openwrt",
   "name": "OpenWrt Access Points",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "api": 1,
   "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights with per-band failed-transmission limits (IoT-aware, per-device mute), roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
   "enabled": true,

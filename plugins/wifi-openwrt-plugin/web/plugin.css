@@ -1873,3 +1873,6 @@ body.light-theme #view-plugin-openwrt .wifi-card {
   #view-plugin-openwrt .wifi-radio .wifi-busy { margin-left: auto; }
   #view-plugin-openwrt .wifi-radio-hint { order: 9; }
 }
+
+/* 0.5.4: visually hidden username field for the WiFi password form (password managers) */
+#view-plugin-openwrt .wifi-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

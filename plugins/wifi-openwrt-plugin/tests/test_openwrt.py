@@ -1142,5 +1142,37 @@ class MuteAllClientAlertsTests(StateDirMixin, unittest.TestCase):
         self.assertIn("f.muted ?", js)
 
 
+
+# ── 0.5.4: the core TuxWall dialog, password fields in forms ───────────────
+class WebPage054(unittest.TestCase):
+    def setUp(self):
+        with open(os.path.join(PLUGIN, "web", "plugin.js")) as f:
+            self.js = f.read()
+
+    def test_confirm_uses_core_dialog(self):
+        js = self.js
+        self.assertIn('if (typeof window.twConfirm === "function") return window.twConfirm(msg, opts || {});', js)
+        # the native dialog only as the fallback for cores without twConfirm
+        self.assertEqual(js.count("window.confirm("), 1)
+        self.assertIn("return Promise.resolve(window.confirm(msg));", js)
+        self.assertNotRegex(js, r"(?<![\w.])(alert|prompt)\(")
+        self.assertNotIn("window.alert", js)
+        self.assertNotIn("window.prompt", js)
+        self.assertGreaterEqual(js.count("await askConfirm("), 9)
+
+    def test_password_fields_in_forms(self):
+        js = self.js
+        for pid in ("wifi-pass", "wifi-net-key"):
+            i = js.index('id="%s" type="password"' % pid)
+            start = js.rfind("<form ", 0, i)
+            self.assertGreater(start, js.rfind("</form>", 0, i), pid)
+            self.assertIn("data-nosubmit", js[start:js.index(">", start)], pid)
+            self.assertIn('autocomplete="username"', js[start:i], pid + ": a (hidden) username field first")
+        self.assertIn('e.target.closest("form[data-nosubmit]")) e.preventDefault();', js)
+        self.assertNotRegex(js, r'type="submit"')
+        with open(os.path.join(PLUGIN, "web", "plugin.css")) as f:
+            self.assertIn("#view-plugin-openwrt .wifi-sr {", f.read())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

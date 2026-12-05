@@ -34,6 +34,11 @@
     return `<svg class="tab-ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
   }
   function escEl(id) { return state.el.querySelector(id); }
+  // The core TuxWall dialog (window.twConfirm, TuxWall 3.5+); the browser's own only on older cores.
+  function askConfirm(msg, opts) {
+    if (typeof window.twConfirm === "function") return window.twConfirm(msg, opts || {});
+    return Promise.resolve(window.confirm(msg));
+  }
   function setMsg(text, bad) {
     const el = escEl("#wifi-msg");
     if (!el) return;
@@ -148,7 +153,8 @@
             </div>
             <div class="wifi-config-body" id="wifi-config-body">
               <div class="wifi-config-inner">
-              <div class="wifi-form">
+              <form class="wifi-form" id="wifi-config-form" data-nosubmit novalidate>
+                <input type="text" class="wifi-sr" id="wifi-form-user" autocomplete="username" value="OpenWrt access points (SSH)" readonly aria-hidden="true" tabindex="-1">
                 <div class="wifi-field wifi-wide">
                   <label for="wifi-hosts">Access points</label>
                   <input id="wifi-hosts" type="text" placeholder="192.168.1.43, 192.168.1.73" autocomplete="off">
@@ -188,7 +194,7 @@
                   <button class="btn btn-sm btn-primary" id="wifi-save" type="button">Save settings</button>
                   <span class="wifi-msg muted">Changes are used on the next collection.</span>
                 </div>
-              </div>
+              </form>
               <aside class="wifi-config-note">
                 <span class="wifi-note-kicker">How it connects</span>
                 <ul>
@@ -1226,7 +1232,7 @@
     }
     if (action === "hostkey-retrust") return retrustHostKey(body.ap);
     if (!manageOn()) { setMsg("Enable AP management in the plugin settings first.", true); return; }
-    if (!window.confirm(ACTION_TEXT[action](body))) return;
+    if (!(await askConfirm(ACTION_TEXT[action](body)))) return;
     btn.disabled = true;
     try {
       const d = await state.api.api(action, Object.assign(body, { confirm: true }));
@@ -1245,9 +1251,9 @@
       const first = await state.api.api("hostkey-retrust", { ap: host });
       if (!first || (!first.needs_confirm && !first.ok)) throw new Error((first && first.error) || "Could not read the host key");
       const old = (first.pinned || []).map((p) => `${p.type} ${p.fp}`).join("\n  ") || "none";
-      if (!window.confirm(`Trust the NEW SSH host key of ${host}?\n\nNew key:\n  ${first.type} ${first.fingerprint}\n\nPreviously pinned:\n  ${old}\n\n`
+      if (!(await askConfirm(`Trust the NEW SSH host key of ${host}?\n\nNew key:\n  ${first.type} ${first.fingerprint}\n\nPreviously pinned:\n  ${old}\n\n`
         + "Only continue if you reinstalled/reset this AP or otherwise know why the key changed. "
-        + "Verify on the AP's console: dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key")) return;
+        + "Verify on the AP's console: dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key"))) return;
       const d = await state.api.api("hostkey-retrust", { ap: host, confirm: true, fingerprint: first.fingerprint });
       if (!d || !d.ok) throw new Error((d && d.error) || "Re-trust failed");
       if (d.save_config != null) await persistHostKeys(d.save_config);
@@ -1508,7 +1514,7 @@
     const ports = escEl("#wifi-vlan-ports").value.trim().replace(/,/g, " ").replace(/\s+/g, " ");
     if (!vlan) { msg.textContent = "VLAN ID is required."; msg.className = "wifi-msg is-bad"; return; }
     if (!editing && !name) { msg.textContent = "Interface name is required."; msg.className = "wifi-msg is-bad"; return; }
-    if (!window.confirm("Apply to ALL access points?\n\nEach AP restarts its network stack (~15s, brief WiFi blip). Continue?")) return;
+    if (!(await askConfirm("Apply to ALL access points?\n\nEach AP restarts its network stack (~15s, brief WiFi blip). Continue?"))) return;
     msg.textContent = "Applying…"; msg.className = "wifi-msg";
     try {
       const payload = editing
@@ -1529,7 +1535,7 @@
 
   async function deleteVlan(n) {
     if (!n) return;
-    if (!window.confirm(`Delete VLAN ${n.vlan} (${n.description || n.interface || ""}) from ALL access points?\n\nThis removes its switch VLAN, bridge and interface. Continue?`)) return;
+    if (!(await askConfirm(`Delete VLAN ${n.vlan} (${n.description || n.interface || ""}) from ALL access points?\n\nThis removes its switch VLAN, bridge and interface. Continue?`))) return;
     setMsg("Deleting VLAN…");
     try {
       const d = await state.api.api("vlan-delete", { vlan: parseInt(n.vlan, 10), confirm: true });
@@ -1605,7 +1611,8 @@
     form.innerHTML = `
       <div class="wifi-net-form">
         <h3>${editing ? "Edit network" : "Add network"} ${editing ? state.api.esc(n.ssid) : ""}</h3>
-        <div class="wifi-form">
+        <form class="wifi-form" data-nosubmit novalidate>
+          <input type="text" class="wifi-sr" id="wifi-net-user" autocomplete="username" value="${editing ? state.api.esc(n.ssid) : "WiFi network"}" readonly aria-hidden="true" tabindex="-1">
           <div class="wifi-field"><label>SSID</label>
             <input id="wifi-net-ssid" type="text" maxlength="32" value="${editing ? state.api.esc(n.ssid) : ""}" placeholder="MyNetwork"></div>
           <div class="wifi-field"><label>Band</label>
@@ -1624,7 +1631,7 @@
             <input id="wifi-net-network" type="text" value="${editing ? state.api.esc(n.network || "lan") : "lan"}" placeholder="lan or iot"></div>
           <div class="wifi-field wifi-wide"><label>Password ${editing ? "(leave blank to keep current)" : ""}</label>
             <input id="wifi-net-key" type="password" autocomplete="new-password" placeholder="${editing ? "unchanged" : "8-63 characters"}"></div>
-        </div>
+        </form>
         <p class="wifi-hint">Changes are applied to <b>every</b> access point at once. Renaming an SSID or changing its password disconnects clients until they are re-provisioned.</p>
         <div class="wifi-actions">
           <button class="btn btn-sm btn-primary" id="wifi-net-save" type="button">${editing ? "Save changes" : "Create network"}</button>
@@ -1653,7 +1660,7 @@
     if (editing && ssid !== state.netEdit.ssid) impact.push("renaming disconnects every client on this network");
     if (key) impact.push("all clients must re-enter the new password");
     if (!editing) impact.push("the new network starts broadcasting on all APs");
-    if (impact.length && !window.confirm(`Apply to ALL access points?\n\n· ${impact.join("\n· ")}\n\nContinue?`)) return;
+    if (impact.length && !(await askConfirm(`Apply to ALL access points?\n\n· ${impact.join("\n· ")}\n\nContinue?`))) return;
 
     msg.textContent = "Applying…"; msg.className = "wifi-msg";
     try {
@@ -1677,8 +1684,8 @@
   async function toggleNet(n) {
     if (!n) return;
     const verb = n.disabled ? "Enable" : "Disable";
-    if (!window.confirm(`${verb} "${n.ssid}" on all access points?` +
-      (n.disabled ? "" : "\n\nClients on it will be disconnected."))) return;
+    if (!(await askConfirm(`${verb} "${n.ssid}" on all access points?` +
+      (n.disabled ? "" : "\n\nClients on it will be disconnected.")))) return;
     try {
       const d = await state.api.api("wlan-save", {
         band: n.band, ssid: n.ssid, new_ssid: n.ssid, encryption: n.encryption,
@@ -1694,7 +1701,7 @@
 
   async function deleteNet(n) {
     if (!n) return;
-    if (!window.confirm(`Delete "${n.ssid}" from ALL access points?\n\nEvery client on it will lose this network. This cannot be undone from the dashboard.`)) return;
+    if (!(await askConfirm(`Delete "${n.ssid}" from ALL access points?\n\nEvery client on it will lose this network. This cannot be undone from the dashboard.`))) return;
     try {
       const d = await state.api.api("wlan-delete", { band: n.band, ssid: n.ssid, confirm: true });
       if (!d.ok) throw new Error(d.error || "Delete failed");
@@ -1707,8 +1714,8 @@
 
   async function applyChannel(ap, band, channel, dfs) {
     const warn = dfs ? "\n\nThis is a DFS channel — the radio pauses 1-10 min for a radar check after switching." : "";
-    if (!window.confirm(`Set ${band === "5g" ? "5 GHz" : "2.4 GHz"} channel ${channel} on ${ap}?` +
-      "\n\nClients on that radio will blip for a few seconds." + warn)) return;
+    if (!(await askConfirm(`Set ${band === "5g" ? "5 GHz" : "2.4 GHz"} channel ${channel} on ${ap}?` +
+      "\n\nClients on that radio will blip for a few seconds." + warn))) return;
     setMsg("Applying channel…");
     try {
       const d = await state.api.api("radio-channel", { ap, band, channel: String(channel), confirm: true });
@@ -1840,7 +1847,7 @@
 
   async function runFwCheck() {
     if (!manageOn()) { setMsg("Enable AP management in the plugin settings first.", true); return; }
-    if (!window.confirm("Check for OpenWrt firmware updates?\n\nThe router fetches the release index from downloads.openwrt.org and compares it with each AP. Nothing is downloaded to or installed on the APs.")) return;
+    if (!(await askConfirm("Check for OpenWrt firmware updates?\n\nThe router fetches the release index from downloads.openwrt.org and compares it with each AP. Nothing is downloaded to or installed on the APs."))) return;
     const btn = escEl("#wifi-fw-check");
     if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
     try {
@@ -1908,6 +1915,11 @@
   function mount(el, api) {
     state.el = el;
     state.api = api;
+    // password fields sit in forms (quiet Chrome console); Enter never submits them
+    if (!el.dataset.wifiNoSubmit) {
+      el.dataset.wifiNoSubmit = "1";
+      el.addEventListener("submit", (e) => { if (e.target.closest("form[data-nosubmit]")) e.preventDefault(); }, true);
+    }
     skeleton();
     loadConfig(true);
   }

@@ -1017,3 +1017,6 @@ body.light-theme #view-plugin-unifi .wifi-kpi::after { opacity: .22; }
   #view-plugin-unifi .wifi-kpi::before,
   #view-plugin-unifi .wifi-kpi::after { animation: none; }
 }
+
+/* 0.11.3: visually hidden username field of the credentials form (password managers) */
+#view-plugin-unifi .wifi-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

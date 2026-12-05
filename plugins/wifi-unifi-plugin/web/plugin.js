@@ -111,7 +111,8 @@
               <button class="btn btn-sm" id="wifi-refresh" type="button">Refresh</button>
             </div>
           </div>
-          <div class="wifi-form">
+          <form class="wifi-form" id="wifi-config-form" data-nosubmit novalidate>
+            <input type="text" class="wifi-sr" id="wifi-form-user" autocomplete="username" value="UniFi controller" readonly aria-hidden="true" tabindex="-1">
             <label class="wifi-field wifi-wide"><span>Controller URL</span><input id="wifi-url" type="url" placeholder="https://192.168.1.1:8443" autocomplete="off"></label>
             <label class="wifi-field"><span>Controller type</span><select id="wifi-ctype">
               <option value="classic">Classic Network Application</option>
@@ -122,11 +123,11 @@
               <option value="api_key">API key (UniFi OS only)</option>
             </select></label>
             <label class="wifi-field wifi-local"><span>Username</span><input id="wifi-user" type="text" placeholder="dedicated UniFi account" autocomplete="off"></label>
-            <label class="wifi-field wifi-local"><span>Password</span><input id="wifi-pass" type="password" placeholder="UniFi password" autocomplete="off"></label>
+            <label class="wifi-field wifi-local"><span>Password</span><input id="wifi-pass" type="password" placeholder="UniFi password" autocomplete="new-password"></label>
             <label class="wifi-field wifi-key"><span>API key</span><input id="wifi-key" type="password" placeholder="UniFi OS API key" autocomplete="off"></label>
             <label class="wifi-field"><span>Site</span><input id="wifi-site" type="text" placeholder="default" autocomplete="off"></label>
             <label class="wifi-check"><input id="wifi-verify" type="checkbox" checked> Verify TLS certificate</label>
-          </div>
+          </form>
           <p class="wifi-hint muted">Classic controllers use the local account login; API keys are only available on UniFi OS.</p>
           <div class="wifi-actions">
             <button class="btn btn-primary" id="wifi-save" type="button">Save</button>
@@ -1146,6 +1147,11 @@
   }
 
   function mount(el, api) {
+    // the credentials sit in a form (quiet Chrome console); Enter never submits it
+    if (!el.dataset.wifiNoSubmit) {
+      el.dataset.wifiNoSubmit = "1";
+      el.addEventListener("submit", (e) => { if (e.target.closest("form[data-nosubmit]")) e.preventDefault(); }, true);
+    }
     state.el = el;
     state.api = api;
     skeleton();

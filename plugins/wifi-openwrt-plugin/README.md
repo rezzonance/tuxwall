@@ -5,6 +5,17 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.4
+
+- **TuxWall's own dialogs.** Every question the WiFi page asks (reboot,
+  disconnect, apply to all access points, delete a network or VLAN, change a
+  channel, trust a new host key, firmware check) uses the TuxWall dialog on
+  TuxWall 3.5+ instead of the browser's pop-up (older versions keep the
+  browser's).
+- **Quieter browser console.** The SSH and WiFi password fields sit in forms
+  with a hidden name for password managers, so Chrome no longer warns about
+  them. Enter never submits anything. Nothing changes on screen.
+
 ## What's new in 0.5.3
 
 - **Muting a device silences all its client alerts.** A device in *Don't
