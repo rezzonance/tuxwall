@@ -7733,29 +7733,91 @@
     }
   }
 
-  // Traffic Shaping lives on Bandwidth (moved from System in 3.4.1): its
-  // status is read while that sub-tab is open
+  // ── Bandwidth > Traffic Shaping (moved from System in 3.4.1; charts 3.5.0) ──
+  // Status + limits: GET /api/sqm, read while the sub-tab is open (as before).
+  // Charts: GET /api/sqm/history (every 10 s while Live is shown); the
+  // bufferbloat test history + suggested limits: GET /api/sqm/tests. One panel
+  // at a time (Is shaping working? / Queue health / Bufferbloat tests) keeps the
+  // page as tall as it was.
+  const SQM_RANGES = {
+    live: { ttl: 9000, word: "10 min", step: 10 },
+    "1h": { ttl: 20000, word: "1 h", step: 60 },
+    "24h": { ttl: 60000, word: "24 h", step: 300 },
+  };
+  const SQM_TIN_COLORS = { Bulk: "--h-teal", "Best Effort": "--accent", Video: "--h-orange", Voice: "--h-purple" };
+  const SQM_SPARE_COLORS = ["--h-teal", "--accent", "--h-purple", "--h-orange", "--h-pink", "--h-sky", "--green", "--amber"];
+  const SQM_GRADE_GROUPS = [
+    { id: "a", label: "A+ / A", color: "--green", grades: ["A+", "A"] },
+    { id: "b", label: "B", color: "--h-teal", grades: ["B"] },
+    { id: "c", label: "C", color: "--amber", grades: ["C"] },
+    { id: "df", label: "D / F", color: "--red", grades: ["D", "F"] },
+  ];
+  const SQM_VIEWS = ["shaping", "queues", "tests"];
+  const sqm = {
+    view: SQM_VIEWS.includes(localStorage.getItem("tw.sqm.view")) ? localStorage.getItem("tw.sqm.view") : "shaping",
+    range: SQM_RANGES[localStorage.getItem("tw.sqm.range")] ? localStorage.getItem("tw.sqm.range") : "live",
+    dir: localStorage.getItem("tw.sqm.dir") === "up" ? "up" : "down",
+    status: null, cache: {}, busy: {}, tests: null, testsAt: 0, testsBusy: false, charts: null, timer: 0,
+    hidden: new Set(), v: {},
+  };
+
   function sqmVisible() {
     const pane = document.querySelector('#view-bandwidth .fw-pane[data-bw-pane="shaping"]');
     return state.activeView === "bandwidth" && !!pane && !pane.hidden;
   }
 
+  const sqmMs = (v) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1).replace(/\.0$/, "") : String(+v.toFixed(2))) + " ms";
+  const sqmWhen = (t) => TWChart.fmt.day(t) + " " + TWChart.fmt.clock(t);
+  const sqmMbps = (v) => (v == null ? "—" : formatNumber(Math.round(v)) + " Mbps");
+  function sqmGradeGroup(g) { return SQM_GRADE_GROUPS.find((x) => x.grades.includes(g)) || null; }
+  function sqmGradeHTML(g, big) {
+    if (!g) return '<span class="sqm-g sqm-g-none">—</span>';
+    const grp = sqmGradeGroup(g);
+    return `<span class="sqm-g${big ? " sqm-g-big" : ""}" style="--c:var(${grp ? grp.color : "--muted"})">${esc(g)}</span>`;
+  }
+
+  // CAKE options in plain words, the tc spelling in the tooltip
+  function sqmOptsHTML(cake) {
+    const up = cake.up || null, dn = cake.down || null, o = up || dn;
+    if (!o) return "";
+    const items = [];
+    const both = (k) => up && dn && up[k] === dn[k];
+    const add = (label, title) => items.push(`<li class="sqm-opt" title="${esc(title)}">${label}</li>`);
+    const ds = { diffserv3: "3 classes", diffserv4: "4 classes", diffserv8: "8 classes", besteffort: "one class", precedence: "8 classes" };
+    if (o.diffserv) add(esc(ds[o.diffserv] || o.diffserv), `${o.diffserv}: traffic is sorted by its DSCP mark into ${o.diffserv === "diffserv3" ? "Bulk, Best Effort and Voice" : "classes"}; each class has its own share of the bandwidth${o.wash ? "" : " (nowash: the marks are left as they are)"}`);
+    const fm = { "dual-srchost": "fair per device", "dual-dsthost": "fair per device", "triple-isolate": "fair per device", hosts: "fair per host", srchost: "fair per sender", dsthost: "fair per receiver", flows: "fair per connection", flowblind: "no flow fairness" };
+    const fmodes = [up && up.flowmode, dn && dn.flowmode].filter(Boolean);
+    if (fmodes.length) add(esc(fm[fmodes[0]] || fmodes[0]), `${[...new Set(fmodes)].join(" / ")}: bandwidth is shared fairly between LAN devices first, then between each device's connections`);
+    if (both("nat") ? o.nat : (up || {}).nat) add("NAT-aware", "nat: CAKE looks up the real LAN device behind the router's address, so per-device fairness works through NAT");
+    const ack = up ? up.ack_filter : "disabled";
+    if (ack && ack !== "disabled") add(ack === "aggressive" ? "ACK filter ↑ (aggressive)" : "ACK filter ↑", `ack-filter${ack === "aggressive" ? "-aggressive" : ""}: drops redundant TCP acknowledgements on the upload so downloads don't stall on a busy uplink (these show up as ACK-filter drops — normal)`);
+    if (o.overhead != null) add(`overhead <b>${esc(String(o.overhead))} B</b>`, `overhead ${o.overhead}${o.mpu ? " mpu " + o.mpu : ""}: bytes added per packet for the link's framing (18 = Ethernet), so the limit matches what the modem really sends`);
+    if (o.rtt_us) add(`RTT <b>${esc(String(Math.round(o.rtt_us / 1000)))} ms</b>`, `rtt ${Math.round(o.rtt_us / 1000)}ms: how long a queue may grow before CAKE reacts (100 ms suits internet traffic)`);
+    if (o.split_gso) add("split GSO", "split-gso: big offload super-packets are cut into normal packets so small packets (games, calls) don't wait behind them");
+    if (o.atm && o.atm !== "noatm") add(esc(o.atm.toUpperCase()) + " framing", `${o.atm}: cell framing compensation for DSL lines`);
+    return items.join("");
+  }
+
   async function refreshSqm() {
     if (!els.sqmStatus) return;
+    sqmInit();
+    sqmLoop();
     try {
       const d = await fetchJSON("/api/sqm");
       if (!d.ok) throw new Error(d.error || "SQM unavailable");
-      const isActive = d.active;
-      els.sqmStatus.innerHTML = `<span class="sqm-status-dot sqm-status-${isActive ? 'active' : 'inactive'}"></span>${isActive ? "Active" : "Inactive"}`;
-      els.sqmStatus.className = isActive ? "sqm-status-active" : "sqm-status-inactive";
-      els.sqmStatusNote.textContent = d.active
-        ? `CAKE on ${d.wan} + ${d.ifb}`
-        : "shaping not applied — run Apply to enable";
+      sqm.status = d;
+      const st = d.active ? "on" : d.wan_shaped || d.ifb_shaped ? "partial" : "off";
+      els.sqmStatus.innerHTML = `<span class="sqm-status-dot sqm-dot-${st}" aria-hidden="true"></span>${st === "on" ? "Active" : st === "partial" ? "Partial" : "Off"}`;
+      els.sqmStatus.className = "sqm-status-" + st;
+      els.sqmStatusNote.textContent = st === "on"
+        ? `CAKE on ${d.wan} ↑ + ${d.ifb} ↓`
+        : st === "partial" ? `CAKE only on ${d.wan_shaped ? d.wan : d.ifb} — run Apply to set up both sides`
+          : "Shaping is off — run Apply to enable";
       els.sqmWan.textContent = d.wan || "—";
-      els.sqmDown.innerHTML = d.down_mbit != null ? `<span class="sqm-down-value">${d.down_mbit} Mbps</span>` : "—";
-      els.sqmUp.innerHTML = d.up_mbit != null ? `<span class="sqm-up-value">${d.up_mbit} Mbps</span>` : "—";
-      els.sqmDrops.textContent = d.down_drops != null
-        ? `${formatNumber(d.down_drops)} drops${d.down_overlimits != null ? ` / ${formatNumber(d.down_overlimits)} overlimits` : ""}`
+      els.sqmDown.textContent = d.down_mbit != null ? `${d.down_mbit} Mbps` : "—";
+      els.sqmUp.textContent = d.up_mbit != null ? `${d.up_mbit} Mbps` : "—";
+      els.sqmDrops.textContent = d.down_drops != null || d.up_drops != null
+        ? `↓ ${d.down_drops != null ? formatNumber(d.down_drops) : "—"} · ↑ ${d.up_drops != null ? formatNumber(d.up_drops) : "—"}`
         : "—";
       if (document.activeElement !== els.sqmDownIn) els.sqmDownIn.value = d.down_mbit ?? "";
       if (document.activeElement !== els.sqmUpIn) els.sqmUpIn.value = d.up_mbit ?? "";
@@ -7770,6 +7832,376 @@
       els.sqmStatus.textContent = "Error";
       els.sqmStatusNote.textContent = err.message;
     }
+    sqmFetch(sqm.range);
+    sqmTestsFetch(false);
+  }
+
+  function sqmInit() {
+    if (sqm.charts || !window.TWChart || !document.getElementById("sqm-graph")) return;
+    const f = TWChart.fmt;
+    const mk = (id, o) => { const host = document.getElementById(id); const c = TWChart.create(host, o); host.twChart = c; return c; };
+    sqm.charts = {
+      main: mk("sqm-graph", {
+        kind: "mirror", yFormat: f.bitsShort, empty: "Collecting samples… (every 10 s)",
+        label: "Is shaping working? WAN download above the axis, upload below, shaping limits dashed, latency on the right-hand axis",
+        tip: (i) => sqmMainTip(i, false), describe: (i) => sqmMainTip(i, true),
+      }),
+      share: mk("sqm-q-share", {
+        kind: "stack", yFormat: f.bitsShort, empty: "No CAKE statistics yet", label: "Traffic per CAKE class",
+        tip: (i) => sqmShareTip(i, false), describe: (i) => sqmShareTip(i, true),
+      }),
+      delay: mk("sqm-q-delay", {
+        kind: "area", yFormat: sqmMs, empty: "No CAKE statistics yet", label: "Queue delay per CAKE class, average and peak",
+        tip: (i) => sqmDelayTip(i, false), describe: (i) => sqmDelayTip(i, true),
+      }),
+      drops: mk("sqm-q-drops", {
+        kind: "stack", yFormat: f.count, empty: "No CAKE statistics yet", label: "Drops, ECN marks and ACK-filter drops per minute",
+        tip: (i) => sqmDropsTip(i, false), describe: (i) => sqmDropsTip(i, true),
+      }),
+      tests: mk("sqm-t-graph", {
+        kind: "stack", yFormat: sqmMs, xLabels: false, empty: "No tests yet", label: "Latency added under load, per bufferbloat test",
+        tip: (i) => sqmTestTip(i, false), describe: (i) => sqmTestTip(i, true),
+      }),
+    };
+    sqmSeg("sqm-view", "view", () => sqm.view, sqmSetView);
+    sqmSeg("sqm-range", "range", () => sqm.range, (r) => {
+      sqm.range = r;
+      try { localStorage.setItem("tw.sqm.range", r); } catch (_) { }
+      sqmChrome(); sqmFetch(r); sqmRender();
+    });
+    sqmSeg("sqm-dir", "dir", () => sqm.dir, (d) => {
+      sqm.dir = d;
+      try { localStorage.setItem("tw.sqm.dir", d); } catch (_) { }
+      sqmChrome(); sqmRender();
+    });
+    sqmChrome();
+  }
+
+  function sqmSeg(id, attr, get, set) {
+    const seg = document.getElementById(id);
+    if (!seg) return;
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest(`.seg-btn[data-${attr}]`);
+      if (b && b.dataset[attr] !== get()) set(b.dataset[attr]);
+    });
+    seg.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const ids = [...seg.querySelectorAll(`.seg-btn[data-${attr}]`)].map((b) => b.dataset[attr]);
+      const i = (ids.indexOf(get()) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      e.preventDefault();
+      set(ids[i]);
+      seg.querySelector(`[data-${attr}="${ids[i]}"]`).focus();
+    });
+  }
+
+  function sqmSetView(v) {
+    sqm.view = v;
+    try { localStorage.setItem("tw.sqm.view", v); } catch (_) { }
+    sqmChrome();
+    if (v === "tests") sqmTestsFetch(false); else sqmFetch(sqm.range);
+    sqmRender();
+  }
+
+  function sqmChrome() {
+    const seg = (id, attr, val) => document.querySelectorAll(`#${id} .seg-btn`).forEach((b) => {
+      const on = b.dataset[attr] === val;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    seg("sqm-view", "view", sqm.view);
+    seg("sqm-range", "range", sqm.range);
+    seg("sqm-dir", "dir", sqm.dir);
+    document.querySelectorAll("#sqm-card .sqm-panel").forEach((p) => { p.hidden = p.dataset.panel !== sqm.view; });
+    const dir = document.getElementById("sqm-dir"), rng = document.getElementById("sqm-range");
+    if (dir) dir.hidden = sqm.view !== "queues";
+    if (rng) rng.hidden = sqm.view === "tests";
+  }
+
+  function sqmLoop() {
+    if (sqm.timer) return;
+    sqm.timer = setInterval(() => {
+      if (!sqmVisible()) { clearInterval(sqm.timer); sqm.timer = 0; return; }
+      if (!document.hidden && sqm.view !== "tests") sqmFetch(sqm.range);
+    }, 10000);
+  }
+
+  async function sqmFetch(r) {
+    const c = sqm.cache[r];
+    if ((c && Date.now() - c.at < SQM_RANGES[r].ttl) || sqm.busy[r]) { if (c && sqm.range === r) sqmRender(); return; }
+    sqm.busy[r] = true;
+    try {
+      const d = await fetchJSON("/api/sqm/history?range=" + encodeURIComponent(r));
+      if (d && d.ok) {
+        sqm.cache[r] = { at: Date.now(), data: d };
+        if (sqm.range === r) sqmRender();
+      }
+    } catch (_) { /* keep the last chart */ }
+    finally { sqm.busy[r] = false; }
+  }
+
+  async function sqmTestsFetch(force) {
+    if (sqm.testsBusy || (!force && sqm.tests && Date.now() - sqm.testsAt < 60000)) { if (sqm.tests && sqm.view === "tests") sqmRender(); return; }
+    sqm.testsBusy = true;
+    try {
+      const d = await fetchJSON("/api/sqm/tests");
+      if (d && d.ok) { sqm.tests = d; sqm.testsAt = Date.now(); if (sqm.view === "tests") sqmRender(); }
+    } catch (_) { /* keep the last list */ }
+    finally { sqm.testsBusy = false; }
+  }
+
+  function sqmRender() {
+    if (!sqm.charts || !sqmVisible()) return;
+    const c = sqm.cache[sqm.range];
+    const h = c ? c.data : null;
+    const opts = document.getElementById("sqm-opts");
+    if (opts && h) {
+      const html = sqmOptsHTML(h.cake || {});
+      if (opts.dataset.html !== html) { opts.innerHTML = html; opts.dataset.html = html; }
+    }
+    if (sqm.view === "shaping") sqmRenderMain(h);
+    else if (sqm.view === "queues") sqmRenderQueues(h);
+    else sqmRenderTests();
+  }
+
+  function sqmCols(h) {
+    const p = (h && h.points) || [];
+    return {
+      t: p.map((x) => x[0]), dur: p.map((x) => x[1]), rx: p.map((x) => x[2]), tx: p.map((x) => x[3]),
+      lat: p.map((x) => x[4]), latMax: p.map((x) => x[5]), jit: p.map((x) => x[6]), loss: p.map((x) => x[7]),
+      down: p.map((x) => x[8]), up: p.map((x) => x[9]),
+    };
+  }
+
+  function sqmEmpty(h) {
+    return h && h.state === "off" ? "Shaping is off — no CAKE statistics (Apply limits to turn it on)" : "Collecting samples… (every 10 s)";
+  }
+
+  function sqmRenderMain(h) {
+    const chart = sqm.charts.main, f = TWChart.fmt;
+    chart.opts.empty = sqmEmpty(h);
+    const sum = document.getElementById("sqm-sum"), latEl = document.getElementById("sqm-lat");
+    if (!h) { chart.setData(null); return; }
+    const s = sqmCols(h), lim = h.limits || {};
+    const lines = [];
+    if (lim.down) lines.push({ v: lim.down, side: "top", label: "limit " + f.bits(lim.down), color: "--red", dash: [6, 4] });
+    if (lim.up) lines.push({ v: lim.up, side: "bottom", label: "limit " + f.bits(lim.up), color: "--red", dash: [6, 4] });
+    const view = {
+      x0: h.now - h.span, x1: h.now, lines,
+      series: [{ id: "wan", label: "WAN", color: "--accent", colorBottom: "--amber", t: s.t, dur: s.dur, top: s.rx, bottom: s.tx }],
+      overlay: { t: s.t, dur: s.dur, v: s.lat, color: "--h-purple", format: sqmMs },
+    };
+    sqm.v.main = { h, s };
+    chart.setData(s.t.length ? view : null);
+    // latency while the line is busy (>= half a limit) vs quiet: flat = shaping works
+    const quiet = [], busy = [];
+    let pkDn = 0, pkUp = 0;
+    s.t.forEach((_, i) => {
+      const dn = lim.down ? s.rx[i] / lim.down : 0, up = lim.up ? s.tx[i] / lim.up : 0;
+      pkDn = Math.max(pkDn, dn); pkUp = Math.max(pkUp, up);
+      if (s.lat[i] == null) return;
+      (dn >= 0.5 || up >= 0.5 ? busy : dn < 0.1 && up < 0.1 ? quiet : []).push(s.lat[i]);
+    });
+    const last = s.lat.filter((v) => v != null).pop();
+    if (latEl) latEl.textContent = last != null ? sqmMs(last) : "—";
+    if (sum) {
+      const mq = TWChart.math.median(quiet), mb = TWChart.math.median(busy);
+      let html = "";
+      if (s.t.length) html += `<span title="Highest share of the shaping limits used in this range (download / upload)">peak <b>${Math.round(pkDn * 100)} %</b> / <b>${Math.round(pkUp * 100)} %</b> of the limits</span>`;
+      if (mb != null && mq != null) html += `<span title="Median latency while the line was quiet (< 10 % of a limit) vs busy (>= 50 %): flat = shaping works">quiet <b>${esc(sqmMs(mq))}</b> · busy <b>${esc(sqmMs(mb))}</b> (${mb - mq >= 0 ? "+" : ""}${esc(sqmMs(mb - mq))})</span>`;
+      else if (s.t.length) html += `<span class="muted">no busy periods in this ${esc(SQM_RANGES[h.range].word)}</span>`;
+      sum.innerHTML = html;
+    }
+  }
+
+  function sqmMainTip(i, plain) {
+    const v = sqm.v.main;
+    if (!v || i < 0 || i >= v.s.t.length) return "";
+    const s = v.s, f = TWChart.fmt, lim = v.h.limits || {};
+    const when = f.span(s.t[i], s.dur[i]);
+    const pct = (x, l) => (l ? ` (${(100 * x / l).toFixed(x / l < 0.1 ? 1 : 0)} % of limit)` : "");
+    const lat = s.lat[i] != null ? sqmMs(s.lat[i]) + (s.latMax[i] != null ? `, max ${sqmMs(s.latMax[i])}` : "") : "—";
+    const jit = s.jit[i] != null ? sqmMs(s.jit[i]) : "—";
+    const loss = s.loss[i] ? ` · loss ${s.loss[i]} %` : "";
+    if (plain) return `${when}: download ${f.bits(s.rx[i])}${pct(s.rx[i], lim.down)}, upload ${f.bits(s.tx[i])}${pct(s.tx[i], lim.up)}, latency ${lat}, jitter ${jit}${loss}`;
+    return `<div class="twc-tip-h">${esc(when)}</div>` +
+      `<div class="twc-tip-row"><i style="--c:var(--accent)"></i>↓ download<b class="bw-dn">${esc(f.bits(s.rx[i]))}</b></div>` +
+      (lim.down ? `<div class="twc-tip-row sqm-tip-sub"><i></i>${esc(pct(s.rx[i], lim.down).slice(2, -1))}</div>` : "") +
+      `<div class="twc-tip-row"><i style="--c:var(--amber)"></i>↑ upload<b class="bw-up">${esc(f.bits(s.tx[i]))}</b></div>` +
+      (lim.up ? `<div class="twc-tip-row sqm-tip-sub"><i></i>${esc(pct(s.tx[i], lim.up).slice(2, -1))}</div>` : "") +
+      `<div class="twc-tip-row"><i style="--c:var(--h-purple)"></i>latency<b>${esc(lat)}</b></div>` +
+      `<div class="twc-tip-row"><i></i>jitter<b>${esc(jit)}${esc(loss)}</b></div>`;
+  }
+
+  function sqmTinNames(h, d, rows) {
+    const n = (rows.find((r) => r) || [[]])[0].length;
+    const given = ((h && h.tins) || {})[d] || [];
+    return given.length === n ? given : Array.from({ length: n }, (_, k) => "Tin " + k);
+  }
+  function sqmTinColor(name, k) { return SQM_TIN_COLORS[name] || SQM_SPARE_COLORS[k % SQM_SPARE_COLORS.length]; }
+
+  function sqmRenderQueues(h) {
+    const ch = sqm.charts, empty = h && h.state === "off" ? "Shaping is off" : "No CAKE statistics yet";
+    ["share", "delay", "drops"].forEach((k) => { ch[k].opts.empty = empty; });
+    if (!h) { ch.share.setData(null); ch.delay.setData(null); ch.drops.setData(null); return; }
+    const s = sqmCols(h), rows = s[sqm.dir], step = SQM_RANGES[h.range].step;
+    const names = sqmTinNames(h, sqm.dir, rows);
+    const idx = s.t.map((_, i) => i).filter((i) => rows[i]);
+    const x0 = h.now - h.span, x1 = h.now;
+    // traffic per class (bits/s per bucket), stacked
+    const sb = TWChart.math.bucket(idx.map((i) => s.t[i]), idx.map((i) => rows[i][0]), step);
+    const keys = names.map((nm, k) => ({ id: "t" + k, label: nm, color: sqmTinColor(nm, k) }));
+    const share = { x0, x1, step, t: sb.t, keys, values: sb.values.map((r) => r.map((b) => (b * 8) / step)), bytes: sb.values };
+    // drops / marks / ACK drops per minute
+    const db = TWChart.math.bucket(idx.map((i) => s.t[i]), idx.map((i) => [rows[i][2], rows[i][3], rows[i][4]]), step);
+    const per = 60 / step;
+    const drops = {
+      x0, x1, step, t: db.t, raw: db.values,
+      keys: [{ id: "drops", label: "drops", color: "--red" }, { id: "marks", label: "ECN marks", color: "--amber" },
+             { id: "ack", label: "ACK filter", color: "--h-sky" }],
+      values: db.values.map((r) => r.map((x) => x * per)),
+    };
+    // queue delay per class: average (solid) + peak (dashed), ms
+    const series = [];
+    names.forEach((nm, k) => {
+      const t = idx.map((i) => s.t[i]), dur = idx.map((i) => s.dur[i]);
+      const c = sqmTinColor(nm, k);
+      series.push({ id: "av" + k, tin: k, label: nm + " average", color: c, line: true, t, dur, top: idx.map((i) => rows[i][5][k] / 1000) });
+      series.push({ id: "pk" + k, tin: k, label: nm + " peak", color: c, line: true, dash: [3, 3], t, dur, top: idx.map((i) => rows[i][6][k] / 1000) });
+    });
+    const delay = { x0, x1, series };
+    sqm.v.q = { h, names, share, drops, delay, step };
+    keys.forEach((k) => ch.share.setHidden(k.id, sqm.hidden.has(k.label)));
+    series.forEach((x) => ch.delay.setHidden(x.id, sqm.hidden.has(names[x.tin])));
+    ch.share.setData(share.t.length ? share : null);
+    ch.delay.setData(idx.length ? delay : null);
+    ch.drops.setData(drops.t.length ? drops : null);
+    const tot = names.map((_, k) => sb.values.reduce((a, r) => a + r[k], 0));
+    const all = tot.reduce((a, b) => a + b, 0);
+    const sub = document.getElementById("sqm-q-share-sub");
+    if (sub) sub.textContent = sqm.dir === "down" ? "download" : "upload";
+    const leg = document.getElementById("sqm-q-legend");
+    const key = names.join("|") + "|" + sqm.dir + "|" + tot.map((x) => Math.round((x / (all || 1)) * 1000)).join(",");
+    if (leg && leg.dataset.key !== key) {
+      leg.dataset.key = key;
+      TWChart.legend(leg, names.map((nm, k) => ({
+        id: nm, label: nm, color: sqmTinColor(nm, k), on: !sqm.hidden.has(nm),
+        title: `${nm}: ${TWChart.fmt.bytes(tot[k])} in the last ${SQM_RANGES[h.range].word}`,
+        extra: `<b>${all ? ((100 * tot[k]) / all).toFixed((100 * tot[k]) / all >= 10 ? 0 : 1) : "0"} %</b>`,
+      })), (id, on) => { if (on) sqm.hidden.delete(id); else sqm.hidden.add(id); sqmRender(); });
+    }
+  }
+
+  function sqmShareTip(i, plain) {
+    const q = sqm.v.q;
+    if (!q || i < 0 || i >= q.share.t.length) return "";
+    const f = TWChart.fmt, vals = q.share.values[i], tot = vals.reduce((a, b) => a + b, 0);
+    const when = f.span(q.share.t[i], q.step);
+    if (plain) return `${when}: ` + q.names.map((nm, k) => `${nm} ${f.bits(vals[k])}`).join(", ");
+    return `<div class="twc-tip-h">${esc(when)} · ${sqm.dir === "down" ? "download" : "upload"}</div>` + q.names.map((nm, k) =>
+      `<div class="twc-tip-row"><i style="--c:var(${sqmTinColor(nm, k)})"></i>${esc(nm)}<b>${esc(f.bits(vals[k]))}</b><b>${tot ? ((100 * vals[k]) / tot).toFixed(0) : 0} %</b></div>`).join("");
+  }
+
+  function sqmDelayTip(i, plain) {
+    const q = sqm.v.q;
+    const s0 = q && q.delay.series[0];
+    if (!s0 || i < 0 || i >= s0.t.length) return "";
+    const when = TWChart.fmt.span(s0.t[i], s0.dur[i]);
+    const rows = q.names.map((nm, k) => [nm, k, q.delay.series[2 * k].top[i], q.delay.series[2 * k + 1].top[i]]);
+    if (plain) return `${when}: ` + rows.map(([nm, , av, pk]) => `${nm} average ${sqmMs(av)}, peak ${sqmMs(pk)}`).join("; ");
+    return `<div class="twc-tip-h">${esc(when)} · average / peak</div>` + rows.map(([nm, k, av, pk]) =>
+      `<div class="twc-tip-row"><i style="--c:var(${sqmTinColor(nm, k)})"></i>${esc(nm)}<b>${esc(sqmMs(av))}</b><b>${esc(sqmMs(pk))}</b></div>`).join("");
+  }
+
+  function sqmDropsTip(i, plain) {
+    const q = sqm.v.q;
+    if (!q || i < 0 || i >= q.drops.t.length) return "";
+    const when = TWChart.fmt.span(q.drops.t[i], q.step), r = q.drops.raw[i];
+    if (plain) return `${when}: ${r[0]} drops, ${r[1]} ECN marks, ${r[2]} ACK-filter drops`;
+    return `<div class="twc-tip-h">${esc(when)} · ${sqm.dir === "down" ? "download" : "upload"}</div>` +
+      q.drops.keys.map((k, j) => `<div class="twc-tip-row"><i style="--c:var(${k.color})"></i>${esc(k.label)}<b>${esc(formatNumber(r[j]))}</b></div>`).join("") +
+      (q.step !== 60 ? `<div class="twc-tip-hint">bars show the average per minute</div>` : "");
+  }
+
+  function sqmRenderTests() {
+    const d = sqm.tests;
+    const run = document.getElementById("sqm-t-run"), sugEl = document.getElementById("sqm-t-sug");
+    const list = document.getElementById("sqm-t-list"), sub = document.getElementById("sqm-t-sub");
+    if (!d || !run) return;
+    const tests = d.tests || [];
+    const lastT = tests[tests.length - 1];
+    if (!lastT) {
+      run.innerHTML = `<p class="muted sqm-t-empty">No bufferbloat tests yet. <b>Run speedtest</b> measures latency for 5 s at rest, then while the line is full in each direction, and grades the delay the load adds.</p>`;
+    } else {
+      const lat = (x) => (x && x.median != null ? `${esc(sqmMs(x.median))}${x.p95 != null ? ` <span class="muted">p95 ${esc(sqmMs(x.p95))}</span>` : ""}` : "—");
+      const add = (x) => (x && x.median != null && lastT.idle && lastT.idle.median != null ? ` <span class="muted">(+${esc(sqmMs(Math.max(0, x.median - lastT.idle.median)))})</span>` : "");
+      run.innerHTML = `<div class="sqm-t-grade">${sqmGradeHTML(lastT.grade, true)}<div><b>Bufferbloat ${esc(lastT.grade || "—")}</b>` +
+        `${lastT.added != null ? ` · +${esc(sqmMs(lastT.added))} under load` : ""}<br><span class="muted" title="The guided test lifts shaping for a clean speed reading, so this grades the line itself; the Is shaping working? chart shows latency under load with shaping on.">${esc(sqmWhen(lastT.t))} · measured without shaping</span></div></div>` +
+        `<dl class="sqm-t-dl"><dt>At rest</dt><dd>${lat(lastT.idle)}</dd><dt>↓ Loaded</dt><dd>${lat(lastT.dl)}${add(lastT.dl)}</dd>` +
+        `<dt>↑ Loaded</dt><dd>${lat(lastT.ul)}${add(lastT.ul)}</dd><dt>Speed</dt><dd>↓ ${esc(sqmMbps(lastT.down))} · ↑ ${esc(sqmMbps(lastT.up))}</dd></dl>`;
+    }
+    const sg = d.suggestion;
+    if (!sg) {
+      sugEl.innerHTML = "";
+    } else {
+      const near = sg.current_down && sg.current_up && Math.abs(sg.down_mbit - sg.current_down) / sg.current_down < 0.02 && Math.abs(sg.up_mbit - sg.current_up) / sg.current_up < 0.02;
+      const basis = sg.runs > 1 ? `the median of the last ${sg.runs} tests (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))}; range ↓ ${esc(formatNumber(Math.round(sg.range_down[0])))}–${esc(formatNumber(Math.round(sg.range_down[1])))})`
+        : `the latest test (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))})`;
+      const admin = isAdminUser();
+      sugEl.innerHTML = `<div class="sqm-t-sugh"><span>Suggested limits ↓ <b>${esc(formatNumber(sg.down_mbit))}</b> ↑ <b>${esc(formatNumber(sg.up_mbit))}</b> Mbps</span>` +
+        (admin && !near ? `<button type="button" class="btn btn-sm btn-primary" id="sqm-sug-apply">Apply</button>` : "") + `</div>` +
+        `<p class="muted">${Math.round(sg.factor * 100)} % of ${basis}: CAKE has to be the slowest link to keep the queue in the router, 5–10 % under the line speed. ` +
+        `${near ? "Your limits already match." : `Now ↓ ${esc(formatNumber(sg.current_down || 0))} ↑ ${esc(formatNumber(sg.current_up || 0))} Mbps.`}${admin ? "" : " Administrators can apply them."}</p>`;
+      const btn = document.getElementById("sqm-sug-apply");
+      if (btn) btn.addEventListener("click", () => sqmApplySuggestion(sg));
+    }
+    if (sub) sub.textContent = tests.length ? `last ${tests.length} of ${d.max}` : "";
+    const rev = tests.slice().reverse();
+    list.innerHTML = rev.map((t) => `<li class="sqm-t-row" title="${esc(`${sqmWhen(t.t)} · grade ${t.grade || "—"} · ${t.server || "speedtest"} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
+      `${sqmGradeHTML(t.grade)}<span class="muted">${esc(sqmWhen(t.t))}</span><b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b>` +
+      `<span class="sqm-t-speed">↓ ${esc(formatNumber(Math.round(t.down)))} ↑ ${esc(formatNumber(Math.round(t.up)))}</span></li>`).join("") ||
+      `<li class="sqm-t-row muted">The history fills as tests run.</li>`;
+    const n = tests.length;
+    const view = {
+      x0: 0, x1: Math.max(n, 12), step: 1, t: tests.map((_, i) => i),
+      keys: SQM_GRADE_GROUPS.map((g) => ({ id: g.id, label: g.label, color: g.color })),
+      values: tests.map((t) => SQM_GRADE_GROUPS.map((g) => (g.grades.includes(t.grade) ? Math.max(0.5, t.added || 0) : 0))),
+    };
+    sqm.v.tests = tests;
+    sqm.charts.tests.setData(n ? view : null);
+  }
+
+  function sqmTestTip(i, plain) {
+    const t = (sqm.v.tests || [])[i];
+    if (!t) return "";
+    const lat = (x) => (x && x.median != null ? sqmMs(x.median) : "—");
+    if (plain) return `${sqmWhen(t.t)}: grade ${t.grade || "none"}, ${t.added != null ? "+" + sqmMs(t.added) : "no latency figure"}, download ${sqmMbps(t.down)}, upload ${sqmMbps(t.up)}`;
+    return `<div class="twc-tip-h">${esc(sqmWhen(t.t))}</div><div class="twc-tip-total">${sqmGradeHTML(t.grade)} <b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b></div>` +
+      `<div class="twc-tip-row"><i></i>at rest<b>${esc(lat(t.idle))}</b></div><div class="twc-tip-row"><i></i>↓ loaded<b>${esc(lat(t.dl))}</b></div>` +
+      `<div class="twc-tip-row"><i></i>↑ loaded<b>${esc(lat(t.ul))}</b></div><div class="twc-tip-row"><i></i>speed<b>↓ ${esc(sqmMbps(t.down))}</b><b>↑ ${esc(sqmMbps(t.up))}</b></div>`;
+  }
+
+  async function sqmApplyLimits(down, up) {
+    els.sqmHint.textContent = "Applying…";
+    try {
+      const d = await postJSON("/api/sqm", { down_mbit: down, up_mbit: up });
+      if (!d.ok) throw new Error(d.error || "apply failed");
+      els.sqmHint.textContent = "Applied — shaping active.";
+      sqm.cache = {};
+      refreshSqm();
+      sqmTestsFetch(true);
+    } catch (err) {
+      els.sqmHint.textContent = err.message;
+    }
+  }
+
+  async function sqmApplySuggestion(sg) {
+    if (!isAdminUser()) return;
+    const msg = `Set the shaping limits to ↓ ${sg.down_mbit} / ↑ ${sg.up_mbit} Mbps (now ↓ ${sg.current_down} / ↑ ${sg.current_up})? CAKE is set up again with the new limits — a second without shaping.`;
+    if (!(await window.twConfirm(msg, { title: "Apply suggested limits", ok: "Apply limits" }))) return;
+    els.sqmDownIn.value = sg.down_mbit;
+    els.sqmUpIn.value = sg.up_mbit;
+    sqmApplyLimits(sg.down_mbit, sg.up_mbit);
   }
 
   function setSysTab(pane) {
@@ -7794,18 +8226,8 @@
 
   function bindSqm() {
     if (!els.sqmApply) return;
-    els.sqmApply.addEventListener("click", async () => {
-      const down = parseInt(els.sqmDownIn.value, 10);
-      const up = parseInt(els.sqmUpIn.value, 10);
-      els.sqmHint.textContent = "Applying…";
-      try {
-        const d = await postJSON("/api/sqm", { down_mbit: down, up_mbit: up });
-        if (!d.ok) throw new Error(d.error || "apply failed");
-        els.sqmHint.textContent = "Applied — shaping active.";
-        refreshSqm();
-      } catch (err) {
-        els.sqmHint.textContent = err.message;
-      }
+    els.sqmApply.addEventListener("click", () => {
+      sqmApplyLimits(parseInt(els.sqmDownIn.value, 10), parseInt(els.sqmUpIn.value, 10));
     });
     let pollTimer = null;
     const pollTest = async () => {
@@ -7830,30 +8252,21 @@
           els.sqmTestStage.textContent = "No result.";
           return;
         }
-        els.sqmTestStage.textContent = `Done — via ${esc(r.server || "speedtest")} at ${esc(r.measured_at || "")}`;
+        els.sqmTestStage.textContent = `Done — via ${r.server || "speedtest"} at ${r.measured_at || ""}`;
         const sug = r.suggestion || {};
+        const bb = r.bufferbloat || {};
         const warns = (sug.warnings || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
         els.sqmTestResult.innerHTML = `
-          <div class="cache-grid">
-            <div class="cache-item"><span>Download</span><b>${r.down_mbps != null ? esc(String(r.down_mbps)) + " Mbps" : "—"}</b></div>
-            <div class="cache-item"><span>Upload</span><b>${r.up_mbps != null ? esc(String(r.up_mbps)) + " Mbps" : "—"}</b></div>
-            <div class="cache-item"><span>Packet loss</span><b>${r.packet_loss != null ? esc(String(r.packet_loss)) + "%" : "—"}</b></div>
-            <div class="cache-item"><span>Suggested down</span><b>${sug.down_suggested != null ? esc(String(sug.down_suggested)) + " Mbps" : "—"}</b></div>
-            <div class="cache-item"><span>Suggested up</span><b>${sug.up_suggested != null ? esc(String(sug.up_suggested)) + " Mbps" : "—"}</b></div>
-          </div>
-          ${warns}
-          <div class="card-toolbar bl-toolbar">
-            <button class="btn btn-primary" id="sqm-use-suggested" type="button">Use suggested rates</button>
+          <div class="sqm-t-res">
+            <span>↓ <b>${r.down_mbps != null ? esc(String(r.down_mbps)) + " Mbps" : "—"}</b></span>
+            <span>↑ <b>${r.up_mbps != null ? esc(String(r.up_mbps)) + " Mbps" : "—"}</b></span>
+            <span>loss <b>${r.packet_loss != null ? esc(String(r.packet_loss)) + "%" : "—"}</b></span>
+            ${bb.grade ? `<span>bufferbloat ${sqmGradeHTML(bb.grade)} <b>+${esc(sqmMs(bb.added_ms || 0))}</b></span>` : ""}
             ${r.result_url ? `<a class="muted" href="${esc(r.result_url)}" target="_blank" rel="noopener">speedtest result</a>` : ""}
-          </div>`;
-        const useBtn = document.getElementById("sqm-use-suggested");
-        if (useBtn && sug.down_suggested && sug.up_suggested) {
-          useBtn.addEventListener("click", async () => {
-            els.sqmDownIn.value = sug.down_suggested;
-            els.sqmUpIn.value = sug.up_suggested;
-            els.sqmApply.click();
-          });
-        }
+          </div>
+          ${warns}`;
+        sqm.cache = {};
+        sqmTestsFetch(true);
       } catch (err) {
         state.sqmTestRunning = false;
         els.sqmTestStage.textContent = "Poll error: " + err.message;
@@ -7861,8 +8274,9 @@
       }
     };
     els.sqmTest.addEventListener("click", async () => {
-      if (!(await window.twConfirm("Run speedtest? Shaping is briefly removed for a clean measurement (~1 min), then restored automatically."))) return;
+      if (!(await window.twConfirm("Run speedtest? Latency is measured for 5 s first, then shaping is briefly removed for a clean measurement (~1 min) and restored automatically."))) return;
       els.sqmTest.disabled = true;
+      if (sqm.view !== "tests") sqmSetView("tests");
       els.sqmTestBox.hidden = false;
       els.sqmTestResult.innerHTML = "";
       els.sqmTestStage.textContent = "Starting…";

@@ -3,7 +3,7 @@
      node tools/twchart_test.js
    nice ticks, percentiles (p95), stacking with hidden keys, spike detection,
    time ticks (spacing, local alignment, labels), point lookup, unit formatting,
-   Top Downloaders share bar (top n + others, labels add up to 100.0) and sparklines. */
+   Top Downloaders share bar (top n + others, labels add up to 100.0) and sparklines, re-bucketing (Traffic Shaping). */
 "use strict";
 const path = require("path");
 const T = require(path.join(__dirname, "..", "www", "scripts", "twchart.js"));
@@ -114,6 +114,13 @@ sp = math.spark([0, 0, 0], 40, 20, 2);
 check(sp.line === "M2 18L20 18L38 18" && sp.max === 0, "spark: all zero -> flat on the baseline");
 check(math.spark([3], 40, 20, 2).line === "M20 2", "spark: a single point in the middle, at the top");
 check(math.spark([], 40, 20).line === "" && math.spark(null, 40, 20).area === "", "spark: nothing -> empty paths");
+
+// re-bucketing (Traffic Shaping: 10 s rows -> drops / marks / ACK drops per minute)
+let bk = math.bucket([0, 10, 50, 60, 70, 185], [[1, 0, 2], [2, null, 0], [3, 1, 1], [4, 4, 4], [NaN, 1, 0], [9, 9, 9]], 60);
+check(eq(bk.t, [0, 60, 180]) && eq(bk.values, [[6, 1, 3], [4, 5, 4], [9, 9, 9]]), "bucket: sums per aligned minute, nulls/NaN as 0, gaps left out " + JSON.stringify(bk));
+check(eq(math.bucket([], [], 60), { t: [], values: [] }), "bucket: empty");
+bk = math.bucket([300, 600], [[1], [2]], 300);
+check(eq(bk.t, [300, 600]) && eq(bk.values, [[1], [2]]), "bucket: same step -> unchanged");
 
 console.log(`twchart_test: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

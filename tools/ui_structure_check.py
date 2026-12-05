@@ -246,6 +246,49 @@ def top_checks(t, html, dash):
     check('".bw-top-row"' in read(os.path.join(ROOT, "www", "scripts", "buttons.js")), "buttons.js: ranked rows are not buttons")
 
 
+def shaping_checks(t, html, dash):
+    """Bandwidth > Traffic Shaping (3.5.0): charts from /api/sqm/history, bufferbloat tests, one panel at a time."""
+    ids = t.ids
+    m = re.search(r'<div class="fw-pane" data-bw-pane="shaping"[^>]*>(.*?)<p class="muted bl-note bl-note-sm bw-hint">', html, re.S)
+    pane = m.group(1) if m else ""
+    check(pane, "index.html: Traffic Shaping pane found")
+    check("<style" not in pane and " style=" not in pane, "Traffic Shaping pane: no inline <style> block or style attributes")
+    css = "".join(read(os.path.join(CSS_DIR, f)) for f in os.listdir(CSS_DIR) if f.endswith(".css"))
+    sqm_css = "\n".join(ln for ln in css.splitlines() if re.search(r"\bsqm-|#sqm", ln))
+    check(".sqm-panel" in sqm_css and not re.search(r"\binfinite\b|@keyframes sqm", sqm_css), "Traffic Shaping CSS: in the CSS files, no infinite animation")
+    check(not re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", sqm_css), "Traffic Shaping CSS: theme variables only (no literal colours)")
+    for old in ("sqm-stats", "sys-cache-item", "sys-arrow", "sqm-status-active", "sqm-down-value", "sqm-use-suggested"):
+        check(old not in pane and old not in sqm_css and "class=\"" + old not in dash and old + "\"" not in dash,
+              "old Traffic Shaping tiles / pulsing dot gone: %s" % old)
+    for seg, attr, want in (("sqm-view", "data-view", ["shaping", "queues", "tests"]), ("sqm-range", "data-range", ["live", "1h", "24h"]),
+                            ("sqm-dir", "data-dir", ["down", "up"])):
+        node = ids.get(seg)
+        got = [n.attrs.get(attr) for n in (node.walk() if node else []) if n.attrs.get(attr)]
+        check(node is not None and "seg-btns" in node.cls() and node.attrs.get("role") == "radiogroup" and got == want,
+              "#%s: segmented %r" % (seg, got))
+    for hid in ("sqm-graph", "sqm-q-share", "sqm-q-delay", "sqm-q-drops", "sqm-t-graph"):
+        check(hid in ids and "twc-host" in ids[hid].cls(), "index.html: #%s chart host" % hid)
+    panels = [n.attrs.get("data-panel") for n in t.root.walk() if "sqm-panel" in n.cls()]
+    check(panels == ["shaping", "queues", "tests"], "three panels, one shown at a time: %r" % panels)
+    check(len(re.findall(r'class="[^"]*\bbl-note\b', pane)) == 1, "Traffic Shaping: one bl-note (what good looks like)")
+    for hid in ("sqm-test-box", "sqm-test-stage", "sqm-test-result", "sqm-t-list", "sqm-opts"):
+        check(hid in ids, "index.html: #%s" % hid)
+    check(dash.count("TWChart.create(host, o)") == 1 and 'mk("sqm-graph", {\n        kind: "mirror"' in dash
+          and 'mk("sqm-t-graph", {\n        kind: "stack"' in dash, "dashboard.js: the Traffic Shaping charts are TWChart charts")
+    check("/api/sqm/history?range=" in dash and 'fetchJSON("/api/sqm/tests")' in dash, "dashboard.js: history + tests endpoints")
+    check("overlay: { t: s.t, dur: s.dur, v: s.lat" in dash, "dashboard.js: latency on the right-hand axis of the shaping chart")
+    m = re.search(r"async function sqmApplySuggestion\(sg\) \{(.*?)\n  \}", dash, re.S)
+    body = m.group(1) if m else ""
+    check("isAdminUser()" in body and "window.twConfirm(" in body and "sqmApplyLimits(" in body
+          and 'postJSON("/api/sqm", { down_mbit: down, up_mbit: up })' in dash,
+          "dashboard.js: suggested limits: admin only, twConfirm, the existing POST /api/sqm")
+    m = re.search(r"function sqmLoop\(\) \{(.*?)\n  \}", dash, re.S)
+    check(bool(m) and "if (!sqmVisible()) { clearInterval(sqm.timer)" in m.group(1), "dashboard.js: the 10 s chart poll stops when the pane is left")
+    tw = read(os.path.join(ROOT, "www", "scripts", "twchart.js"))
+    check("function drawOverlay(" in tw and "if (!s.line)" in tw and "opts.xLabels === false" in tw and "bucket" in tw,
+          "twchart.js: right-hand axis overlay, line series, no-time-axis option, re-bucketing")
+
+
 def consistency_checks(t, html):
     nodes = list(t.root.walk())
     # controls
@@ -609,8 +652,8 @@ def main():
         check(i in ids and spane and spane[0] in ids[i].ancestors(), "#%s lives in Bandwidth > Traffic Shaping" % i)
     check(not [n for n in t.root.walk() if n.attrs.get("data-sys-pane") == "shaping"],
           "System: the Traffic Shaping sub-tab and pane are gone")
-    check("#view-system .sqm-note" not in html and "#view-bandwidth .sqm-note" in html,
-          "SQM note styling scoped to Bandwidth")
+    check("#view-system .sqm-note" not in html and "sqm-pulse" not in html,
+          "SQM styling left System (3.5.0: in enhance.css / bento.css, no inline <style>)")
     m = re.search(r"function setBwTab\(pane\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and 'if (pane === "shaping") refreshSqm();' in m.group(1), "setBwTab refreshes SQM when opened")
     m = re.search(r"async function refreshSystem\(\) \{(.*?)\n  \}", dash, re.S)
@@ -816,6 +859,7 @@ def main():
 
     graph_checks(t, html, dash)
     top_checks(t, html, dash)
+    shaping_checks(t, html, dash)
     consistency_checks(t, html)
 
     print("ui_structure_check: %d passed, %d failed" % (PASS, FAIL))

@@ -747,6 +747,91 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   border-color: color-mix(in srgb, var(--atk-accent) 14%, var(--border)); }
 .sec-graph { height: 178px; }
 
+/* Bandwidth > Traffic Shaping (3.5.0): the CAKE options in the head, one
+   compact toolbar, then one panel at a time (Is shaping working? / Queue
+   health / Bufferbloat tests) so the page is no taller than before. Theme
+   variables only; nothing moves on its own. */
+#sqm-card { --sqm-chart-h: 150px; }
+@media (min-width: 1600px) and (min-height: 1000px) { #sqm-card { --sqm-chart-h: 230px; } }
+#sqm-card .sqm-head { flex-wrap: wrap; row-gap: 6px; padding-top: 10px; padding-bottom: 10px; }
+#sqm-card .sqm-head .sqm-head-copy { flex: 0 1 auto; }
+.sqm-opts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex: 1 1 280px; min-width: 0;
+  margin: 0; padding: 0; list-style: none; }
+.sqm-opt { padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-elev);
+  color: var(--muted); font-size: 10.5px; font-weight: 600; line-height: 1.6; white-space: nowrap; cursor: help; }
+.sqm-opt b { color: var(--text); font-weight: 600; }
+#sqm-card .sqm-state { margin-left: 0; }
+.sqm-status-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.sqm-status-dot.sqm-dot-on { background: var(--green); }
+.sqm-status-dot.sqm-dot-partial { background: var(--amber); }
+.sqm-status-dot.sqm-dot-off { background: var(--red); }
+#sqm-card .sqm-form { gap: 8px; padding-top: 7px; padding-bottom: 7px; }
+.sqm-kpi { margin-right: 6px; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.sqm-kpi b { margin-left: 4px; color: var(--text); font-size: 12.5px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.sqm-unit { font-size: 11px; }
+.sqm-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 14px 5px; }
+.sqm-bar .seg-btns[hidden] { display: none; }
+.sqm-bar #sqm-dir { margin-left: auto; }
+.sqm-bar #sqm-dir[hidden] + #sqm-range { margin-left: auto; }
+.sqm-short { display: none; }
+.sqm-panel[hidden] { display: none; }
+.sqm-panel .twc-wrap { margin-bottom: 4px; }
+.sqm-graph { height: var(--sqm-chart-h); }
+.sqm-strip { margin-bottom: 6px; flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+.sqm-strip > span { flex: none; }
+.sqm-strip > .sqm-sum { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sqm-key { display: inline-flex; align-items: center; gap: 5px; }
+.sqm-sw { flex: none; width: 12px; height: 3px; border-radius: 2px; background: var(--c, var(--muted)); }
+.sqm-sw-dn { --c: var(--accent); }
+.sqm-sw-up { --c: var(--amber); }
+.sqm-sw-lat { --c: var(--h-purple); }
+.sqm-sw-lim { background: repeating-linear-gradient(90deg, var(--red) 0 4px, transparent 4px 7px); }
+.sqm-sum { display: block; margin-left: auto; }
+.sqm-sum > span + span { margin-left: 14px; }
+.sqm-tip-sub { color: var(--muted); font-size: 11px; margin-top: -2px; }
+.sqm-minis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 14px 6px; }
+.sqm-mini { min-width: 0; padding: 5px 6px 3px; border: 1px solid color-mix(in srgb, var(--text) 7%, var(--border));
+  border-radius: 10px; background: color-mix(in srgb, var(--text) 2%, transparent); }
+.sqm-mini-h { margin: 0 0 2px 2px; overflow: hidden; color: var(--text); font-size: 11.5px; font-weight: 600;
+  white-space: nowrap; text-overflow: ellipsis; }
+.sqm-mini-h .muted { font-size: 10.5px; font-weight: 500; }
+.sqm-q { height: calc(var(--sqm-chart-h) - 44px); }
+.sqm-q-legend { display: inline-flex; margin: 0 8px 0 14px; vertical-align: middle; }
+.sqm-q-legend .twc-chip { padding: 1px 8px; font-size: 11px; }
+.bl-note.sqm-qnote { display: inline-block; margin: 0; padding: 2px 10px 2px 12px; font-size: 11px; line-height: 1.45; vertical-align: middle;
+  max-width: calc(100% - 28px); }
+.sqm-queues { padding-bottom: 8px; }
+.sqm-tests { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, .9fr); gap: 8px;
+  height: calc(var(--sqm-chart-h) + 34px); margin: 0 14px 10px; }
+.sqm-tests > * { min-width: 0; min-height: 0; overflow: auto; padding: 6px 8px; border: 1px solid color-mix(in srgb, var(--text) 7%, var(--border));
+  border-radius: 10px; background: color-mix(in srgb, var(--text) 2%, transparent); font-size: 12px; }
+.sqm-tests .sqm-t-chart { overflow: hidden; display: flex; flex-direction: column; }
+.sqm-t-graph { flex: 1 1 auto; min-height: 60px; }
+.sqm-t-grade { display: flex; align-items: center; gap: 10px; line-height: 1.35; }
+.sqm-g { display: inline-grid; place-items: center; min-width: 22px; height: 18px; padding: 0 4px; border-radius: 6px;
+  color: var(--c, var(--muted)); background: color-mix(in srgb, var(--c, var(--muted)) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c, var(--muted)) 40%, transparent); font-size: 11px; font-weight: 800; }
+.sqm-g.sqm-g-big { min-width: 38px; height: 34px; border-radius: 9px; font-size: 18px; }
+.sqm-t-dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; margin: 6px 0 0; }
+.sqm-t-dl dt { color: var(--muted); }
+.sqm-t-dl dd { margin: 0; font-family: var(--tw-font-data, var(--tw-font-mono, monospace)); }
+.sqm-t-sug { margin-top: 6px; padding-top: 6px; border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent); }
+.sqm-t-sug:empty { display: none; }
+.sqm-t-sugh { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sqm-t-sug p { margin: 3px 0 0; font-size: 11px; line-height: 1.45; }
+.sqm-t-empty { margin: 0; line-height: 1.5; }
+#sqm-test-box { margin-bottom: 6px; }
+#sqm-test-box p { margin: 0 0 3px; }
+.sqm-t-res { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; }
+.sqm-warn { margin: 4px 0 0; color: var(--amber); font-size: 11px; }
+.sqm-t-list { margin: 0; padding: 4px 6px; list-style: none; }
+.sqm-t-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 2px 8px; padding: 2px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 6%, transparent); }
+.sqm-t-row:last-child { border-bottom: 0; }
+.sqm-t-row > .muted { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }
+.sqm-t-row b { font-family: var(--tw-font-data, var(--tw-font-mono, monospace)); font-weight: 600; }
+.sqm-t-speed { grid-column: 2 / -1; color: var(--muted); font-size: 11px; }
+
 @media (max-width: 760px) {
   .bw-graph { height: 240px; }
   .twc-wrap { margin: 0 10px 10px; padding: 6px 4px 2px; }
@@ -773,5 +858,30 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   .bw-top-row, .bw-top-now-on .bw-top-row { grid-template-columns: 18px 22px minmax(0, 1fr) auto; gap: 8px; padding: 0 6px; }
   .bw-top-share, .bw-top-spark { display: none; }
   .bw-top-amt .muted { width: 38px; }
+  #sqm-card { --sqm-chart-h: 170px; }
+  .sqm-long { display: none; }
+  .sqm-short { display: inline; }
+  .sqm-bar { padding: 8px 10px; }
+  .sqm-bar .twc-range { flex: 1 1 0; display: flex; }
+  .sqm-bar .sqm-view { flex-basis: 100%; }
+  .sqm-bar #sqm-dir, .sqm-bar #sqm-dir[hidden] + #sqm-range { margin-left: 0; }
+  .sqm-kpi { display: none; }
+  .sqm-strip { flex-wrap: wrap; white-space: normal; }
+  .sqm-strip > .sqm-sum { flex-basis: 100%; margin-left: 0; white-space: normal; }
+  .sqm-opts { justify-content: flex-start; flex-basis: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    overscroll-behavior-x: contain; }
+  .sqm-opts::-webkit-scrollbar { display: none; }
+  .sqm-unit { display: none; }
+  #sqm-card .sqm-form input[type="number"] { width: 76px; min-width: 0; flex: 0 1 76px; }
+  .sqm-q-legend .twc-chip { padding: 1px 6px; font-size: 10.5px; gap: 4px; }
+  .sqm-minis { grid-template-columns: 1fr 1fr; margin: 0 10px 6px; }
+  .sqm-minis .sqm-mini:last-child { grid-column: 1 / -1; }
+  .sqm-minis .sqm-mini:last-child .sqm-q { height: 60px; }
+  .sqm-q { height: 90px; }
+  .sqm-q-legend { margin: 0 10px 4px; }
+  .bl-note.sqm-qnote { margin: 4px 10px 0; max-width: none; display: block; }
+  .sqm-tests { grid-template-columns: 1fr 1fr; grid-template-rows: auto 112px; height: auto; margin: 0 10px 10px; }
+  .sqm-tests .sqm-t-latest { grid-column: 1 / -1; max-height: 200px; }
+  .sqm-t-dl { grid-template-columns: auto 1fr auto 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { .twc-chip { transition: none; } }

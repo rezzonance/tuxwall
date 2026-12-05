@@ -2386,7 +2386,7 @@ body.light-theme .card-topglow::before { opacity: .26; }
 }
 
 /* ============================================================================
-   System ▸ Traffic Shaping — neutral solid surface, no tinted mixes
+   Bandwidth ▸ Traffic Shaping — neutral solid surface, no tinted mixes
    ========================================================================= */
 #sqm-card {
   background: var(--card) !important;
@@ -2445,57 +2445,13 @@ body.light-theme .card-topglow::before { opacity: .26; }
 #sqm-card #sqm-status { display: inline-flex; align-items: center; }
 #sqm-card .sqm-status-dot { margin-right: 7px; }
 
-#sqm-card .sqm-stats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--card);
-}
-#sqm-card .sys-cache-item {
-  min-width: 0;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-elev);
-  transition: none;
-}
-#sqm-card .sys-cache-item:hover {
-  transform: none;
-  border-color: var(--border);
-  background: var(--bg-elev);
-}
-#sqm-card .sys-cache-item > span {
-  display: flex; align-items: center; gap: 4px;
-  color: var(--muted);
-  font-size: 9.5px; font-weight: 700;
-  letter-spacing: .07em; text-transform: uppercase;
-}
-#sqm-card .sys-cache-item > b {
-  display: block;
-  margin-top: 4px;
-  color: var(--text);
-  font-size: 15px; font-weight: 600;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-#sqm-card #sqm-drops { font-size: 13px; line-height: 1.45; }
-#sqm-card .sqm-down-value,
-#sqm-card .sqm-up-value { color: var(--text) !important; }
-#sqm-card .sys-arrow {
-  color: var(--muted);
-  text-shadow: none;
-  animation: none;
-  font-size: 12px;
-}
-
 #sqm-card .sqm-form {
-  margin: 14px 16px;
-  padding: 12px 14px;
-  border: 1px solid var(--border) !important;
-  border-radius: 10px;
-  background: var(--bg-elev) !important;
+  margin: 0;
+  padding: 9px 16px;
+  border: 0 !important;
+  border-bottom: 1px solid var(--border) !important;
+  border-radius: 0;
+  background: var(--card) !important;
 }
 #sqm-card .sqm-form label {
   color: var(--muted);
@@ -2503,8 +2459,8 @@ body.light-theme .card-topglow::before { opacity: .26; }
   letter-spacing: .06em; text-transform: uppercase;
 }
 #sqm-card .sqm-form input[type="number"] {
-  width: 104px;
-  padding: 7px 9px;
+  width: 86px;
+  padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: var(--card);
@@ -2517,35 +2473,14 @@ body.light-theme .card-topglow::before { opacity: .26; }
 }
 #sqm-card .sqm-form .btn { border-radius: 7px; }
 #sqm-card #sqm-hint { font-size: 11px; }
-#sqm-card .sqm-note {
-  margin: 0 16px 16px !important;
-  padding: 12px 14px !important;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-elev) !important;
-  color: var(--muted);
-}
-#sqm-card #sqm-test-box {
-  margin: 0 16px 14px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-elev);
-}
 
 @media (max-width: 700px) {
-  #sqm-card .sqm-stats { grid-template-columns: 1fr 1fr; }
-  #sqm-card .sqm-stats .sys-cache-item:last-child { grid-column: 1 / -1; }
   #sqm-card .sqm-form .toolbar-spacer { display: none; }
   #sqm-card .sqm-form .btn { flex: 1 1 auto; justify-content: center; }
   #sqm-card #sqm-hint { flex: 1 1 100%; }
   #sqm-card .sqm-head-copy h2 { font-size: 13px; }
 }
 
-/* Keep the SQM explanatory note neutral too (global .bl-note adds a blue rail). */
-#sqm-card .sqm-note {
-  border-left: 1px solid var(--border) !important;
-}
 
 /* ============================================================================
    Logs — neutral solid surface, no tinted mixes

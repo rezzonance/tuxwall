@@ -1,5 +1,5 @@
 /* TuxWall chart module (3.5.0) - one small, dependency-free canvas chart
-   used by Bandwidth > Interfaces and Security > Hits over time.
+   used by Bandwidth > Interfaces, Bandwidth > Traffic Shaping and Security > Hits over time.
 
    Exposes one namespace, window.TWChart:
      TWChart.create(host, opts)   -> chart  (kind "mirror" | "area" | "stack")
@@ -17,13 +17,15 @@
 
    Data shapes
      mirror / area: { x0, x1, series: [{ id, label, color, t: [start s], dur: [s],
-                      top: [values], bottom: [values] (mirror only) }],
+                      top: [values], bottom: [values] (mirror only), line: true (no fill), dash }],
                       lines: [{ v, side: "top"|"bottom", label, color, dash }],
-                      marks: [{ series, i, side, label }] }
+                      marks: [{ series, i, side, label }],
+                      overlay: { t, dur, v: [values | null], color, format(v) } -> a line on its own
+                               right-hand axis (0 at the bottom of the plot), e.g. latency in ms }
      stack:         { x0, x1, step, t: [bucket start s], keys: [{ id, label, color }],
                       values: [[per-key counts] per bucket], spikes: [bucket index] }
    Options: { kind, label, yFormat(v), tip(i) -> HTML (caller escapes),
-              describe(i) -> text, onClick(i, keyId), clickable(i), empty } */
+              describe(i) -> text, onClick(i, keyId), clickable(i), empty, xLabels: false (no time axis) } */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -221,7 +223,20 @@
     return t * 1000 >= today.getTime() ? r : day(t) + ", " + r;
   }
 
-  const math = { niceNum, niceTicks, percentile, median, stack, spikes, timeTicks, at, shares, spark };
+  /** Re-bucket rows onto a coarser step: t [start s], rows [[numbers]] -> { t: [bucket start], values: [[sums]] }
+      (nulls count as 0; buckets aligned to multiples of step; empty buckets are left out). */
+  function bucket(t, rows, step) {
+    const out = { t: [], values: [] };
+    let cur = null;
+    for (let i = 0; i < t.length; i++) {
+      const k = Math.floor(t[i] / step) * step;
+      if (!cur || cur.k !== k) { cur = { k, v: rows[i].map(() => 0) }; out.t.push(k); out.values.push(cur.v); }
+      rows[i].forEach((x, j) => { cur.v[j] += typeof x === "number" && isFinite(x) ? x : 0; });
+    }
+    return out;
+  }
+
+  const math = { niceNum, niceTicks, percentile, median, stack, spikes, timeTicks, at, shares, spark, bucket };
   const fmt = { bits, bitsShort, bytes, count, clock, day, span };
   if (typeof document === "undefined") return { math, fmt };
 
@@ -364,6 +379,7 @@
     }
 
     function xLabels(ctx, T, g, x0, x1) {
+      if (opts.xLabels === false) return;
       const tt = timeTicks(x0, x1, g.r - g.l, 86);
       ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.fillStyle = alpha(T.muted, 0.95);
       for (const k of tt.ticks) {
@@ -394,7 +410,16 @@
         if (ln.v > (ln.side === "bottom" ? botMax : topMax) * 1.6) continue;
         if (ln.side === "bottom") botMax = Math.max(botMax, ln.v); else topMax = Math.max(topMax, ln.v);
       }
-      const g = { t: 10, b: h - 24, l: 0, r: w - 12 };
+      const ov = d.overlay && (d.overlay.v || []).some((v) => v != null) ? d.overlay : null;
+      const g = { t: 10, b: h - (opts.xLabels === false ? 6 : 24), l: 0, r: w - 12 };
+      let oT = null;
+      if (ov) {
+        let om = 0;
+        for (const v of ov.v) if (v != null && v > om) om = v;
+        oT = niceTicks(0, om * 1.15 || 1, Math.max(2, Math.round((g.b - g.t) / 40)));
+        const of = ov.format || count;
+        g.r = w - yPad(ctx, oT.ticks.map(of));
+      }
       const ph = g.b - g.t;
       const frac = mirror ? Math.min(0.42, Math.max(0.3, botMax / ((topMax + botMax) || 1))) : 0;
       const zero = g.t + ph * (1 - frac);
@@ -407,7 +432,8 @@
       const yBot = (v) => zero + (Math.min(v, tBot.max) / tBot.max) * (g.b - zero);
       const x0 = d.x0, x1 = d.x1;
       const X = (t) => g.l + ((t - x0) / (x1 - x0)) * (g.r - g.l);
-      st.geo = { g, X, x0, x1, yTop, yBot: mirror ? yBot : null, zero };
+      const yOv = oT ? (v) => g.b - (Math.min(v, oT.max) / oT.max) * (g.b - g.t) : null;
+      st.geo = { g, X, x0, x1, yTop, yBot: mirror ? yBot : null, zero, yOv };
 
       gridAndYLabels(ctx, T, g, tTop.ticks, yTop, yf, "top");
       if (mirror) gridAndYLabels(ctx, T, g, tBot.ticks, yBot, yf, "bottom");
@@ -423,7 +449,13 @@
           drawRun(ctx, s, s[side], X, Y, zero, color, multi ? 0.16 : 0.32, side);
         }
       }
+      if (ov) drawOverlay(ctx, ov, X, yOv);
       ctx.restore();
+      if (ov) {
+        ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        const c = col(ov.color) || T.muted, of = ov.format || count;
+        for (const v of oT.ticks) { ctx.fillStyle = alpha(c, 0.9); ctx.fillText(of(v), g.r + 6, Math.round(yOv(v)) + 0.5); }
+      }
       // reference lines (95th percentile, SQM limit) and peak markers; labels
       // stay inside the plot and step aside when they would overlap
       ctx.font = "10.5px " + getComputedStyle(host).fontFamily;
@@ -476,6 +508,22 @@
       ctx.fillText(text, bx + 4, by + 8);
     }
 
+    function drawOverlay(ctx, ov, X, Y) {
+      const c = col(ov.color);
+      ctx.strokeStyle = c; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.setLineDash([]);
+      ctx.beginPath();
+      let open = false, last = -1;
+      for (let i = 0; i < ov.t.length; i++) {
+        const v = ov.v[i];
+        if (v == null) continue;
+        const x = X(ov.t[i] + (ov.dur[i] || 0) / 2), y = Y(v);
+        const gap = last >= 0 && ov.t[i] > ov.t[last] + (ov.dur[last] || 0) * 3.2 + 2;
+        if (!open || gap) { ctx.moveTo(x, y); open = true; } else ctx.lineTo(x, y);
+        last = i;
+      }
+      ctx.stroke();
+    }
+
     function drawRun(ctx, s, vals, X, Y, zero, color, fillA, side) {
       const n = s.t.length;
       const runs = [];
@@ -492,16 +540,20 @@
         const pts = r.map((i) => [X(s.t[i] + s.dur[i] / 2), Y(Math.max(0, vals[i] || 0))]);
         const xa = X(s.t[r[0]]), xb = X(s.t[r[r.length - 1]] + s.dur[r[r.length - 1]]);
         pts.unshift([xa, pts[0][1]]); pts.push([xb, pts[pts.length - 1][1]]);
-        const grad = ctx.createLinearGradient(0, side === "top" ? Y(0) - 160 : Y(0) + 160, 0, Y(0));
-        grad.addColorStop(0, alpha(color, fillA));
-        grad.addColorStop(1, alpha(color, fillA * 0.25));
-        ctx.beginPath(); ctx.moveTo(pts[0][0], zero);
-        for (const p of pts) ctx.lineTo(p[0], p[1]);
-        ctx.lineTo(pts[pts.length - 1][0], zero); ctx.closePath();
-        ctx.fillStyle = grad; ctx.fill();
+        if (!s.line) {
+          const grad = ctx.createLinearGradient(0, side === "top" ? Y(0) - 160 : Y(0) + 160, 0, Y(0));
+          grad.addColorStop(0, alpha(color, fillA));
+          grad.addColorStop(1, alpha(color, fillA * 0.25));
+          ctx.beginPath(); ctx.moveTo(pts[0][0], zero);
+          for (const p of pts) ctx.lineTo(p[0], p[1]);
+          ctx.lineTo(pts[pts.length - 1][0], zero); ctx.closePath();
+          ctx.fillStyle = grad; ctx.fill();
+        }
         ctx.beginPath();
         pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
-        ctx.strokeStyle = color; ctx.lineWidth = 1.6; ctx.lineJoin = "round"; ctx.stroke();
+        ctx.setLineDash(s.dash || []);
+        ctx.strokeStyle = color; ctx.lineWidth = s.line ? 1.4 : 1.6; ctx.lineJoin = "round"; ctx.stroke();
+        ctx.setLineDash([]);
       }
     }
 
@@ -510,7 +562,7 @@
       const on = d.keys.map((k) => !st.hidden.has(k.id));
       const S = stack(d.values, on);
       const max = Math.max(1, ...S.totals);
-      const g = { t: 14, b: h - 24, l: 0, r: w - 10 };
+      const g = { t: 14, b: h - (opts.xLabels === false ? 6 : 24), l: 0, r: w - 10 };
       const ticks = niceTicks(0, max, Math.max(2, Math.round((g.b - g.t) / 40)));
       g.l = yPad(ctx, ticks.ticks.map(opts.yFormat));
       const Y = (v) => g.b - (v / ticks.max) * (g.b - g.t);
@@ -573,6 +625,14 @@
             const c = col(side === "top" ? s.color : (s.colorBottom || s.color));
             ctx.fillStyle = c; ctx.strokeStyle = T.card; ctx.lineWidth = 2;
             ctx.beginPath(); ctx.arc(xm, Y(s[side][i] || 0), 3.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          }
+        }
+        const ov = d.overlay;
+        if (ov && g.yOv) {
+          const i = at(ov, time);
+          if (i >= 0 && ov.v[i] != null) {
+            ctx.fillStyle = col(ov.color); ctx.strokeStyle = T.card; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(xm, g.yOv(ov.v[i]), 3.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
           }
         }
       }
