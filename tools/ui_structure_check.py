@@ -269,7 +269,8 @@ def shaping_checks(t, html, dash):
         check(old not in pane and old not in sqm_css and "class=\"" + old not in dash and old + "\"" not in dash,
               "old Traffic Shaping tiles / pulsing dot gone: %s" % old)
     for seg, attr, want in (("sqm-view", "data-view", ["shaping", "queues", "tests"]), ("sqm-range", "data-range", ["live", "1h", "24h"]),
-                            ("sqm-dir", "data-dir", ["down", "up"]), ("sqm-mode", "data-mode", ["line", "shaped"])):
+                            ("sqm-dir", "data-dir", ["down", "up"]), ("sqm-mode", "data-mode", ["line", "shaped"]),
+                            ("sqm-engine", "data-engine", ["cloudflare", "ookla"])):
         node = ids.get(seg)
         got = [n.attrs.get(attr) for n in (node.walk() if node else []) if n.attrs.get(attr)]
         check(node is not None and "seg-btns" in node.cls() and node.attrs.get("role") == "radiogroup" and got == want,
@@ -278,7 +279,11 @@ def shaping_checks(t, html, dash):
         check(hid in ids and "twc-host" in ids[hid].cls(), "index.html: #%s chart host" % hid)
     panels = [n.attrs.get("data-panel") for n in t.root.walk() if "sqm-panel" in n.cls()]
     check(panels == ["shaping", "queues", "tests"], "three panels, one shown at a time: %r" % panels)
-    check(len(re.findall(r'class="[^"]*\bbl-note\b', pane)) == 1, "Traffic Shaping: one bl-note (what good looks like)")
+    check(len(re.findall(r'class="[^"]*\bbl-note\b', pane)) == 2 and "sqm-qnote" in pane and "sqm-t-note" in pane,
+          "Traffic Shaping: two bl-notes (what good looks like; where the speed test comes from)")
+    m = re.search(r'class="[^"]*\bsqm-t-note\b[^"]*">([^<]*)<', pane)
+    check(bool(m) and "Cloudflare's speed test service" in m.group(1) and "installed separately under its own licence" in m.group(1),
+          "Traffic Shaping: the note says the built-in test uses Cloudflare and Ookla is optional, under its own licence")
     for hid in ("sqm-test-box", "sqm-test-stage", "sqm-test-result", "sqm-t-list", "sqm-opts"):
         check(hid in ids, "index.html: #%s" % hid)
     check(dash.count("TWChart.create(host, o)") == 1 and 'mk("sqm-graph", {\n        kind: "mirror"' in dash
@@ -292,9 +297,13 @@ def shaping_checks(t, html, dash):
           "dashboard.js: suggested limits: admin only, twConfirm, the existing POST /api/sqm")
     m = re.search(r"function sqmLoop\(\) \{(.*?)\n  \}", dash, re.S)
     check(bool(m) and "if (!sqmVisible()) { clearInterval(sqm.timer)" in m.group(1), "dashboard.js: the 10 s chart poll stops when the pane is left")
-    check('mode: "line",' in dash and 'postJSON("/api/sqm/speedtest/start", shaped ? { shaped: true } : {})' in dash
+    check('mode: "line",' in dash and 'engine: "cloudflare",' in dash
+          and 'postJSON("/api/sqm/speedtest/start", shaped ? { engine, shaped: true } : { engine })' in dash
           and "shapedBtn.disabled = st !== \"on\"" in dash,
-          "dashboard.js: speed test kind - Line speed by default (body {} as before), With shaping only while shaping is on")
+          "dashboard.js: Line speed + the built-in engine by default, With shaping only while shaping is on")
+    check(ids.get("sqm-engine") is not None and "hidden" in ids["sqm-engine"].attrs and 'engSeg.hidden = !engines.includes("ookla")' in dash
+          and "speedtest_available === false" not in dash,
+          "dashboard.js: Ookla offered only when its CLI is installed; Run speedtest never disabled for a missing Ookla")
     check("rings: tests.map(" in dash and "function sqmCompareHTML(" in dash and "function sqmKindHTML(" in dash,
           "dashboard.js: shaped runs marked in the list + chart, Line -> With shaping grade comparison")
     tw = read(os.path.join(ROOT, "www", "scripts", "twchart.js"))

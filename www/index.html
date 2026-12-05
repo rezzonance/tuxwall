@@ -2705,19 +2705,23 @@
           </div>
           <div class="card-toolbar bl-toolbar sqm-form">
             <span class="sqm-kpi" title="WAN interface (upload is shaped here; download on the IFB device)">WAN <b id="sqm-wan" class="mono">—</b></span>
-            <label class="muted" for="sqm-down-in">↓ Down</label>
-            <input type="number" id="sqm-down-in" min="1" max="10000" autocomplete="off">
-            <label class="muted" for="sqm-up-in">↑ Up</label>
-            <input type="number" id="sqm-up-in" min="1" max="10000" autocomplete="off">
+            <label class="muted" for="sqm-down-in" title="Download limit (Mbps)">↓<span class="sqm-long"> Down</span></label>
+            <input type="number" id="sqm-down-in" min="1" max="10000" autocomplete="off" aria-label="Download limit (Mbps)">
+            <label class="muted" for="sqm-up-in" title="Upload limit (Mbps)">↑<span class="sqm-long"> Up</span></label>
+            <input type="number" id="sqm-up-in" min="1" max="10000" autocomplete="off" aria-label="Upload limit (Mbps)">
             <span class="muted sqm-unit">Mbps</span>
             <button id="sqm-apply" class="btn btn-primary" type="button">Apply</button>
+            <span class="muted" id="sqm-hint"></span>
             <span class="toolbar-spacer"></span>
             <div class="seg-btns twc-range sqm-mode" id="sqm-mode" role="radiogroup" aria-label="Speed test kind">
               <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-mode="line" title="Line speed (shaping off): shaping is lifted for about a minute, so the test measures the line itself - the speeds the suggested limits come from, and the line's own bufferbloat grade"><span class="sqm-long">Line speed</span><span class="sqm-short">Line</span></button>
               <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-mode="shaped" title="Bufferbloat with shaping on: CAKE stays in place, so speeds come out close to the limits and the grade shows what shaping achieves"><span class="sqm-long">With shaping</span><span class="sqm-short">Shaped</span></button>
             </div>
-            <button id="sqm-test" class="btn" type="button" title="Measures idle latency for 5 s, then runs a speed test while pinging (bufferbloat grade). Line speed lifts shaping for the test and restores it; With shaping keeps CAKE in place">Run speedtest</button>
-            <span class="muted" id="sqm-hint"></span>
+            <div class="seg-btns twc-range sqm-engine" id="sqm-engine" role="radiogroup" aria-label="Speed test engine" hidden>
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-engine="cloudflare" title="Built-in test: Cloudflare's speed test service (speed.cloudflare.com) - nothing to install">Built-in</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-engine="ookla" title="Ookla's speedtest CLI - installed separately on this router, under Ookla's own licence">Ookla</button>
+            </div>
+            <button id="sqm-test" class="btn" type="button" title="Measures idle latency for 5 s, then runs a speed test (built-in: Cloudflare's speed test service) while pinging (bufferbloat grade). Line speed lifts shaping for the test and restores it; With shaping keeps CAKE in place"><span class="sqm-long">Run speedtest</span><span class="sqm-short">Run test</span></button>
           </div>
           <div class="sqm-bar">
             <div class="seg-btns twc-range sqm-view" id="sqm-view" role="radiogroup" aria-label="Show">
@@ -2772,6 +2776,7 @@
               </div>
               <div class="sqm-t-run" id="sqm-t-run"></div>
               <div class="sqm-t-sug" id="sqm-t-sug"></div>
+              <p class="muted bl-note bl-note-sm sqm-t-note">Built-in test uses Cloudflare's speed test service; Ookla is optional and installed separately under its own licence.</p>
             </div>
             <div class="sqm-t-chart">
               <div class="sqm-mini-h">Added latency per run <span class="muted" id="sqm-t-sub"></span></div>

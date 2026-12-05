@@ -468,12 +468,12 @@ with open(conf_path, "w") as f:
     f.write("WAN=stubwan0\nUP_RATE=271mbit\nDOWN_RATE=2155mbit\n")
 
 
-def run_test(env=None, wait=25, shaped=False):
+def run_test(env=None, wait=25, shaped=False, engine="ookla"):
     for k_, v_ in (env or {}).items():
         os.environ[k_] = v_
     try:
         open(LOG, "w").close()
-        M.sqm_speedtest_start(shaped=shaped)
+        M.sqm_speedtest_start(shaped=shaped, engine=engine)
         t_end = time.time() + wait
         while time.time() < t_end and M.sqm_speedtest_status()["running"]:
             time.sleep(0.1)
@@ -548,7 +548,7 @@ try:
     # bufferbloat with shaping on: CAKE is left exactly as it is
     try:
         open(LOG, "w").close()
-        M.sqm_speedtest_start(shaped=True)
+        M.sqm_speedtest_start(shaped=True, engine="ookla")
         check(False, "e2e shaped: refused while shaping is off")
     except M.SqmTestRefused as exc:
         check("Shaping is off" in str(exc) and not M.sqm_speedtest_status()["running"]
@@ -625,8 +625,8 @@ check("POST /api/sqm/speedtest/start" not in route_policy.VIEWER_OK, "route_poli
 
 # ── start API: optional {"shaped": bool}, strictly validated ───────────────
 for b_ in ({}, {"shaped": False}, {"shaped": True}):
-    check(M.sqm_test_options(b_, json.dumps(b_).encode()) == {"shaped": bool(b_.get("shaped"))}, "options: %s" % b_)
-check(M.sqm_test_options({}, b"") == {"shaped": False}, "options: no body -> line-speed test (compatible)")
+    check(M.sqm_test_options(b_, json.dumps(b_).encode()) == {"shaped": bool(b_.get("shaped")), "engine": "cloudflare"}, "options: %s" % b_)
+check(M.sqm_test_options({}, b"") == {"shaped": False, "engine": "cloudflare"}, "options: no body -> line-speed test, built-in engine")
 for b_, raw in (({"shaped": "true"}, None), ({"shaped": 1}, None), ({"shaped": None}, None), ({"shaped": True, "x": 1}, None),
                 ({"rates": 5}, None), ({}, b"[1]"), ({}, b"not json"), ({}, b"null")):
     try:

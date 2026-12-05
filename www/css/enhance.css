@@ -839,6 +839,19 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
 .sqm-t-cmp { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 6px 0 0; font-size: 11.5px; }
 .sqm-t-cmp-to { color: var(--muted); }
 .sqm-mode .seg-btn:disabled { opacity: .45; cursor: not-allowed; }
+#sqm-card .sqm-form .seg-btns[hidden] { display: none; }
+/* desktop: the status hint ("Applied ...") shrinks instead of wrapping the toolbar (full text in its title);
+   narrower desktops get the short test-kind labels so it still fits */
+@media (min-width: 761px) {
+  #sqm-card .sqm-form .toolbar-spacer { display: none; }
+  #sqm-card .sqm-form #sqm-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+@media (min-width: 761px) and (max-width: 1599px) {
+  #sqm-mode .sqm-long { display: none; }
+  #sqm-mode .sqm-short { display: inline; }
+  #sqm-card .sqm-form input[type="number"] { flex-basis: 90px; }
+}
+.bl-note.sqm-t-note { margin: 8px 0 0; font-size: 10.5px; line-height: 1.45; }
 
 @media (max-width: 760px) {
   .bw-graph { height: 240px; }
@@ -887,7 +900,9 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   /* the test kind sits in the first row, next to the limits; Apply + Run speedtest below */
   #sqm-card .sqm-form #sqm-mode { order: 1; flex: 0 0 auto; margin-left: auto; padding: 1px; }
   #sqm-card .sqm-form #sqm-mode .seg-btn { flex: none; padding: 2px 6px; min-height: 22px; line-height: 16px; }
-  #sqm-card .sqm-form #sqm-apply, #sqm-card .sqm-form #sqm-test { order: 2; }
+  #sqm-card .sqm-form #sqm-apply, #sqm-card .sqm-form #sqm-test, #sqm-card .sqm-form #sqm-engine { order: 2; }
+  #sqm-card .sqm-form #sqm-engine { flex: 0 0 auto; }
+  #sqm-card .sqm-form #sqm-engine .seg-btn { flex: none; padding: 4px 7px; min-height: 32px; line-height: 16px; }
   #sqm-card .sqm-form #sqm-hint { order: 3; }
   .sqm-q-legend .twc-chip { padding: 1px 6px; font-size: 10.5px; gap: 4px; }
   .sqm-minis { grid-template-columns: 1fr 1fr; margin: 0 10px 6px; }

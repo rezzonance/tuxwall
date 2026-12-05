@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # TuxWall — install official Ookla Speedtest CLI without snap or apt repo.
 #
+# Optional: the Traffic Shaping speed + bufferbloat test is built in (it uses
+# Cloudflare's speed test service and needs no extra package). Ookla's CLI is
+# a second engine for admins who want it. It is proprietary, NOT part of
+# TuxWall, and comes under Ookla's own licence
+# (https://www.speedtest.net/about/eula) - this script only fetches it from
+# Ookla onto this machine.
+#
 # Why not the apt repo or vendoring?
 #   - Ookla's packagecloud repo has no builds past jammy; on noble/resolute
 #     and later `script.deb.sh` writes a codename with no Packages file, so
@@ -64,6 +71,7 @@ URL="https://install.speedtest.net/app/cli/ookla-speedtest-${VERSION}-linux-${TA
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+echo "Ookla's speedtest CLI is not part of TuxWall: proprietary, under Ookla's own licence (https://www.speedtest.net/about/eula)."
 echo "Downloading official Ookla speedtest ${VERSION} (${TARCH})..."
 if ! curl -fsSL --max-time 120 --retry 3 -o "$TMP/speedtest.tgz" "$URL"; then
   echo "Download failed: $URL" >&2

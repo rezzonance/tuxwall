@@ -7760,6 +7760,7 @@
     status: null, cache: {}, busy: {}, tests: null, testsAt: 0, testsBusy: false, charts: null, timer: 0,
     hidden: new Set(), v: {},
     mode: "line",          // speed test kind: "line" (shaping lifted, the default) | "shaped" (CAKE stays on)
+    engine: "cloudflare",  // built-in (Cloudflare's speed test service) | "ookla" (only when its CLI is installed)
   };
 
   function sqmVisible() {
@@ -7828,13 +7829,12 @@
         : "—";
       if (document.activeElement !== els.sqmDownIn) els.sqmDownIn.value = d.down_mbit ?? "";
       if (document.activeElement !== els.sqmUpIn) els.sqmUpIn.value = d.up_mbit ?? "";
-      if (d.speedtest_available === false) {
-        els.sqmTest.disabled = true;
-        els.sqmTest.title = d.speedtest_hint || "speedtest not installed";
-        els.sqmHint.textContent = d.speedtest_hint || "speedtest not installed";
-      } else if (!state.sqmTestRunning) {
-        els.sqmTest.disabled = false;
-      }
+      // the built-in engine is always there; Ookla's CLI only when the admin installed it
+      const engines = Array.isArray(d.engines) ? d.engines : ["cloudflare"];
+      const engSeg = document.getElementById("sqm-engine");
+      if (engSeg) engSeg.hidden = !engines.includes("ookla");
+      if (!engines.includes(sqm.engine)) { sqm.engine = "cloudflare"; sqmChrome(); }
+      if (!state.sqmTestRunning) els.sqmTest.disabled = false;
       const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
       if (shapedBtn) {
         shapedBtn.disabled = st !== "on";
@@ -7891,6 +7891,7 @@
     const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
     if (shapedBtn) shapedBtn.dataset.title = shapedBtn.title;
     sqmSeg("sqm-mode", "mode", () => sqm.mode, (m) => { sqm.mode = m; sqmChrome(); });
+    sqmSeg("sqm-engine", "engine", () => sqm.engine, (x) => { sqm.engine = x; sqmChrome(); });
     sqmChrome();
   }
 
@@ -7931,6 +7932,7 @@
     seg("sqm-range", "range", sqm.range);
     seg("sqm-dir", "dir", sqm.dir);
     seg("sqm-mode", "mode", sqm.mode);
+    seg("sqm-engine", "engine", sqm.engine);
     document.querySelectorAll("#sqm-card .sqm-panel").forEach((p) => { p.hidden = p.dataset.panel !== sqm.view; });
     const dir = document.getElementById("sqm-dir"), rng = document.getElementById("sqm-range");
     if (dir) dir.hidden = sqm.view !== "queues";
@@ -8179,7 +8181,7 @@
     }
     if (sub) sub.textContent = tests.length ? `last ${tests.length} of ${d.max}${tests.some((t) => t.shaped) ? " · ○ with shaping on" : ""}` : "";
     const rev = tests.slice().reverse();
-    list.innerHTML = rev.map((t) => `<li class="sqm-t-row${t.shaped ? " sqm-t-shaped" : ""}" title="${esc(`${sqmWhen(t.t)} · ${t.shaped ? "with shaping on" : "line speed (shaping off)"} · grade ${t.grade || "—"} · ${t.server || "speedtest"} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
+    list.innerHTML = rev.map((t) => `<li class="sqm-t-row${t.shaped ? " sqm-t-shaped" : ""}" title="${esc(`${sqmWhen(t.t)} · ${t.shaped ? "with shaping on" : "line speed (shaping off)"} · ${sqmEngineName(t)} · grade ${t.grade || "—"} · ${t.server || "speedtest"} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
       `${sqmGradeHTML(t.grade)}<span class="muted">${sqmKindHTML(t)}${esc(sqmWhen(t.t))}</span><b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b>` +
       `<span class="sqm-t-speed">↓ ${esc(formatNumber(Math.round(t.down)))} ↑ ${esc(formatNumber(Math.round(t.up)))}</span></li>`).join("") ||
       `<li class="sqm-t-row muted">The history fills as tests run.</li>`;
@@ -8194,6 +8196,8 @@
     sqm.charts.tests.setData(n ? view : null);
   }
 
+  function sqmEngineName(t) { return t && t.engine === "cloudflare" ? "built-in (Cloudflare)" : "Ookla"; }
+
   // "Line: D → With shaping: A+" from the newest run of each kind
   function sqmCompareHTML(tests) {
     const line = tests.filter((t) => !t.shaped).pop(), shaped = tests.filter((t) => t.shaped).pop();
@@ -8206,7 +8210,7 @@
     const t = (sqm.v.tests || [])[i];
     if (!t) return "";
     const lat = (x) => (x && x.median != null ? sqmMs(x.median) : "—");
-    const kind = t.shaped ? "with shaping on" : "line speed, shaping off";
+    const kind = (t.shaped ? "with shaping on" : "line speed, shaping off") + " · " + sqmEngineName(t);
     if (plain) return `${sqmWhen(t.t)}, ${kind}: grade ${t.grade || "none"}, ${t.added != null ? "+" + sqmMs(t.added) : "no latency figure"}, download ${sqmMbps(t.down)}, upload ${sqmMbps(t.up)}`;
     return `<div class="twc-tip-h">${esc(sqmWhen(t.t))} · ${esc(kind)}</div><div class="twc-tip-total">${sqmGradeHTML(t.grade)} <b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b></div>` +
       `<div class="twc-tip-row"><i></i>at rest<b>${esc(lat(t.idle))}</b></div><div class="twc-tip-row"><i></i>↓ loaded<b>${esc(lat(t.dl))}</b></div>` +
@@ -8214,16 +8218,16 @@
   }
 
   async function sqmApplyLimits(down, up) {
-    els.sqmHint.textContent = "Applying…";
+    els.sqmHint.textContent = els.sqmHint.title = "Applying…";
     try {
       const d = await postJSON("/api/sqm", { down_mbit: down, up_mbit: up });
       if (!d.ok) throw new Error(d.error || "apply failed");
-      els.sqmHint.textContent = "Applied — shaping active.";
+      els.sqmHint.textContent = els.sqmHint.title = "Applied — shaping active.";
       sqm.cache = {};
       refreshSqm();
       sqmTestsFetch(true);
     } catch (err) {
-      els.sqmHint.textContent = err.message;
+      els.sqmHint.textContent = els.sqmHint.title = err.message;
     }
   }
 
@@ -8287,7 +8291,7 @@
         els.sqmTestStage.textContent = `Done${r.shaped ? " (with shaping on)" : ""} — via ${r.server || "speedtest"} at ${r.measured_at || ""}`;
         const sug = r.suggestion || {};
         const bb = r.bufferbloat || {};
-        const warns = (sug.warnings || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
+        const warns = (r.warnings || []).concat(sug.warnings || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
         els.sqmTestResult.innerHTML = `
           <div class="sqm-t-res">
             <span>↓ <b>${r.down_mbps != null ? esc(String(r.down_mbps)) + " Mbps" : "—"}</b></span>
@@ -8307,9 +8311,11 @@
     };
     els.sqmTest.addEventListener("click", async () => {
       const shaped = sqm.mode === "shaped";
+      const engine = sqm.engine === "ookla" ? "ookla" : "cloudflare";
+      const via = engine === "ookla" ? "Ookla's speedtest" : "the built-in test (Cloudflare's speed test service)";
       const msg = shaped
-        ? "Run a bufferbloat test with shaping on? Latency is measured for 5 s first, then while the speed test fills the line through CAKE (~1 min). Shaping stays in place, so the speeds come out close to your limits."
-        : "Run speedtest? Latency is measured for 5 s first, then shaping is briefly removed for a clean measurement (~1 min) and restored automatically.";
+        ? `Run a bufferbloat test with shaping on, using ${via}? Latency is measured for 5 s first, then while the line is filled through CAKE (~1 min). Shaping stays in place, so the speeds come out close to your limits.`
+        : `Run speedtest using ${via}? Latency is measured for 5 s first, then shaping is briefly removed for a clean measurement (~1 min) and restored automatically.`;
       if (!(await window.twConfirm(msg))) return;
       els.sqmTest.disabled = true;
       if (sqm.view !== "tests") sqmSetView("tests");
@@ -8317,7 +8323,7 @@
       els.sqmTestResult.innerHTML = "";
       els.sqmTestStage.textContent = "Starting…";
       try {
-        await postJSON("/api/sqm/speedtest/start", shaped ? { shaped: true } : {});
+        await postJSON("/api/sqm/speedtest/start", shaped ? { engine, shaped: true } : { engine });
         state.sqmTestRunning = true;
         pollTimer = setTimeout(pollTest, 3000);
       } catch (err) {

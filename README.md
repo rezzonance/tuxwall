@@ -85,7 +85,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | **Firewall rules** | View, add, remove and reorder rules; inspect the live backend. | UFW, nftables, iptables |
 | **Interfaces, VLANs and DMZ** | Assign WAN/LAN/extra networks and VLANs, set the zone policy matrix; every change is a reviewed plan, applied with confirm + automatic rollback (Interfaces → Edit & plan; an admin can switch Apply off with `"apply_locked": "always"` in `/etc/tuxwall/interfaces.json`). | netplan, Kea, radvd, UFW route rules |
 | **NAT and forwarding** | Persisted WAN masquerade and LAN-to-WAN forwarding on a default-deny posture. | UFW, sysctl |
-| **Traffic shaping** | CAKE qdisc for bufferbloat reduction and per-host fairness, with a guided speed test. | `tc`, CAKE |
+| **Traffic shaping** | CAKE qdisc for bufferbloat reduction and per-host fairness, with a guided speed + bufferbloat test (line speed, or with shaping on). Built-in test uses Cloudflare's speed test service; Ookla is optional and installed separately under its own licence. | `tc`, CAKE |
 | **Restore baselines** | Save and restore known-good firewall rulesets with atomic rollback. | `iptables-restore` |
 
 ### Addressing and DNS
@@ -182,6 +182,8 @@ sudo apt update && sudo apt upgrade tuxwall
 > ```bash
 > sudo apt install crowdsec crowdsec-firewall-bouncer-nftables python3-maxminddb
 > ```
+>
+> The speed test under **Bandwidth → Traffic Shaping** needs none of them: the built-in test uses Cloudflare's speed test service (`speed.cloudflare.com`, outbound HTTPS from the router, User-Agent `TuxWall/<version>`). Ookla's `speedtest` CLI is an optional second engine — proprietary, not shipped with TuxWall and under Ookla's own licence; `sudo bash /var/www/html/scripts/install-speedtest.sh` fetches it from Ookla, and the dashboard offers it once it is installed.
 
 <details>
 <summary>Manual APT setup (if you prefer not to pipe a script)</summary>

@@ -15940,13 +15940,17 @@ def _sqm_wan():
     if not SQM_DEFAULTS["wan"]:
         SQM_DEFAULTS["wan"] = _detect_wan_iface() or "enp5s0"
     return SQM_DEFAULTS["wan"]
-# Ookla speedtest is NOT in the Ubuntu archives, its packagecloud repo ends
-# at jammy (404 on noble+), and the snap is an unofficial wrapper — so
-# postinst auto-installs the official tarball. The guided test
-# degrades to a clear error when it is absent.
-SQM_SPEEDTEST_HINT = ("speedtest binary not found — install it for guided "
-                      "tests: `sudo bash /var/www/html/scripts/install-speedtest.sh` "
-                      "(official Ookla tarball; snap also works)")
+# The guided test runs on the built-in engine (Cloudflare's speed test
+# service, python3 stdlib only - see SQM_CF_BASE). Ookla's speedtest CLI is
+# an optional second engine: proprietary, under Ookla's own licence, NOT in
+# the Ubuntu archives and never shipped with TuxWall - scripts/install-
+# speedtest.sh fetches the official tarball from Ookla on this router
+# (the installer offers that; --no-speedtest skips it). Offered only when
+# the binary is present.
+SQM_SPEEDTEST_INSTALL = "sudo bash /var/www/html/scripts/install-speedtest.sh"
+SQM_SPEEDTEST_HINT = ("Ookla's speedtest CLI is not installed (optional - the built-in test needs nothing). "
+                      "It is not shipped with TuxWall and comes under Ookla's own licence; to use it: `%s`"
+                      % SQM_SPEEDTEST_INSTALL)
 
 
 def sqm_speedtest_available():
@@ -16021,6 +16025,7 @@ def sqm_status():
             "wan_shaped": wan_cake, "ifb_shaped": ifb_cake,
             "speedtest_available": sqm_speedtest_available(),
             "speedtest_hint": "" if sqm_speedtest_available() else SQM_SPEEDTEST_HINT,
+            "engines": sqm_engines(), "engine_default": "cloudflare",
             **drops}
 
 
@@ -16088,13 +16093,21 @@ def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None):
     return out
 
 
-_sqm_test_job = {"running": False, "stage": "", "result": None, "error": None, "shaped": False}
+_sqm_test_job = {"running": False, "stage": "", "result": None, "error": None, "shaped": False, "engine": "cloudflare"}
 _sqm_test_lock = threading.Lock()
+SQM_ENGINES = ("cloudflare", "ookla")
+
+
+def sqm_engines():
+    """Speed test engines on this router: the built-in one always, Ookla's
+    CLI only when the administrator installed it (TuxWall doesn't ship it)."""
+    return ["cloudflare"] + (["ookla"] if sqm_speedtest_available() else [])
 
 
 def sqm_test_options(body, raw=b""):
-    """POST /api/sqm/speedtest/start body: {} (line speed, shaping lifted) or
-    {"shaped": true} (bufferbloat with shaping on). Anything else -> ValueError."""
+    """POST /api/sqm/speedtest/start body: {} = line speed (shaping lifted)
+    with the built-in engine; optional "shaped": true (bufferbloat with
+    shaping on) and "engine": "cloudflare" | "ookla". Anything else -> ValueError."""
     if raw and raw.strip() and not (isinstance(body, dict) and body):
         try:
             doc = json.loads(raw.decode("utf-8"))
@@ -16103,34 +16116,49 @@ def sqm_test_options(body, raw=b""):
         if not isinstance(doc, dict):
             raise ValueError("Body must be a JSON object")
     body = body if isinstance(body, dict) else {}
-    extra = sorted(set(body) - {"shaped"})
+    extra = sorted(str(k) for k in set(body) - {"shaped", "engine"})
     if extra:
-        raise ValueError("Unknown field: %s" % ", ".join(str(k)[:20] for k in extra[:3]))
+        raise ValueError("Unknown field: %s" % ", ".join(k[:20] for k in extra[:3]))
     shaped = body.get("shaped", False)
     if not isinstance(shaped, bool):
         raise ValueError("shaped must be true or false")
-    return {"shaped": shaped}
+    engine = body.get("engine", "cloudflare")
+    if not isinstance(engine, str) or engine not in SQM_ENGINES:
+        raise ValueError("engine must be \"cloudflare\" or \"ookla\"")
+    return {"shaped": shaped, "engine": engine}
 
 
-def _sqm_test_worker(shaped=False):
-    pinger = None
+def _sqm_stage(text):
+    with _sqm_test_lock:
+        _sqm_test_job["stage"] = text
+
+
+def _sqm_test_worker(shaped=False, engine="cloudflare"):
+    pinger = probe = None
+    lifted = False
+    t_start = time.time()
     try:
-        if not sqm_speedtest_available():
+        if engine == "ookla" and not sqm_speedtest_available():
             raise RuntimeError(SQM_SPEEDTEST_HINT)
         conf = load_sqm_conf()
         wan, ifb = conf["wan"], conf.get("ifb", SQM_DEFAULTS["ifb"])
         # Bufferbloat: ping the latency monitor's target ~4/s from here to the
         # end of the speed test - SQM_BLOAT_IDLE s idle first (shaping still
         # on, nothing loaded), then through the download and upload phases.
-        with _sqm_test_lock:
-            _sqm_test_job["stage"] = "Measuring idle latency (%d s)" % SQM_BLOAT_IDLE
+        colo = ""
+        if engine == "cloudflare":
+            _sqm_stage("Contacting Cloudflare's speed test")
+            _, colo = sqm_cf_preflight()        # unreachable -> a clean error before shaping is touched
+        _sqm_stage("Measuring idle latency (%d s)" % SQM_BLOAT_IDLE)
         pinger = SqmPinger(_LATENCY.target if _LATENCY is not None else LATENCY_TARGET, wan).start()
+        if engine == "cloudflare":
+            probe = SqmHttpProbe().start()
         idle0 = time.time()
         time.sleep(SQM_BLOAT_IDLE)
         idle1 = time.time()
         if not shaped:
-            with _sqm_test_lock:
-                _sqm_test_job["stage"] = "Removing shaping for clean measurement"
+            _sqm_stage("Removing shaping for clean measurement")
+            lifted = True
             # Best-effort removal; ignore failures (already unshaped).
             subprocess.run(["tc", "qdisc", "del", "dev", wan, "root"],
                            capture_output=True, timeout=15)
@@ -16140,19 +16168,23 @@ def _sqm_test_worker(shaped=False):
                            capture_output=True, timeout=15)
         # shaped: CAKE stays exactly as it is (no tc calls, no restore) - the
         # test measures what the LAN sees through the shapers.
-        with _sqm_test_lock:
-            _sqm_test_job["stage"] = ("Running speedtest with shaping on (~30-60 s)" if shaped
-                                      else "Running speedtest (this takes ~30-60s)")
-        # Ookla speedtest aborts with std::logic_error (basic_string null)
-        # when HOME is unset, as under systemd — always provide one.
-        _st_env = dict(os.environ)
-        _st_env.setdefault("HOME", "/root")
+        warnings, http_samples = [], []
         st0 = time.time()
-        rc, data, marks, text = sqm_run_speedtest(_st_env, timeout=180)
+        if engine == "ookla":
+            _sqm_stage("Running speedtest with shaping on (~30-60 s)" if shaped else "Running speedtest (this takes ~30-60s)")
+            # Ookla speedtest aborts with std::logic_error (basic_string null)
+            # when HOME is unset, as under systemd — always provide one.
+            _st_env = dict(os.environ)
+            _st_env.setdefault("HOME", "/root")
+            rc, data, marks, text = sqm_run_speedtest(_st_env, timeout=180)
+            if rc != 0:
+                raise RuntimeError((text or "speedtest failed").strip()[-300:])
+        else:
+            data, marks, warnings = sqm_run_cloudflare(colo, on_stage=_sqm_stage, deadline=t_start + SQM_CF_TIMEOUT)
         st1 = time.time()
         samples, rates = pinger.stop()
-        if rc != 0:
-            raise RuntimeError((text or "speedtest failed").strip()[-300:])
+        if probe is not None:
+            http_samples = probe.stop()
         data = data if isinstance(data, dict) else {}
         # Ookla CLI schema: top-level "download"/"upload" objects, each with
         # "bandwidth" in bytes/sec; "ping" has latency/jitter in ms.
@@ -16171,35 +16203,49 @@ def _sqm_test_worker(shaped=False):
             # shaped runs measure the limits themselves: no limit advice from them
             "suggestion": None if shaped else sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"]),
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "shaped": shaped,
+            "shaped": shaped, "engine": engine, "warnings": warnings,
         }
+        if engine == "cloudflare":
+            result["streams"] = {d: (data.get(k) or {}).get("streams") for d, k in (("down", "download"), ("up", "upload"))}
         try:
-            bloat = sqm_bufferbloat(samples, (idle0, idle1), marks, rates, (st0, st1), data, shaped=shaped)
+            bloat = sqm_bufferbloat(samples, (idle0, idle1), marks, rates, (st0, st1),
+                                    data if engine == "ookla" else None, shaped=shaped)
+            if bloat["idle"]["median"] is None and http_samples:
+                # ICMP got no replies: the HTTP round trips to Cloudflare instead
+                bloat = sqm_bufferbloat(http_samples, (idle0, idle1), marks, rates, (st0, st1), None, shaped=shaped)
+                bloat["source"] = "http"
+            if engine == "cloudflare" and bloat["idle"]["median"] is not None:
+                result["idle_ms"] = bloat["idle"]["median"]
             result["bufferbloat"] = bloat
             if down_mbps and up_mbps:
-                get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data, shaped=shaped))
+                get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data, shaped=shaped,
+                                                    engine=engine))
         except Exception as exc:     # the grade is extra: never fail the speed test for it
             print("[sqm-tests] bufferbloat summary failed: %r" % (exc,), flush=True)
         with _sqm_test_lock:
-            _sqm_test_job["stage"] = "Done" if shaped else "Restoring shaping"
+            _sqm_test_job["stage"] = "Restoring shaping" if lifted else "Done"
             _sqm_test_job["result"] = result
-        if not shaped:
+        if lifted:
+            lifted = False
             proc = subprocess.run(["bash", SQM_SCRIPT], capture_output=True, text=True, timeout=60)
             if proc.returncode != 0:
                 with _sqm_test_lock:
                     _sqm_test_job["error"] = "Speedtest OK, but shaping restore FAILED: %s. Re-run: sudo %s" % (
                         (proc.stderr or proc.stdout or "").strip()[-200:], SQM_SCRIPT)
     except Exception as exc:
-        if not shaped:
+        if lifted:
             try:
                 subprocess.run(["bash", SQM_SCRIPT], capture_output=True, timeout=60)
             except Exception:
                 pass
+        msg = str(exc) if isinstance(exc, (SqmCfError, RuntimeError, ValueError, OSError)) else _sqm_cf_reason(exc)
         with _sqm_test_lock:
-            _sqm_test_job["error"] = str(exc)
+            _sqm_test_job["error"] = msg[:400]
     finally:
         if pinger is not None:
             pinger.stop()
+        if probe is not None:
+            probe.stop()
         with _sqm_test_lock:
             _sqm_test_job["running"] = False
             if not _sqm_test_job["error"]:
@@ -16210,18 +16256,24 @@ class SqmTestRefused(ValueError):
     """A test that cannot start in the current state (409)."""
 
 
-def sqm_speedtest_start(shaped=False):
+def sqm_speedtest_start(shaped=False, engine="cloudflare"):
+    if engine not in SQM_ENGINES:
+        raise ValueError("unknown speed test engine")
     with _sqm_test_lock:
         if _sqm_test_job["running"]:
             raise SqmTestRefused("A speedtest is already running")
+    if engine == "ookla" and not sqm_speedtest_available():
+        raise SqmTestRefused("Ookla's speedtest is not installed here - use the built-in test (or install it: %s)"
+                             % SQM_SPEEDTEST_INSTALL)
     if shaped and not sqm_status().get("active"):
         raise SqmTestRefused("Shaping is off - apply limits first, or run the line-speed test")
     with _sqm_test_lock:
         if _sqm_test_job["running"]:
             raise SqmTestRefused("A speedtest is already running")
-        _sqm_test_job.update({"running": True, "stage": "Starting", "result": None, "error": None, "shaped": shaped})
-    threading.Thread(target=_sqm_test_worker, args=(shaped,), daemon=True).start()
-    return {"ok": True, "running": True, "shaped": shaped}
+        _sqm_test_job.update({"running": True, "stage": "Starting", "result": None, "error": None, "shaped": shaped,
+                              "engine": engine})
+    threading.Thread(target=_sqm_test_worker, args=(shaped, engine), daemon=True).start()
+    return {"ok": True, "running": True, "shaped": shaped, "engine": engine}
 
 
 def sqm_speedtest_status():
@@ -16230,7 +16282,7 @@ def sqm_speedtest_status():
                 "stage": _sqm_test_job["stage"],
                 "result": _sqm_test_job["result"],
                 "error": _sqm_test_job["error"],
-                "shaped": _sqm_test_job["shaped"]}
+                "shaped": _sqm_test_job["shaped"], "engine": _sqm_test_job["engine"]}
 
 
 # --- SQM statistics + bufferbloat tests (Bandwidth > Traffic Shaping, 3.5.0) ---
@@ -16945,6 +16997,348 @@ def sqm_run_speedtest(env, timeout=180, cmd=None):
     return rc, result, marks, "\n".join(other)
 
 
+# --- Built-in speed test (3.5.0): Cloudflare's public speed test service ---
+# No extra package (python3 stdlib only) and nothing redistributed: the same
+# endpoints Cloudflare's own test at speed.cloudflare.com uses -
+#   GET  /__down?bytes=N   N bytes of payload (bytes=0: a latency probe)
+#   POST /__up             request body of N bytes, discarded
+# Outbound HTTPS from the router only (no port opened), User-Agent
+# "TuxWall/<version>". Per direction SQM_CF_PHASE s with parallel HTTP/1.1
+# keep-alive streams (one thread each, 1 MiB reads / 256 KiB writes, so the
+# GIL is released in the TLS / socket calls and a multi-Gbit line does not pin
+# a core): SQM_CF_STREAMS[0] streams first, SQM_CF_STREAM_STEP more every
+# SQM_CF_RAMP_EVERY s while that still raised the rate by > 10 % (not
+# saturated), up to SQM_CF_STREAMS[1]. Throughput = steady state: the bytes
+# after the ramp-up (the first SQM_CF_RAMP s, or 1 s after the last added
+# streams when that still leaves >= 5 s) over that time, in Mbit/s. Each
+# request is SQM_CF_DOWN_BYTES / SQM_CF_UP_BYTES (sizes Cloudflare's own
+# test uses), so a 2.5 Gbit line makes ~12 download requests/s, a 300 Mbit
+# one ~1.5, and a phase stops at its deadline mid-request. Latency: the ping sampler of the
+# Ookla flow (4/s), plus an HTTP probe (GET /__down?bytes=0, 4/s on its own
+# connection) that stands in when ICMP gets no replies. The base URL is a
+# module constant (the test harness points it at a loopback server).
+SQM_CF_BASE = "https://speed.cloudflare.com"
+SQM_CF_PHASE = 20
+SQM_CF_RAMP = 3.0
+SQM_CF_RAMP_EVERY = 2.0
+SQM_CF_STREAMS = (4, 16)
+SQM_CF_STREAM_STEP = 4
+SQM_CF_DOWN_BYTES = 25_000_000
+SQM_CF_UP_BYTES = 10_000_000
+SQM_CF_TIMEOUT = 75                # the whole built-in test, idle latency included
+SQM_CF_IO_TIMEOUT = 6
+SQM_CF_PROBE_EVERY = 0.25
+_SQM_CF_SSL = None                 # ssl context; None = the system CAs (tests inject their own)
+_SQM_CF_UP_BLOCK = None
+
+
+def _sqm_cf_headers():
+    return {"User-Agent": "TuxWall/%s" % TUXWALL_VERSION, "Accept-Encoding": "identity", "Connection": "keep-alive"}
+
+
+def _sqm_cf_conn(base=None, timeout=SQM_CF_IO_TIMEOUT):
+    import http.client
+    u = urllib.parse.urlsplit(base or SQM_CF_BASE)
+    if u.scheme == "https":
+        import ssl
+        ctx = _SQM_CF_SSL or ssl.create_default_context()
+        return http.client.HTTPSConnection(u.hostname, u.port or 443, timeout=timeout, context=ctx), u.path.rstrip("/")
+    if u.scheme == "http":
+        return http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout), u.path.rstrip("/")
+    raise ValueError("bad speed test URL")
+
+
+def _sqm_cf_reason(exc):
+    """A short, clean reason for a failed request (never a traceback)."""
+    if isinstance(exc, socket.gaierror):
+        return "no DNS answer for %s (no internet?)" % (urllib.parse.urlsplit(SQM_CF_BASE).hostname or "the server")
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return "timed out"
+    if isinstance(exc, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+        return "connection reset"
+    if isinstance(exc, OSError) and exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+        return "network unreachable (no internet?)"
+    if exc.__class__.__name__ in ("SSLError", "SSLCertVerificationError"):
+        return "TLS error (%s)" % (getattr(exc, "reason", None) or "certificate")
+    msg = str(exc).strip()
+    return (exc.__class__.__name__ + (": " + msg if msg else ""))[:120]
+
+
+class SqmCfError(RuntimeError):
+    pass
+
+
+def sqm_cf_preflight(base=None):
+    """One GET /__down?bytes=0: reachable? -> (rtt_ms, colo) or SqmCfError."""
+    try:
+        conn, path = _sqm_cf_conn(base)
+        try:
+            t0 = time.time()
+            conn.request("GET", path + "/__down?bytes=0", headers=_sqm_cf_headers())
+            resp = conn.getresponse()
+            resp.read(65536)
+            rtt = (time.time() - t0) * 1000.0
+            if resp.status != 200:
+                raise SqmCfError("Cloudflare's speed test answered HTTP %d" % resp.status)
+            ray = resp.getheader("cf-ray") or ""
+            m = re.search(r"-([A-Z]{3})$", ray.strip())
+            return round(rtt, 1), (m.group(1) if m else "")
+        finally:
+            conn.close()
+    except SqmCfError:
+        raise
+    except Exception as exc:
+        raise SqmCfError("Cloudflare's speed test (%s) is unreachable: %s"
+                         % (urllib.parse.urlsplit(base or SQM_CF_BASE).hostname, _sqm_cf_reason(exc)))
+
+
+class SqmHttpProbe:
+    """GET /__down?bytes=0 every SQM_CF_PROBE_EVERY s on one keep-alive
+    connection -> [(ts, rtt_ms | None)] (the HTTP stand-in for ping)."""
+
+    def __init__(self, base=None):
+        self.base = base
+        self.samples = []
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="sqm-cf-probe", daemon=True)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def _run(self):
+        conn = path = None
+        while not self.done.is_set() and len(self.samples) < 2000:
+            t0 = time.time()
+            try:
+                if conn is None:
+                    conn, path = _sqm_cf_conn(self.base, timeout=2)
+                conn.request("GET", path + "/__down?bytes=0", headers=_sqm_cf_headers())
+                resp = conn.getresponse()
+                resp.read(65536)
+                self.samples.append((t0, round((time.time() - t0) * 1000.0, 2) if resp.status == 200 else None))
+            except Exception:
+                self.samples.append((t0, None))
+                try:
+                    conn and conn.close()
+                except Exception:
+                    pass
+                conn = None
+            self.done.wait(max(0.0, SQM_CF_PROBE_EVERY - (time.time() - t0)))
+        try:
+            conn and conn.close()
+        except Exception:
+            pass
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(timeout=3)
+        return list(self.samples)
+
+
+class SqmCfPhase:
+    """One direction ("down" | "up") of the built-in test: parallel streams
+    until the deadline; .run() -> summary dict."""
+
+    def __init__(self, direction, duration, base=None, on_progress=None):
+        self.dir, self.duration, self.base = direction, float(duration), base
+        self.on_progress = on_progress
+        self.stop = threading.Event()
+        self.counts, self.conns, self.threads = [], [], []
+        self.errors, self.statuses = [], []
+        self.ok = 0                        # requests answered 200 (an upload counts what it handed to the socket)
+        self.lock = threading.Lock()
+
+    def _add_stream(self):
+        with self.lock:
+            k = len(self.counts)
+            self.counts.append(0)
+            self.conns.append(None)
+        t = threading.Thread(target=self._stream, args=(k,), name="sqm-cf-%s%d" % (self.dir, k), daemon=True)
+        self.threads.append(t)
+        t.start()
+
+    def _err(self, msg):
+        with self.lock:
+            if len(self.errors) < 20:
+                self.errors.append(msg)
+
+    def _stream(self, k):
+        global _SQM_CF_UP_BLOCK
+        conn = None
+        fails = 0
+        buf = bytearray(1 << 20)
+        mv = memoryview(buf)
+        if self.dir == "up" and _SQM_CF_UP_BLOCK is None:
+            _SQM_CF_UP_BLOCK = os.urandom(256 * 1024)      # incompressible; the same block over and over
+        block = memoryview(_SQM_CF_UP_BLOCK or b"")
+        while not self.stop.is_set():
+            try:
+                if conn is None:
+                    conn, path = _sqm_cf_conn(self.base)
+                    with self.lock:
+                        self.conns[k] = conn
+                if self.dir == "down":
+                    conn.request("GET", "%s/__down?bytes=%d" % (path, SQM_CF_DOWN_BYTES), headers=_sqm_cf_headers())
+                    resp = conn.getresponse()
+                    if resp.status != 200:
+                        self.statuses.append(resp.status)
+                        resp.read(65536)
+                        raise SqmCfError("HTTP %d" % resp.status)
+                    self.ok += 1
+                    while not self.stop.is_set():
+                        n = resp.readinto(mv)
+                        if not n:
+                            break
+                        self.counts[k] += n
+                    if self.stop.is_set():
+                        break
+                else:
+                    conn.putrequest("POST", path + "/__up", skip_accept_encoding=True)
+                    for h, v in _sqm_cf_headers().items():
+                        if h != "Accept-Encoding":
+                            conn.putheader(h, v)
+                    conn.putheader("Content-Type", "application/octet-stream")
+                    conn.putheader("Content-Length", str(SQM_CF_UP_BYTES))
+                    conn.endheaders()
+                    left = SQM_CF_UP_BYTES
+                    while left > 0 and not self.stop.is_set():
+                        chunk = block[:min(len(block), left)]
+                        conn.send(chunk)
+                        left -= len(chunk)
+                        self.counts[k] += len(chunk)
+                    if self.stop.is_set():
+                        break
+                    resp = conn.getresponse()
+                    resp.read(65536)
+                    if resp.status != 200:
+                        self.statuses.append(resp.status)
+                        raise SqmCfError("HTTP %d" % resp.status)
+                    self.ok += 1
+                fails = 0
+            except Exception as exc:
+                if self.stop.is_set():
+                    break
+                self._err(_sqm_cf_reason(exc) if not isinstance(exc, SqmCfError) else str(exc))
+                try:
+                    conn and conn.close()
+                except Exception:
+                    pass
+                conn = None
+                fails += 1
+                if fails >= 5:
+                    break
+                self.stop.wait(0.3 * fails)
+        try:
+            conn and conn.close()
+        except Exception:
+            pass
+
+    def _abort(self):
+        self.stop.set()
+        with self.lock:
+            conns = list(self.conns)
+        for c in conns:
+            s = getattr(c, "sock", None)
+            if s is not None:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        for t in self.threads:
+            t.join(timeout=3)
+
+    def run(self):
+        t0 = time.time()
+        end = t0 + self.duration
+        samples = [(t0, 0)]
+        for _ in range(SQM_CF_STREAMS[0]):
+            self._add_stream()
+        next_ramp, ramp_rate, last_add, saturated = t0 + SQM_CF_RAMP_EVERY, None, t0, False
+        try:
+            while True:
+                now = time.time()
+                if now >= end:
+                    break
+                time.sleep(min(0.25, end - now))
+                now = time.time()
+                samples.append((now, sum(self.counts)))
+                if now >= next_ramp and not saturated and len(self.counts) < SQM_CF_STREAMS[1]:
+                    rate = _sqm_cf_rate(samples, now - 0.75 * SQM_CF_RAMP_EVERY, now)
+                    if ramp_rate is None or (rate or 0) > ramp_rate * 1.1:
+                        for _ in range(min(SQM_CF_STREAM_STEP, SQM_CF_STREAMS[1] - len(self.counts))):
+                            self._add_stream()
+                        last_add = now
+                    else:
+                        saturated = True
+                    ramp_rate = rate
+                    next_ramp = now + SQM_CF_RAMP_EVERY
+                if self.on_progress is not None and len(samples) % 4 == 0:
+                    self.on_progress(self.dir, _sqm_cf_rate(samples, now - 1.0, now), len(self.counts))
+                if not any(t.is_alive() for t in self.threads):
+                    break              # every stream gave up
+        finally:
+            self._abort()
+        t1 = samples[-1][0]
+        a = t0 + SQM_CF_RAMP
+        if t1 - (last_add + 1.0) >= 5.0:
+            a = max(a, last_add + 1.0)
+        rate = _sqm_cf_rate(samples, a, t1) if t1 - a >= 1.0 else None
+        if not self.ok and self.errors:
+            rate = None                    # nothing was accepted (an upload's bytes only reached socket buffers)
+        total = samples[-1][1]
+        return {"dir": self.dir, "t0": t0, "t1": t1, "steady": [a, t1], "bps": rate if rate else None,
+                "bytes": total, "streams": len(self.counts), "errors": list(self.errors), "statuses": list(self.statuses),
+                "ok": self.ok,
+                "samples": samples}
+
+
+def _sqm_cf_rate(samples, a, b):
+    """Bits/s between times a and b from cumulative (t, bytes) samples."""
+    win = [s for s in samples if a <= s[0] <= b]
+    if len(win) < 2 or win[-1][0] <= win[0][0]:
+        return None
+    return (win[-1][1] - win[0][1]) * 8.0 / (win[-1][0] - win[0][0])
+
+
+def sqm_run_cloudflare(colo="", base=None, on_stage=None, deadline=None):
+    """Download then upload phase -> (result in the Ookla CLI's shape, marks,
+    warnings). Marks = the steady-state windows (loaded latency)."""
+    def stage(d, bps, n):
+        if on_stage is not None:
+            on_stage("%s through Cloudflare - %d streams, %s" % ("Download" if d == "down" else "Upload", n,
+                                                                  ("%.0f Mbps" % (bps / 1e6)) if bps else "starting"))
+    out, marks, warnings = {}, {}, []
+    phases = {}
+    for d in ("down", "up"):
+        left = (deadline - time.time() - 3) if deadline else SQM_CF_PHASE
+        dur = min(SQM_CF_PHASE, left)
+        if dur < SQM_CF_RAMP + 2:
+            warnings.append("%s skipped: the test ran out of time" % ("Download" if d == "down" else "Upload"))
+            continue
+        ph = SqmCfPhase(d, dur, base=base, on_progress=stage).run()
+        phases[d] = ph
+        if ph["bps"]:
+            marks["download" if d == "down" else "upload"] = list(ph["steady"])
+        else:
+            why = ("HTTP %d" % ph["statuses"][-1]) if ph["statuses"] else ph["errors"][-1] if ph["errors"] else "no data"
+            warnings.append("%s failed: %s" % ("Download" if d == "down" else "Upload", why))
+    if not any(p.get("bps") for p in phases.values()):
+        errs = [e for p in phases.values() for e in p["errors"]]
+        codes = [c for p in phases.values() for c in p["statuses"]]
+        why = ("Cloudflare answered HTTP %d" % max(set(codes), key=codes.count) if codes
+               else errs[-1] if errs else "no answer")
+        raise SqmCfError("The built-in speed test got no data from Cloudflare: %s" % why)
+    for d, key in (("down", "download"), ("up", "upload")):
+        p = phases.get(d) or {}
+        out[key] = {"bandwidth": int(p["bps"] / 8), "bytes": p["bytes"], "streams": p["streams"]} if p.get("bps") else None
+    out["server"] = {"name": "Cloudflare" + (" " + colo if colo else "")}
+    out["engine"] = "cloudflare"
+    return out, marks, warnings
+
+
 def _sqm_lat_stats(xs, total=None):
     got = sorted(x for x in xs if x is not None)
     total = len(xs) if total is None else total
@@ -17018,7 +17412,7 @@ def sqm_bufferbloat(samples, idle_win, marks, rates, st_win, result=None, shaped
     return out
 
 
-def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None, shaped=False):
+def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None, shaped=False, engine="ookla"):
     b = bloat or {}
 
     def lat(k):
@@ -17028,6 +17422,7 @@ def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None, shaped=Fa
     return {"t": int(now), "down": round(float(down_mbps), 1), "up": round(float(up_mbps), 1),
             "idle": lat("idle"), "dl": lat("down"), "ul": lat("up"), "added": b.get("added_ms"),
             "grade": b.get("grade"), "method": b.get("method"), "shaped": bool(shaped),
+            "engine": engine if engine in SQM_ENGINES else "ookla",
             "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")},
             "server": str(server)[:60] if server else ""}
 
@@ -17041,7 +17436,7 @@ def _sqm_test_valid(t):
             and all(lat_ok(t.get(k)) for k in ("idle", "dl", "ul")) and _sqm_num(t.get("added"))
             and t.get("grade") in (None, "A+", "A", "B", "C", "D", "F") and isinstance(t.get("method"), (str, type(None)))
             and isinstance(lim, dict) and all(v is None or _bw_uint(v) for v in lim.values())
-            and isinstance(t.get("shaped", False), bool)
+            and isinstance(t.get("shaped", False), bool) and t.get("engine", "ookla") in SQM_ENGINES
             and isinstance(t.get("server", ""), str) and len(t.get("server", "")) <= 60)
 
 
