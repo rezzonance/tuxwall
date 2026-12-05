@@ -14,7 +14,7 @@
   const CAND = 'button, input[type="submit"], input[type="button"], input[type="reset"], .btn';
   const SKIP = [
     ".nav-item", ".tw-nav-group-head", ".fw-subtab", ".seg-btn", ".svc-tab",
-    ".fw-chip", ".tl-chip", ".ai-prompt-chip", ".ov-post-chip", ".theme-card",
+    ".fw-chip", ".tl-chip", ".twc-chip", ".ai-prompt-chip", ".ov-post-chip", ".theme-card",
     ".sec-feed-row", ".oc-tools-head", ".oc-perm-diff-toggle", ".oc-q-opt",
     ".tl-ip", ".tw-svc-sum", ".tw-pal-item", '[role="tab"]', '[role="switch"]',
     '[role="option"]', '[role="menuitemradio"]', ".leaflet-container *", ".aip-raw", ".bk-group-toggle",

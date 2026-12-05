@@ -139,7 +139,6 @@
     bwUp: document.getElementById("bw-up"),
     bwWindow: document.getElementById("bw-window"),
     bwSamples: document.getElementById("bw-samples"),
-    bwCharts: document.getElementById("bw-charts"),
     bwClientsBody: document.querySelector("#bw-clients-body"),
     bwClientsEmpty: document.getElementById("bw-clients-empty"),
     secHits: document.getElementById("sec-hits"),
@@ -218,7 +217,6 @@
     secCanaryMeta: document.getElementById("sec-canary-meta"),
     secQuicBody: document.querySelector("#sec-quic-body"),
     secQuicHint: document.getElementById("sec-quic-hint"),
-    secChart: document.getElementById("sec-chart"),
     dmDomain: document.getElementById("dm-domain"),
     dmIp: document.getElementById("dm-ip"),
     dmPort: document.getElementById("dm-port"),
@@ -3048,250 +3046,170 @@
     if (ev.target.closest('[data-settings-pane="map"]')) setTimeout(injectMapFxSettings, 0);
   }, true);
 
-  // ── Security hits-over-time chart ─────────────────────────────────────────
-  let _secChartSeries  = [];
-  let _secChartHover   = null;
-  let _secChartRaf     = null;
-  let _secChartProgress = 0;   // 0→1 draw-in animation
+  // ── Security > Hits over time (TWChart stacked bars, 3.5.0) ───────────────
+  // Stacked by source (firewall / CrowdSec / IDS / honeypot) from
+  // GET /api/security/hits?range=live|1h|24h|7d. Spikes: a bucket at least 3x
+  // the trailing median and above a small floor. Clicking a bucket of the last
+  // 24 h opens Security > Timeline filtered to that source (the timeline has no
+  // time filter; it lists the last 24 h, newest first).
+  const SEC_HITS_RANGES = {
+    live: { label: "Live", sub: "Last 10 minutes · 10 s buckets", ttl: 0, floor: 12 },
+    "1h": { label: "1 h", sub: "Last hour · 1 min buckets", ttl: 30000, floor: 25 },
+    "24h": { label: "24 h", sub: "Last 24 hours · 15 min buckets", ttl: 60000, floor: 150 },
+    "7d": { label: "7 d", sub: "Last 7 days · hourly buckets", ttl: 120000, floor: 400 },
+  };
+  const SEC_SRC_COLOR = { fw: "--accent", cs: "--amber", ids: "--red", hp: "--green" };
+  const SEC_SRC_TIMELINE = { fw: "firewall", cs: "crowdsec", ids: "suricata", hp: "canary" };
+  const secHits = {
+    range: SEC_HITS_RANGES[localStorage.getItem("tw.sec.range")] ? localStorage.getItem("tw.sec.range") : "live",
+    hidden: new Set((localStorage.getItem("tw.sec.hidden") || "").split(",").filter(Boolean)),
+    cache: {}, chart: null, busy: false, legendKey: "",
+  };
 
-  function _secChartAttachHover(canvas) {
-    canvas._secHoverBound = canvas._secHoverBound || ((e) => {
-      const rect = canvas.getBoundingClientRect();
-      const mx = e.clientX - rect.left;
-      const n  = _secChartSeries.length;
-      if (!n) { _secChartHover = null; return; }
-      const padL = 42, padR = 12;
-      const pw = rect.width - padL - padR;
-      const idx = Math.round(((mx - padL) / pw) * (n - 1));
-      _secChartHover = Math.max(0, Math.min(n - 1, idx));
-      _drawSecChart(canvas);
+  function secHitsInit() {
+    const host = document.getElementById("sec-graph");
+    if (!host || secHits.chart || !window.TWChart) return !!secHits.chart;
+    secHits.chart = TWChart.create(host, {
+      kind: "stack", label: "Security hits over time, stacked by source", empty: "Collecting hits…",
+      yFormat: TWChart.fmt.count,
+      tip: secHitsTip, describe: (i) => secHitsTip(i, true),
+      clickable: (i) => { const d = secHits.view; return !!d && d.t[i] + d.step > Date.now() / 1000 - 86400; },
+      onClick: (i, key) => {
+        const d = secHits.view; if (!d) return;
+        let src = key;
+        if (!src) {
+          const row = d.values[i];
+          let best = -1;
+          row.forEach((v, k) => { if (!secHits.chart.isHidden(d.keys[k].id) && (best < 0 || v > row[best])) best = k; });
+          src = best >= 0 ? d.keys[best].id : null;
+        }
+        document.dispatchEvent(new CustomEvent("tw:timeline-focus", { detail: { src: SEC_SRC_TIMELINE[src] || "" } }));
+        setSecTab("timeline");
+      },
     });
-    canvas._secLeaveBound = canvas._secLeaveBound || ((() => {
-      _secChartHover = null;
-      _drawSecChart(canvas);
-    }));
-    canvas.removeEventListener("mousemove", canvas._secHoverBound);
-    canvas.removeEventListener("mouseleave", canvas._secLeaveBound);
-    canvas.addEventListener("mousemove", canvas._secHoverBound);
-    canvas.addEventListener("mouseleave", canvas._secLeaveBound);
+    host.twChart = secHits.chart;
+    secHits.hidden.forEach((id) => secHits.chart.setHidden(id, true));
+    const seg = document.getElementById("sec-range");
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest(".seg-btn[data-range]");
+      if (!b || b.dataset.range === secHits.range) return;
+      secHitsSetRange(b.dataset.range);
+    });
+    seg.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const ids = Object.keys(SEC_HITS_RANGES);
+      const i = (ids.indexOf(secHits.range) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      e.preventDefault();
+      secHitsSetRange(ids[i]);
+      seg.querySelector(`[data-range="${ids[i]}"]`).focus();
+    });
+    secHitsChrome();
+    return true;
   }
 
-  function _drawSecChart(canvas, progress = 1) {
-    if (!canvas) return;
-    const dpr  = window.devicePixelRatio || 1;
-    const rect  = canvas.getBoundingClientRect();
-    if (rect.width < 10 || rect.height < 10) return;
-    canvas.width  = Math.round(rect.width  * dpr);
-    canvas.height = Math.round(rect.height * dpr);
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const w = rect.width, h = rect.height;
-    ctx.clearRect(0, 0, w, h);
+  function secHitsSetRange(r) {
+    secHits.range = r;
+    try { localStorage.setItem("tw.sec.range", r); } catch (_) { }
+    secHitsChrome();
+    const c = secHits.cache[r];
+    if (c) secHitsRender(c.data, true);
+    secHitsRefresh(true);
+  }
 
-    const series = _secChartSeries;
-    const n = series.length;
+  function secHitsChrome() {
+    const cfg = SEC_HITS_RANGES[secHits.range];
+    document.querySelectorAll("#sec-range .seg-btn").forEach((b) => {
+      const on = b.dataset.range === secHits.range;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    const sub = document.getElementById("sec-chart-sub");
+    if (sub) sub.textContent = cfg.sub;
+    const live = document.getElementById("sec-chart-live");
+    if (live) live.hidden = secHits.range !== "live";
+  }
 
-    if (n < 2) {
-      ctx.fillStyle = cssVar("--muted", "#8b949e");
-      ctx.font = `12px ${cssVar("--font","sans-serif")}`;
-      ctx.textAlign = "center";
-      ctx.fillText("Collecting samples…", w / 2, h / 2);
-      return;
-    }
-
-    // Layout
-    const padT = 18, padB = 28, padL = 42, padR = 12;
-    const pw = w - padL - padR;
-    const ph = h - padT - padB;
-
-    const vals = series.map(s => s[1]);
-    const max  = Math.max(1, ...vals);
-
-    // Colour tokens
-    const red    = cssVar("--red",    "#f85149");
-    const accent = cssVar("--accent", "#4f8cff");
-    const muted  = cssVar("--muted",  "#8b949e");
-    const border = cssVar("--border", "#2d333b");
-
-    // X/Y helpers
-    const xOf = i => padL + (pw * i) / (n - 1);
-    const yOf = v => padT + ph - (ph * Math.min(v, max) / max);
-
-    // ── Grid lines + Y labels ──────────────────────────────────────────────
-    const gridSteps = 4;
-    ctx.save();
-    ctx.strokeStyle = hexToRgba(border, 0.7);
-    ctx.lineWidth   = 1;
-    ctx.setLineDash([3, 4]);
-    for (let g = 0; g <= gridSteps; g++) {
-      const gy = padT + (ph / gridSteps) * g;
-      ctx.beginPath();
-      ctx.moveTo(padL, gy);
-      ctx.lineTo(w - padR, gy);
-      ctx.stroke();
-      const val = Math.round(max - (max / gridSteps) * g);
-      ctx.fillStyle = hexToRgba(muted, 0.7);
-      ctx.font = "10px monospace";
-      ctx.textAlign = "right";
-      ctx.fillText(val, padL - 6, gy + 3.5);
-    }
-    ctx.restore();
-
-    // ── Clipping mask for animated draw-in ────────────────────────────────
-    const drawUpTo = padL + pw * Math.min(progress, 1);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(padL, 0, drawUpTo - padL, h);
-    ctx.clip();
-
-    // ── Gradient fill under line ───────────────────────────────────────────
-    const grad = ctx.createLinearGradient(0, padT, 0, padT + ph);
-    grad.addColorStop(0,   hexToRgba(accent, 0.45));
-    grad.addColorStop(0.5, hexToRgba(accent, 0.15));
-    grad.addColorStop(1,   hexToRgba(accent, 0.0));
-
-    ctx.beginPath();
-    ctx.moveTo(xOf(0), yOf(vals[0]));
-    for (let i = 1; i < n; i++) {
-      const cx = (xOf(i - 1) + xOf(i)) / 2;
-      ctx.bezierCurveTo(cx, yOf(vals[i - 1]), cx, yOf(vals[i]), xOf(i), yOf(vals[i]));
-    }
-    ctx.lineTo(xOf(n - 1), padT + ph);
-    ctx.lineTo(xOf(0),     padT + ph);
-    ctx.closePath();
-    ctx.fillStyle = grad;
-    ctx.fill();
-
-    // ── Main line ─────────────────────────────────────────────────────────
-    ctx.beginPath();
-    ctx.moveTo(xOf(0), yOf(vals[0]));
-    for (let i = 1; i < n; i++) {
-      const cx = (xOf(i - 1) + xOf(i)) / 2;
-      ctx.bezierCurveTo(cx, yOf(vals[i - 1]), cx, yOf(vals[i]), xOf(i), yOf(vals[i]));
-    }
-    ctx.strokeStyle = accent;
-    ctx.lineWidth   = 2;
-    ctx.setLineDash([]);
-    ctx.stroke();
-
-    // ── Peak glow dots ────────────────────────────────────────────────────
-    const peakIdx = vals.indexOf(max);
-    for (let i = 0; i < n; i++) {
-      if (vals[i] === 0) continue;
-      const isPeak = i === peakIdx;
-      const isLast = i === n - 1;
-      if (!isPeak && !isLast && vals[i] < max * 0.6) continue;
-      const px = xOf(i), py = yOf(vals[i]);
-      const col = isPeak ? red : accent;
-
-      if (isPeak) {
-        // Outer glow ring
-        const glow = ctx.createRadialGradient(px, py, 0, px, py, 14);
-        glow.addColorStop(0,   hexToRgba(col, 0.35));
-        glow.addColorStop(1,   hexToRgba(col, 0.0));
-        ctx.beginPath();
-        ctx.arc(px, py, 14, 0, Math.PI * 2);
-        ctx.fillStyle = glow;
-        ctx.fill();
+  async function secHitsRefresh(force) {
+    if (!secHitsInit()) return;
+    const r = secHits.range, cfg = SEC_HITS_RANGES[r], c = secHits.cache[r];
+    if (!force && c && !secHits.chart.host.offsetParent) return;      // another Security tab is open
+    if (!force && c && Date.now() - c.at < cfg.ttl) { secHitsRender(c.data, false); return; }
+    if (secHits.busy) return;
+    secHits.busy = true;
+    try {
+      const d = await fetchJSON("/api/security/hits?range=" + encodeURIComponent(r));
+      if (d && d.ok) {
+        secHits.cache[r] = { at: Date.now(), data: d };
+        if (secHits.range === r) secHitsRender(d, !c);
       }
-
-      // Dot
-      ctx.beginPath();
-      ctx.arc(px, py, isPeak ? 5 : 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = isPeak ? red : hexToRgba(accent, 0.9);
-      ctx.fill();
-      ctx.strokeStyle = cssVar("--card", "#1c2333");
-      ctx.lineWidth = isPeak ? 2 : 1.5;
-      ctx.stroke();
-    }
-
-    ctx.restore();  // end clip
-
-    // ── X axis time labels ─────────────────────────────────────────────────
-    ctx.fillStyle = hexToRgba(muted, 0.8);
-    ctx.font = "10px monospace";
-    ctx.textAlign = "center";
-    const steps = Math.min(6, n);
-    for (let i = 0; i < steps; i++) {
-      const idx = Math.round((i * (n - 1)) / (steps - 1));
-      const t   = new Date(series[idx][0] * 1000);
-      const lbl = `${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}:${String(t.getSeconds()).padStart(2,"0")}`;
-      ctx.fillText(lbl, xOf(idx), padT + ph + 18);
-    }
-
-    // ── Hover crosshair + tooltip ──────────────────────────────────────────
-    if (_secChartHover !== null && _secChartHover < n) {
-      const hi  = _secChartHover;
-      const hx  = xOf(hi);
-      const hv  = vals[hi];
-      const hy  = yOf(hv);
-
-      // Vertical crosshair
-      ctx.save();
-      ctx.strokeStyle = hexToRgba(muted, 0.5);
-      ctx.lineWidth   = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(hx, padT);
-      ctx.lineTo(hx, padT + ph);
-      ctx.stroke();
-      ctx.restore();
-
-      // Highlight dot
-      ctx.beginPath();
-      ctx.arc(hx, hy, 6, 0, Math.PI * 2);
-      ctx.fillStyle = hexToRgba(accent, 0.25);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(hx, hy, 4, 0, Math.PI * 2);
-      ctx.fillStyle = accent;
-      ctx.fill();
-
-      // Tooltip bubble
-      const t   = new Date(series[hi][0] * 1000);
-      const tLbl = `${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")}:${String(t.getSeconds()).padStart(2,"0")}`;
-      const tip = `${hv} hit${hv !== 1 ? "s" : ""}  ${tLbl}`;
-      ctx.font = "bold 11px monospace";
-      const tipW = ctx.measureText(tip).width + 16;
-      const tipH = 22;
-      let tx = hx + 10;
-      if (tx + tipW > w - padR) tx = hx - tipW - 10;
-      const ty = Math.max(padT, hy - tipH / 2);
-
-      ctx.fillStyle   = cssVar("--card", "#1c2333");
-      ctx.strokeStyle = hexToRgba(accent, 0.6);
-      ctx.lineWidth   = 1;
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.roundRect(tx, ty, tipW, tipH, 5);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle  = cssVar("--text", "#e6edf3");
-      ctx.textAlign  = "left";
-      ctx.fillText(tip, tx + 8, ty + 14.5);
-    }
+    } catch (_) { /* keep the last chart; the page banner reports API errors */ }
+    finally { secHits.busy = false; }
   }
 
-  function drawSecurityChart(canvas, series) {
-    if (!canvas) return;
-    _secChartSeries = series || [];
-    _secChartAttachHover(canvas);
-
-    // Animate draw-in
-    if (_secChartRaf) cancelAnimationFrame(_secChartRaf);
-    _secChartProgress = 0;
-    const start = performance.now();
-    const dur   = 600;
-
-    function tick(now) {
-      _secChartProgress = Math.min((now - start) / dur, 1);
-      // Ease out cubic
-      const p = 1 - Math.pow(1 - _secChartProgress, 3);
-      _drawSecChart(canvas, p);
-      if (_secChartProgress < 1) _secChartRaf = requestAnimationFrame(tick);
+  function secHitsRender(d, animate) {
+    if (!secHits.chart) return;
+    const keys = (d.sources || []).map((s) => ({
+      id: s.id, label: s.label, hint: s.hint, on: s.on, color: SEC_SRC_COLOR[s.id] || "--muted",
+    }));
+    const values = (d.points || []).map((p) => p.slice(1));
+    const t = (d.points || []).map((p) => p[0]);
+    const cfg = SEC_HITS_RANGES[d.range] || SEC_HITS_RANGES.live;
+    const visTotals = () => values.map((row) => row.reduce((s, v, k) => s + (secHits.hidden.has(keys[k].id) ? 0 : v), 0));
+    const view = { x0: t.length ? t[0] : d.now - d.span, x1: t.length ? t[t.length - 1] + d.step : d.now, step: d.step,
+                   t, keys, values, top: d.top || null, range: d.range };
+    view.spikes = TWChart.math.spikes(visTotals(), { win: 12, factor: 3, floor: cfg.floor });
+    secHits.view = view;
+    secHits.respike = () => { view.spikes = TWChart.math.spikes(visTotals(), { win: 12, factor: 3, floor: cfg.floor }); };
+    // legend: one chip per source with the range total
+    const totals = keys.map((k, i) => values.reduce((s, row) => s + (row[i] || 0), 0));
+    const lkey = keys.map((k, i) => k.id + k.on + k.color + totals[i]).join("|");
+    const lg = document.getElementById("sec-legend");
+    if (lg && lkey !== secHits.legendKey) {
+      secHits.legendKey = lkey;
+      TWChart.legend(lg, keys.map((k, i) => ({
+        id: k.id, label: k.label, color: k.color, on: !secHits.hidden.has(k.id),
+        extra: `<b>${esc(TWChart.fmt.count(totals[i]))}</b>`,
+        title: k.on ? k.hint : `${k.hint} — not running on this router`,
+      })), (id, on) => {
+        if (on) secHits.hidden.delete(id); else secHits.hidden.add(id);
+        try { localStorage.setItem("tw.sec.hidden", [...secHits.hidden].join(",")); } catch (_) { }
+        secHits.respike();
+        secHits.chart.setHidden(id, !on);
+        secHitsSpikeAttr();
+      });
+      lg.querySelectorAll(".twc-chip").forEach((b, i) => b.classList.toggle("twc-off", !keys[i].on));
     }
-    _secChartRaf = requestAnimationFrame(tick);
+    secHits.chart.setData(view, { animate });
+    secHitsSpikeAttr();
+  }
+
+  function secHitsSpikeAttr() {
+    const host = document.getElementById("sec-graph");
+    if (host && secHits.view) host.dataset.spikes = secHits.view.spikes.join(",");
+  }
+
+  function secHitsTip(i, plain) {
+    const d = secHits.view;
+    if (!d || i < 0 || i >= d.t.length) return "";
+    const row = d.values[i];
+    const vis = d.keys.map((k, n) => [k, row[n]]).filter(([k]) => !secHits.chart.isHidden(k.id));
+    const total = vis.reduce((s, x) => s + x[1], 0);
+    const when = TWChart.fmt.span(d.t[i], d.step);
+    const top = d.top && d.top[i];
+    const spike = d.spikes.indexOf(i) >= 0;
+    if (plain) {
+      return `${when}: ${formatNumber(total)} hits. ` + vis.map(([k, v]) => `${k.label} ${formatNumber(v)}`).join(", ") +
+        (top ? `. Top source ${top[0]}${top[2] ? " (" + top[2] + ")" : ""}` : "") + (spike ? ". Spike." : "");
+    }
+    const rows = vis.filter(([, v]) => v > 0).map(([k, v]) =>
+      `<div class="twc-tip-row"><i style="--c:var(${esc(k.color)})"></i><span>${esc(k.label)}</span><b>${esc(formatNumber(v))}</b></div>`).join("");
+    const clickable = d.t[i] + d.step > Date.now() / 1000 - 86400;
+    return `<div class="twc-tip-h">${esc(when)}</div>` +
+      `<div class="twc-tip-total"><b>${esc(formatNumber(total))}</b> hit${total === 1 ? "" : "s"}${spike ? ' <span class="twc-tip-spike">spike</span>' : ""}</div>` +
+      rows +
+      (top ? `<div class="twc-tip-top">Top source <span class="mono">${esc(top[0])}</span>${top[1] && top[1] !== "??" ? " " + flagEmoji(top[1]) : ""}${top[2] ? " " + esc(top[2]) : ""} · ${esc(formatNumber(top[3]))}</div>` : "") +
+      (clickable && total ? '<div class="twc-tip-hint">Click to open the threat timeline</div>' : "");
   }
 
   function renderSecurity(d) {
@@ -3681,9 +3599,7 @@
 
     // (Recent Hits table replaced by Traffic Monitor)
 
-    requestAnimationFrame(() => {
-      drawSecurityChart(els.secChart, d.series || []);
-    });
+    secHitsRefresh(false);
   }
 
   async function refreshSecurity() {
@@ -10381,6 +10297,270 @@
     drawSeries(history.map((s) => s[1]), cssVar("--accent", BW_RX_FALLBACK));
   }
 
+  // ── Bandwidth > Interfaces (TWChart mirrored areas, 3.5.0) ────────────────
+  // One chart for every interface: download above the axis, upload below,
+  // interface chips (with the live rates) to compare. Live = the API's 2 s
+  // samples (/api/bandwidth); 1 h / 24 h / 7 d / 30 d = /api/bandwidth/history
+  // (10 s averages for the last hour, vnstat for the rest). The strip under the
+  // chart sums the focused interface (the chip switched on last).
+  const BW_RANGES = {
+    live: { sub: "last 10 minutes · 2 s samples", ttl: 0, word: "10 min" },
+    "1h": { sub: "last hour · 10 s averages", ttl: 20000, word: "1 h" },
+    "24h": { sub: "last 24 hours · 5 min averages", ttl: 60000, word: "24 h" },
+    "7d": { sub: "last 7 days · hourly averages", ttl: 120000, word: "7 d" },
+    "30d": { sub: "last 30 days · daily averages", ttl: 300000, word: "30 d" },
+  };
+  const BW_PALETTE = ["--accent", "--green", "--h-purple", "--h-teal", "--h-pink", "--h-orange", "--h-sky", "--red"];
+  const bwG = {
+    range: BW_RANGES[localStorage.getItem("tw.bw.range")] ? localStorage.getItem("tw.bw.range") : "live",
+    sel: null, focus: localStorage.getItem("tw.bw.focus") || "",
+    cache: {}, busy: {}, chart: null, live: null, names: [], wan: "", sqm: null, sqmAt: 0, chipsKey: "", view: null,
+  };
+  try {
+    const s = JSON.parse(localStorage.getItem("tw.bw.ifaces") || "null");
+    if (Array.isArray(s) && s.length) bwG.sel = new Set(s.map(String));
+  } catch (_) { }
+
+  function bwGraphInit() {
+    const host = document.getElementById("bw-graph");
+    if (!host || !window.TWChart) return false;
+    if (bwG.chart) return true;
+    bwG.chart = TWChart.create(host, {
+      kind: "mirror", label: "Interface throughput: download above the axis, upload below",
+      empty: "Collecting samples…", yFormat: TWChart.fmt.bitsShort,
+      tip: (i) => bwGraphTip(i, false), describe: (i) => bwGraphTip(i, true),
+    });
+    host.twChart = bwG.chart;
+    const seg = document.getElementById("bw-range");
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest(".seg-btn[data-range]");
+      if (b && b.dataset.range !== bwG.range) bwGraphSetRange(b.dataset.range);
+    });
+    seg.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const ids = Object.keys(BW_RANGES);
+      const i = (ids.indexOf(bwG.range) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      e.preventDefault();
+      bwGraphSetRange(ids[i]);
+      seg.querySelector(`[data-range="${ids[i]}"]`).focus();
+    });
+    bwGraphChrome();
+    bwGraphSqm();
+    return true;
+  }
+
+  async function bwGraphSqm() {
+    if (Date.now() - bwG.sqmAt < 300000) return;
+    bwG.sqmAt = Date.now();
+    try {
+      const d = await fetchJSON("/api/sqm");
+      if (d && d.ok) {
+        bwG.sqm = d;
+        if (d.wan && d.wan !== bwG.wan) { bwG.wan = d.wan; bwG.chipsKey = ""; if (bwG.live) bwGraphLive(bwG.live); }
+      }
+    } catch (_) { /* no SQM line */ }
+  }
+
+  function bwGraphSetRange(r) {
+    bwG.range = r;
+    try { localStorage.setItem("tw.bw.range", r); } catch (_) { }
+    bwGraphChrome();
+    bwGraphRender();
+  }
+
+  function bwGraphChrome() {
+    document.querySelectorAll("#bw-range .seg-btn").forEach((b) => {
+      const on = b.dataset.range === bwG.range;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    const sub = document.getElementById("bw-graph-sub");
+    if (sub) sub.textContent = "Download above the line, upload below · " + BW_RANGES[bwG.range].sub;
+  }
+
+  function bwIfaceOrder(names) {
+    const rank = (n) => (n === bwG.wan ? 0 : /^ifb/.test(n) ? 3 : /^(wg|tun|tap)/.test(n) ? 2 : 1);
+    return names.slice().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, undefined, { numeric: true }));
+  }
+
+  function bwColor(name) {
+    const i = bwG.names.indexOf(name);
+    return BW_PALETTE[(i < 0 ? 0 : i) % BW_PALETTE.length];
+  }
+
+  // Live poll (every 3 s): chips with the current rates, and the chart when on Live.
+  function bwGraphLive(d) {
+    bwG.live = d;
+    if (!bwGraphInit()) return;
+    const ifaces = d.interfaces || [];
+    bwG.names = bwIfaceOrder(ifaces.map((i) => i.name));
+    if (!bwG.sel || ![...bwG.sel].some((n) => bwG.names.includes(n))) {
+      bwG.sel = new Set([bwG.names.includes(bwG.wan) ? bwG.wan : bwG.names[0]].filter(Boolean));
+    }
+    if (!bwG.sel.has(bwG.focus)) bwG.focus = [...bwG.sel][0] || "";
+    const key = bwG.names.join(",") + "|" + bwG.wan;
+    const chips = document.getElementById("bw-chips");
+    if (chips && key !== bwG.chipsKey) {
+      bwG.chipsKey = key;
+      TWChart.legend(chips, bwG.names.map((n) => ({
+        id: n, label: n, color: bwColor(n), on: bwG.sel.has(n),
+        title: n === bwG.wan ? "WAN interface" : /^ifb/.test(n) ? "SQM ingress (shaped download)" : "",
+        extra: (n === bwG.wan ? '<span class="bw-chip-tag">WAN</span>' : /^ifb/.test(n) ? '<span class="bw-chip-tag">SQM</span>' : "") +
+          '<span class="bw-chip-dn" aria-label="download">↓ <b>—</b></span><span class="bw-chip-up" aria-label="upload">↑ <b>—</b></span>',
+      })), (id, on, btn) => {
+        if (!on && bwG.sel.size <= 1) { btn.setAttribute("aria-pressed", "true"); return; }
+        if (on) { bwG.sel.add(id); bwG.focus = id; } else { bwG.sel.delete(id); if (bwG.focus === id) bwG.focus = [...bwG.sel][0]; }
+        try {
+          localStorage.setItem("tw.bw.ifaces", JSON.stringify([...bwG.sel]));
+          localStorage.setItem("tw.bw.focus", bwG.focus);
+        } catch (_) { }
+        bwGraphRender();
+      });
+    }
+    ifaces.forEach((i) => {
+      const b = chips && chips.querySelector(`.twc-chip[data-id="${CSS.escape(i.name)}"]`);
+      if (!b) return;
+      b.querySelector(".bw-chip-dn b").textContent = TWChart.fmt.bits(i.rx_bps);
+      b.querySelector(".bw-chip-up b").textContent = TWChart.fmt.bits(i.tx_bps);
+      b.classList.toggle("twc-focus", i.name === bwG.focus && bwG.sel.size > 1);
+    });
+    bwGraphRender();
+  }
+
+  function bwLiveSeries(d) {
+    const step = d.interval || 2;
+    const out = {};
+    (d.interfaces || []).forEach((i) => {
+      const h = i.history || [];
+      out[i.name] = { t: h.map((s) => s[0] - step), dur: h.map(() => step), top: h.map((s) => s[1]), bottom: h.map((s) => s[2]) };
+    });
+    let x1 = 0;
+    Object.values(out).forEach((s) => { if (s.t.length) x1 = Math.max(x1, s.t[s.t.length - 1] + step); });
+    return { series: out, x1: x1 || Date.now() / 1000, span: 600 };
+  }
+
+  async function bwGraphFetch(r) {
+    const c = bwG.cache[r];
+    if ((c && Date.now() - c.at < BW_RANGES[r].ttl) || bwG.busy[r]) return;
+    bwG.busy[r] = true;
+    try {
+      const d = await fetchJSON("/api/bandwidth/history?range=" + encodeURIComponent(r));
+      if (d && d.ok) {
+        bwG.cache[r] = { at: Date.now(), data: d };
+        if (bwG.range === r) bwGraphRender();
+      }
+    } catch (_) { /* keep the last chart */ }
+    finally { bwG.busy[r] = false; }
+  }
+
+  function bwGraphRender() {
+    if (!bwG.chart) return;
+    if (document.querySelector('#view-bandwidth .fw-pane[data-bw-pane="interfaces"]').hidden) return;
+    const r = bwG.range;
+    let src, hist = null;
+    if (r === "live") {
+      if (!bwG.live) return;
+      src = bwLiveSeries(bwG.live);
+    } else {
+      bwGraphFetch(r);
+      const c = bwG.cache[r];
+      if (!c) { bwG.chart.setData(null); bwGraphStrip(null, null); return; }
+      hist = c.data;
+      const series = {};
+      (hist.interfaces || []).forEach((i) => {
+        const p = i.points || [];
+        series[i.name] = { t: p.map((x) => x[0]), dur: p.map((x) => x[1]), top: p.map((x) => x[2]), bottom: p.map((x) => x[3]),
+                           rxBytes: i.rx_bytes, txBytes: i.tx_bytes };
+      });
+      src = { series, x1: hist.now, span: hist.span };
+    }
+    const visible = bwG.names.filter((n) => bwG.sel.has(n) && src.series[n] && src.series[n].t.length);
+    const single = visible.length === 1;
+    const series = visible.map((n) => Object.assign({ id: n, label: n }, src.series[n], single
+      ? { color: "--accent", colorBottom: "--amber" } : { color: bwColor(n), colorBottom: bwColor(n) }));
+    const focus = series.find((s) => s.id === bwG.focus) || series[0];
+    const lines = [], marks = [];
+    let stats = null;
+    if (focus) {
+      stats = bwStats(focus, r);
+      if (stats.p95 > 0) lines.push({ v: stats.p95, side: "top", label: "95th " + TWChart.fmt.bits(stats.p95), color: "--muted", dash: [2, 3] });
+      if (stats.peakI >= 0 && stats.peak > 0) marks.push({ series: focus.id, i: stats.peakI, side: "top", label: "peak " + TWChart.fmt.bits(stats.peak) });
+      const q = bwG.sqm;
+      if (q && q.active && focus.id === q.wan && q.down_mbit) {
+        lines.push({ v: q.down_mbit * 1e6, side: "top", label: "SQM limit " + TWChart.fmt.bits(q.down_mbit * 1e6), color: "--red", dash: [6, 4] });
+        if (q.up_mbit) lines.push({ v: q.up_mbit * 1e6, side: "bottom", label: "SQM limit " + TWChart.fmt.bits(q.up_mbit * 1e6), color: "--red", dash: [6, 4] });
+      }
+    }
+    bwG.view = { series, x0: src.x1 - src.span, x1: src.x1, lines, marks };
+    bwG.chart.setData(series.length ? bwG.view : null);
+    let coarse = "";
+    if (focus && r === "7d") {
+      const k = focus.dur.findIndex((d) => d <= 3600);
+      if (k > 0) coarse = `Before ${TWChart.fmt.day(focus.t[k])} ${TWChart.fmt.clock(focus.t[k])}: daily averages (vnstat keeps hourly data for 4 days)`;
+    }
+    bwGraphStrip(focus ? Object.assign({ name: focus.id, color: single ? "--accent" : focus.color }, stats) : null, hist, coarse);
+  }
+
+  function bwStats(s, r) {
+    let peak = -1, peakI = -1, rxB = 0, txB = 0, secs = 0;
+    s.top.forEach((v, i) => {
+      if (v > peak) { peak = v; peakI = i; }
+      rxB += (v * s.dur[i]) / 8; txB += (s.bottom[i] * s.dur[i]) / 8; secs += s.dur[i];
+    });
+    if (r !== "live" && s.rxBytes != null) { rxB = s.rxBytes; txB = s.txBytes; }
+    return {
+      peak, peakI, peakT: peakI >= 0 ? s.t[peakI] : null, peakDur: peakI >= 0 ? s.dur[peakI] : 0,
+      p95: TWChart.math.percentile(s.top, 95) || 0, rxB, txB,
+      avgDn: secs ? (rxB * 8) / secs : 0, avgUp: secs ? (txB * 8) / secs : 0,
+    };
+  }
+
+  function bwGraphStrip(st, hist, coarse) {
+    const el = document.getElementById("bw-strip");
+    if (!el) return;
+    const f = TWChart.fmt;
+    let html = "";
+    if (st) {
+      html += `<span class="twc-strip-name"><i style="--c:var(${esc(st.color)})"></i><span class="mono">${esc(st.name)}</span> · ${esc(BW_RANGES[bwG.range].word)}</span>` +
+        `<span>total <span class="bw-dn">↓ <b>${esc(f.bytes(st.rxB))}</b></span> <span class="bw-up">↑ <b>${esc(f.bytes(st.txB))}</b></span></span>` +
+        `<span>avg <span class="bw-dn">↓ <b>${esc(f.bits(st.avgDn))}</b></span> <span class="bw-up">↑ <b>${esc(f.bits(st.avgUp))}</b></span></span>` +
+        (st.peak > 0 ? `<span>peak <span class="bw-dn">↓ <b>${esc(f.bits(st.peak))}</b></span> <span class="muted">${esc(f.span(st.peakT, st.peakDur))}</span></span>` : "") +
+        (st.p95 > 0 ? `<span>95th <span class="bw-dn">↓ <b>${esc(f.bits(st.p95))}</b></span></span>` : "");
+    }
+    const notes = coarse ? [coarse] : [];
+    if (bwG.range !== "live" && hist) {
+      if (hist.available === false) notes.push(`Long ranges need vnstat: ${hist.error || "not available"}`);
+      else {
+        const have = new Set((hist.interfaces || []).map((i) => i.name));
+        const miss = bwG.names.filter((n) => bwG.sel.has(n) && !have.has(n));
+        if (miss.length) notes.push(`No history yet for ${miss.join(", ")} — added to vnstat, data appears within an hour`);
+      }
+    }
+    if (notes.length) html += `<span class="twc-strip-note">${esc(notes.join(" · "))}</span>`;
+    if (!html && bwG.range !== "live" && !hist) html = '<span class="muted">Loading history…</span>';
+    el.innerHTML = html;
+  }
+
+  function bwGraphTip(i, plain) {
+    const v = bwG.view;
+    if (!v || !v.series.length) return "";
+    const prim = v.series[0];
+    if (i < 0 || i >= prim.t.length) return "";
+    const time = prim.t[i] + prim.dur[i] / 2;
+    const f = TWChart.fmt;
+    const when = f.span(prim.t[i], prim.dur[i]);
+    const rows = [];
+    v.series.forEach((s) => {
+      const k = TWChart.math.at(s, time);
+      if (k >= 0) rows.push([s, s.top[k], s.bottom[k]]);
+    });
+    if (plain) return `${when}: ` + rows.map(([s, dn, up]) => `${s.label} down ${f.bits(dn)}, up ${f.bits(up)}`).join("; ");
+    return `<div class="twc-tip-h">${esc(when)}</div>` + rows.map(([s, dn, up]) =>
+      `<div class="twc-tip-row bw-tip-row"><i style="--c:var(${esc(v.series.length === 1 ? "--accent" : s.color)})"></i><span class="mono">${esc(s.label)}</span>` +
+      `<b class="bw-dn">↓ ${esc(f.bits(dn))}</b><b class="bw-up">↑ ${esc(f.bits(up))}</b></div>`).join("");
+  }
+
   function renderBandwidth(d) {
     if (!d.ok) {
       showBanner(true, d.error || "Bandwidth stats unavailable");
@@ -10395,36 +10575,7 @@
     els.bwWindow.textContent = formatDuration(d.max_samples * d.interval);
     els.bwSamples.textContent = formatNumber(d.max_samples);
 
-    const maxBps = ifaces.reduce((m, i) => {
-      for (const s of i.history) {
-        if (s[1] > m) m = s[1];
-        if (s[2] > m) m = s[2];
-      }
-      return m;
-    }, 1);
-
-    els.bwCharts.innerHTML = ifaces.map((i) => `
-      <div class="card bw-card">
-        <div class="bw-head card-head card-head-ico">
-          <span class="card-head-ico" aria-hidden="true">${cardIconSvg("Network Interfaces")}</span>
-          <div class="card-head-copy">
-            <h2 class="mono">${esc(i.name)}</h2>
-            <span class="muted">Interface throughput</span>
-          </div>
-          <div class="bw-rates">
-            <div class="bw-dn"><span>Down</span><b>${formatBits(i.rx_bps)}</b></div>
-            <div class="bw-up"><span>Up</span><b>${formatBits(i.tx_bps)}</b></div>
-          </div>
-        </div>
-        <div class="bw-canvas-wrap"><canvas class="bw-canvas" data-iface="${esc(i.name)}"></canvas></div>
-      </div>`).join("");
-
-    requestAnimationFrame(() => {
-      ifaces.forEach((i) => {
-        const cv = els.bwCharts.querySelector(`canvas[data-iface="${CSS.escape(i.name)}"]`);
-        if (cv) drawBandwidth(cv, i.history, maxBps);
-      });
-    });
+    bwGraphLive(d);
 
     const clients = d.clients || [];
     els.bwClientsEmpty.hidden = clients.length > 0;

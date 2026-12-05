@@ -1724,11 +1724,18 @@
             <span class="sec-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></svg></span>
             <div class="sec-head-copy">
               <h2>Hits Over Time</h2>
-              <span class="muted">Last 10 minutes · 10s buckets · hover for detail</span>
+              <span class="muted" id="sec-chart-sub">Last 10 minutes · 10 s buckets</span>
             </div>
-            <span class="sec-chip sec-chip-live">live</span>
+            <span class="sec-chip sec-chip-live" id="sec-chart-live">live</span>
+            <div class="seg-btns twc-range" id="sec-range" role="radiogroup" aria-label="Time range">
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-range="live">Live</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="1h">1 h</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="24h">24 h</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="7d">7 d</button>
+            </div>
           </div>
-          <div class="bw-canvas-wrap"><canvas id="sec-chart" class="bw-canvas"></canvas></div>
+          <div id="sec-legend" class="twc-legend sec-legend" aria-label="Sources (toggle)"></div>
+          <div class="twc-wrap"><div id="sec-graph" class="twc-host sec-graph"></div></div>
         </div>
 
       </div>
@@ -2549,7 +2556,25 @@
 
       <!-- ── Pane: Interfaces ─────────────────────────────────────────── -->
       <div class="fw-pane" data-bw-pane="interfaces">
-      <div id="bw-charts"></div>
+      <div class="card bw-graph-card" id="bw-graph-card">
+        <div class="card-head card-head-ico bw-graph-head">
+          <span class="card-head-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></svg></span>
+          <div class="card-head-copy">
+            <h2>Interface throughput</h2>
+            <span class="muted" id="bw-graph-sub">Download above the line, upload below · last 10 minutes</span>
+          </div>
+          <div class="seg-btns twc-range" id="bw-range" role="radiogroup" aria-label="Time range">
+            <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-range="live">Live</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="1h">1 h</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="24h">24 h</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="7d">7 d</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="30d">30 d</button>
+          </div>
+        </div>
+        <div id="bw-chips" class="twc-legend bw-chips" aria-label="Interfaces (toggle to compare)"></div>
+        <div class="twc-wrap"><div id="bw-graph" class="twc-host bw-graph"></div></div>
+        <div class="twc-strip" id="bw-strip" aria-live="polite"></div>
+      </div>
       </div>
       <!-- ── Pane: Top Downloaders ────────────────────────────────────── -->
       <div class="fw-pane" data-bw-pane="top" hidden>
@@ -4276,6 +4301,7 @@
 <script src="/scripts/https-settings.js?v=202612051347"></script>
 <script src="/scripts/devices.js?v=202612051347"></script>
 <script src="/scripts/suricata-suppress.js?v=202612051347"></script>
+<script src="/scripts/twchart.js?v=202612051500"></script>
 <script src="/scripts/dashboard.js?v=202612051347"></script>
 <script src="/scripts/enhance.js?v=202612051347"></script>
 <script src="/scripts/netmap.js?v=202612051347"></script>

@@ -178,6 +178,39 @@ NOTE_EXEMPT = {
 LEGACY_DIALOG = ("vlan-modal", "wg-modal-actions", "fw-modal-actions")
 
 
+def graph_checks(t, html, dash):
+    """Phase C graphs (3.5.0): one shared chart module, used by both charts."""
+    ids = t.ids
+    tw = read(os.path.join(ROOT, "www", "scripts", "twchart.js"))
+    m_tw = re.search(r'<script src="/scripts/twchart\.js\?v=\d{12}"></script>', html)
+    m_dash = re.search(r'<script src="/scripts/dashboard\.js\?v=\d{12}"></script>', html)
+    check(m_tw and m_dash and m_tw.start() < m_dash.start(), "index.html: twchart.js (cache-busted) loads before dashboard.js")
+    check(not re.search(r"(?i)\b(https?:)?//[a-z0-9.-]+\.[a-z]{2,}", re.sub(r"(?m)^\s*(//|/\*|\*).*$", "", tw)),
+          "twchart.js: no external URLs")
+    check(not re.search(r"\brequire\(|\bimport\s*[(\w{*]|createElement\([\"']script|fetch\(", tw),
+          "twchart.js: no imports, script injection or requests")
+    check(re.search(r"else root\.TWChart = api;", tw) and len(re.findall(r"\b(window|self|globalThis)\.\w+\s*=", tw)) == 0,
+          "twchart.js: one namespace (TWChart), no other globals")
+    for feat, pat in (("ResizeObserver", r"new ResizeObserver"), ("devicePixelRatio", r"devicePixelRatio"),
+                      ("theme variables", r"getPropertyValue\("), ("theme change", r"new MutationObserver\(themeChanged\)"),
+                      ("reduced motion", r"prefers-reduced-motion"), ("keyboard", r'e\.key === "ArrowLeft"'),
+                      ("aria-live", r'"aria-live", "polite"')):
+        check(re.search(pat, tw), "twchart.js: %s" % feat)
+    for hid in ("bw-graph", "sec-graph"):
+        check(hid in ids and "twc-host" in ids[hid].cls(), "index.html: #%s chart host" % hid)
+    check('TWChart.create(host, {\n      kind: "mirror"' in dash and 'TWChart.create(host, {\n      kind: "stack"' in dash,
+          "dashboard.js: both charts are TWChart charts (mirror + stack)")
+    check("bw-charts" not in html and "bwCharts" not in dash and "drawSecurityChart" not in dash and 'id="sec-chart"' not in html,
+          "old per-interface canvases and the old hits canvas are gone")
+    for seg, rng in (("bw-range", ["live", "1h", "24h", "7d", "30d"]), ("sec-range", ["live", "1h", "24h", "7d"])):
+        node = ids.get(seg)
+        got = [n.attrs.get("data-range") for n in (node.walk() if node else []) if n.attrs.get("data-range")]
+        check(node is not None and "seg-btns" in node.cls() and node.attrs.get("role") == "radiogroup" and got == rng,
+              "#%s: range tabs %r" % (seg, got))
+    check("/api/bandwidth/history?range=" in dash and "/api/security/hits?range=" in dash, "dashboard.js: history endpoints")
+    check('".twc-chip"' in read(os.path.join(ROOT, "www", "scripts", "buttons.js")), "buttons.js: chart chips are not buttons")
+
+
 def consistency_checks(t, html):
     nodes = list(t.root.walk())
     # controls
@@ -746,6 +779,7 @@ def main():
                   "/scripts/community-settings.js", "/scripts/enhance.js"):
         check(re.search(re.escape(asset) + r"\?v=\d{12}\"", html), "index.html: %s has a ?v= cache-buster" % asset)
 
+    graph_checks(t, html, dash)
     consistency_checks(t, html)
 
     print("ui_structure_check: %d passed, %d failed" % (PASS, FAIL))

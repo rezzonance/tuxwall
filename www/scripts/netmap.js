@@ -808,6 +808,16 @@
     document.addEventListener("click", function (e) {
       if (e.target.closest && e.target.closest('#sec-subtabs [data-sec-pane="timeline"]')) { tlLastLoad = 0; kick(); }
     });
+    // Security > Hits over time: a clicked bucket opens the timeline on its
+    // source (all severities; not saved as the user's own filter).
+    document.addEventListener("tw:timeline-focus", function (e) {
+      var src = e.detail && e.detail.src;
+      if (!SOURCES.some(function (s) { return s.id === src; })) return;
+      tl.src = {}; tl.src[src] = true;
+      tl.sev = {};
+      renderTl();
+      tlLastLoad = 0; kick();
+    });
     document.addEventListener("visibilitychange", kick);
     var gate = document.getElementById("login-gate");
     if (gate) new MutationObserver(kick).observe(gate, { attributes: true, attributeFilter: ["hidden"] });
