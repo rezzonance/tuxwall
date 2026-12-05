@@ -1324,14 +1324,14 @@ body.light-theme .topbar {
 #view-backups .bk-grid > .bk-card { align-self: stretch; }
 #view-backups .bk-card > .bk-foot { margin-top: auto; }
 #view-backups .bl-note.bk-about { margin: 18px 0 0; }
+#view-backups .bk-form > .bl-note.bk-tip { margin: 12px 0 0; }
+#view-backups .card > .bl-note.bk-tip { margin: 0 14px 14px; }
+#view-backups .bl-note.bk-tip code { font-size: 11px; }
 
 /* Generic body text inside the cards */
 #view-backups .card > p.bk-text,
 #view-backups .bk-form > p.bk-text { margin: 0; padding: 12px 14px 0; font-size: 12.5px; line-height: 1.6; color: color-mix(in srgb, var(--text) 82%, var(--muted)); }
 #view-backups .bk-form > p.bk-text { padding: 0 0 12px; }
-#view-backups .bk-form > p.bk-note { padding: 12px 0 0; font-size: 12px; color: var(--muted); }
-#view-backups .card > p.bk-note { padding: 0 14px 14px; font-size: 12px; color: var(--muted); }
-#view-backups p.bk-note code { font-size: 11px; }
 #view-backups .card > p.bk-text:last-child { padding-bottom: 14px; }
 #view-backups .card > p.bk-text:empty { display: none; }
 #view-backups .bk-hint { font-size: 12px; }

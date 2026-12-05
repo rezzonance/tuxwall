@@ -592,3 +592,27 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   .modal-box { animation: none !important; }
   input.tw-toggle, input.tw-check { transition: none; }
 }
+
+/* --- Notes: compact size of the one note component (.bl-note) ----------- */
+.bl-note.bl-note-sm { padding: 8px 12px 8px 16px; line-height: 1.6; }
+.bl-note.bw-hint { margin: 18px 0 0; }
+
+/* The boxed info note (.vl-info, .if-vl-info) takes the .bl-note look; its
+   own size and text colour stay (readability, no height change). */
+.vl-info, .if-vl-info {
+  position: relative;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, transparent) 0%, color-mix(in srgb, var(--accent) 4%, transparent) 100%);
+  border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--accent) 6%, transparent), inset 0 1px 0 rgba(255, 255, 255, .03);
+}
+.vl-info::before, .if-vl-info::before {
+  content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 30%, transparent) 100%);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 35%, transparent);
+  pointer-events: none;
+}
+
+/* Compact empty state: same text treatment as .empty, the old row height, no glyph */
+.empty.empty-sm { padding: 24px 16px; }
+.empty.empty-sm::before { display: none; }

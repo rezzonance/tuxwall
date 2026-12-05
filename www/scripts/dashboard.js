@@ -1129,14 +1129,14 @@
       renderReservations(data.reservations || []);
     } catch (err) {
       document.getElementById("res-body").innerHTML =
-        `<tr><td colspan="6" class="muted" style="text-align:center;padding:1.5rem">Error: ${esc(err.message)}</td></tr>`;
+        `<tr><td colspan="6" class="empty empty-sm">Error: ${esc(err.message)}</td></tr>`;
     }
   }
 
   function renderReservations(reservations) {
     const tbody = document.getElementById("res-body");
     if (!reservations.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:1.5rem">No static reservations configured</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="empty empty-sm">No static reservations configured</td></tr>`;
       return;
     }
 
@@ -1638,7 +1638,7 @@
       return hay.includes(q);
     });
     if (!rows.length) {
-      els.fwRulesBody.innerHTML = `<tr><td colspan="9" class="muted" style="text-align:center;padding:1.5rem">${rules.length ? "No rules match the current filter." : "No firewall rules configured."}</td></tr>`;
+      els.fwRulesBody.innerHTML = `<tr><td colspan="9" class="empty empty-sm">${rules.length ? "No rules match the current filter." : "No firewall rules configured."}</td></tr>`;
       return;
     }
     els.fwRulesBody.innerHTML = rows.map((r) => {
@@ -1706,7 +1706,7 @@
         <td>${formatNumber(s.count)}</td>
         <td><div class="bar"><div class="bar-fill bar-fill-err" style="width:${Math.round(s.count / srcMax * 100)}%"></div></div></td>
         <td>${actBtn("ban", "Block this source with a deny rule", `data-ip="${esc(s.ip)}"`, "fw-block-src")}</td>
-      </tr>`).join("") || `<tr><td colspan="4" class="muted" style="text-align:center;padding:1.5rem">No blocked sources in the recent log window</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="4" class="empty empty-sm">No blocked sources in the recent log window</td></tr>`;
 
     const portMax = (d.traffic.top_ports && d.traffic.top_ports[0])
       ? d.traffic.top_ports[0].count : 1;
@@ -1715,7 +1715,7 @@
         <td class="mono">${esc(p.port)}</td>
         <td>${formatNumber(p.count)}</td>
         <td><div class="bar"><div class="bar-fill bar-fill-err" style="width:${Math.round(p.count / portMax * 100)}%"></div></div></td>
-      </tr>`).join("") || `<tr><td colspan="3" class="muted" style="text-align:center;padding:1.5rem">No blocked ports in the recent log window</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="3" class="empty empty-sm">No blocked ports in the recent log window</td></tr>`;
 
     els.fwEventsBody.innerHTML = (d.traffic.recent || []).map((e) => `
       <tr>
@@ -1726,7 +1726,7 @@
         <td class="mono">${esc(e.dst)}</td>
         <td class="mono">${esc(e.dpt ? e.dpt + "/" + e.proto : e.proto || "—")}</td>
         <td>${e.action === "BLOCK" && e.src ? actBtn("ban", "Block this source with a deny rule", `data-ip="${esc(e.src)}"`, "fw-block-src") : ""}</td>
-      </tr>`).join("") || `<tr><td colspan="7" class="muted" style="text-align:center;padding:1.5rem">No recent events</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="7" class="empty empty-sm">No recent events</td></tr>`;
   }
 
   function renderFirewall(d) {
@@ -1771,7 +1771,7 @@
       const tbody = document.querySelector("#pf-table tbody");
       const rules = pfData.rules || [];
       if (!rules.length) {
-        tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:1.5rem">No port forwarding rules configured</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="empty empty-sm">No port forwarding rules configured</td></tr>`;
         return;
       }
       tbody.innerHTML = rules.map(r => {
@@ -1868,7 +1868,7 @@
       const tbody = document.querySelector("#dmz-table tbody");
 
       if (!clients.length) {
-        tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:1.5rem">No DHCP clients found</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="empty empty-sm">No DHCP clients found</td></tr>`;
         return;
       }
 

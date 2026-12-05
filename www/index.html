@@ -2942,7 +2942,7 @@
       </div>
       </div>
 
-      <p class="muted bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>
+      <p class="muted bl-note bl-note-sm bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>
     </section>
     <section id="view-system" class="view" hidden>
 
@@ -3209,7 +3209,7 @@
           <button class="btn" id="alerts-test" type="button">Send test</button>
           <span class="muted" id="alerts-msg" role="status" aria-live="polite"></span>
         </div>
-        <p class="muted alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message. A web server outage is sent as a push only: the dashboard itself is unreachable while nginx is down.</p>
+        <p class="muted bl-note bl-note-sm alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message. A web server outage is sent as a push only: the dashboard itself is unreachable while nginx is down.</p>
       </div>
 
       <div class="card card-wide svc-card sys-alerts-cfg" id="dev-alerts-card" data-state="idle" hidden>
@@ -3242,7 +3242,7 @@
           <button class="btn btn-primary" id="dev-al-save" type="button">Save device alerts</button>
           <span class="muted" id="dev-al-msg" role="status" aria-live="polite"></span>
         </div>
-        <p class="muted alerts-note">Device alerts use the notification channels above (they need "Send external notifications") but not its minimum severity. At most 10 detection alerts per hour; the same finding is announced once a day unless it gets worse. "Mark as expected" on a finding stops its alerts.</p>
+        <p class="muted bl-note bl-note-sm alerts-note">Device alerts use the notification channels above (they need "Send external notifications") but not its minimum severity. At most 10 detection alerts per hour; the same finding is announced once a day unless it gets worse. "Mark as expected" on a finding stops its alerts.</p>
       </div>
 
       <div class="card card-wide svc-card trip-hist-card sys-alerts-cfg sys-atypes-card" id="sys-atypes-card" data-state="idle">
@@ -3270,7 +3270,7 @@
             <tbody id="sys-atypes-body"><tr><td colspan="3" class="empty">Loading &hellip;</td></tr></tbody>
           </table>
         </div>
-        <p class="muted alerts-note"><b>Push + dashboard</b>: the alert opens in the bell and here and is pushed through the channels above (alerts under the minimum severity are not pushed). <b>Dashboard only</b>: it opens in the bell and here, without a push. <b>Off</b>: the router does not raise it at all; an open one closes without a push. Some safety alerts can be kept off the phone but not switched off. Installed plugins add their own alerts; a plugin's alerts are listed while it is installed and enabled. The checks run every 30 seconds.</p>
+        <p class="muted bl-note bl-note-sm alerts-note"><b>Push + dashboard</b>: the alert opens in the bell and here and is pushed through the channels above (alerts under the minimum severity are not pushed). <b>Dashboard only</b>: it opens in the bell and here, without a push. <b>Off</b>: the router does not raise it at all; an open one closes without a push. Some safety alerts can be kept off the phone but not switched off. Installed plugins add their own alerts; a plugin's alerts are listed while it is installed and enabled. The checks run every 30 seconds.</p>
       </div>
       </div>
       </div>
@@ -3590,7 +3590,7 @@
                 </div>
                 <label class="fw-switch"><input type="checkbox" id="bk-usb-after" aria-labelledby="bk-usb-after-label"><span class="fw-switch-slider"></span></label>
               </div>
-              <p class="bk-text bk-note">Scheduled runs never overlap a manual one. If the router is off at that time, the backup runs once shortly after it starts again. A failed run opens an incident (and sends an alert, if alerts are set up).</p>
+              <p class="bl-note bl-note-sm bk-tip">Scheduled runs never overlap a manual one. If the router is off at that time, the backup runs once shortly after it starts again. A failed run opens an incident (and sends an alert, if alerts are set up).</p>
             </div>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-sched-status" id="bk-sched-status" aria-live="polite"></span>
@@ -3620,7 +3620,7 @@
             </div>
             <dl class="bk-kv" id="bk-usb-status" aria-live="polite"><dt>Stick</dt><dd>Checking…</dd></dl>
             <div class="table-wrap bk-usb-files" id="bk-usb-files" hidden></div>
-            <p class="bk-text bk-note">The latest backup (encrypted when a passphrase is set) is copied into <code>tuxwall-backups/</code> with a <code>.sha256</code> file, read back to verify, then the stick is unmounted. The newest 10 copies are kept there.</p>
+            <p class="bl-note bl-note-sm bk-tip">The latest backup (encrypted when a passphrase is set) is copied into <code>tuxwall-backups/</code> with a <code>.sha256</code> file, read back to verify, then the stick is unmounted. The newest 10 copies are kept there.</p>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-hint">Never formatted; other files on it are left alone</span>
               <span class="toolbar-spacer"></span>
@@ -3643,7 +3643,7 @@
                 <label class="fw-field"><span>Repeat passphrase</span>
                   <input type="password" id="bk-enc-pw2" autocomplete="new-password" maxlength="512"></label>
               </div>
-              <p class="bk-text bk-note">Stored root-only in <code>/etc/tuxwall/backup-passphrase</code> and never put in a backup. Archives on this router stay unencrypted (root-only) so browsing and restoring keep working. Decrypt elsewhere with <code>gpg -d file.tar.gz.gpg &gt; file.tar.gz</code>.</p>
+              <p class="bl-note bl-note-sm bk-tip">Stored root-only in <code>/etc/tuxwall/backup-passphrase</code> and never put in a backup. Archives on this router stay unencrypted (root-only) so browsing and restoring keep working. Decrypt elsewhere with <code>gpg -d file.tar.gz.gpg &gt; file.tar.gz</code>.</p>
             </form>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-hint">Never shown again — keep it in your password manager</span>
@@ -3725,7 +3725,7 @@
                 <label class="fw-field"><span>Warn when the newest backup is older than (days)</span>
                   <input type="number" id="bk-stale-days" min="1" max="90" step="1" value="8"></label>
               </div>
-              <p class="bk-text bk-note">The sidebar badge, the Overview backup tile and the incident check all use this one value. A failed backup raises an incident right away, whatever its age.</p>
+              <p class="bl-note bl-note-sm bk-tip">The sidebar badge, the Overview backup tile and the incident check all use this one value. A failed backup raises an incident right away, whatever its age.</p>
             </div>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-hint" id="bk-stale-status"></span>

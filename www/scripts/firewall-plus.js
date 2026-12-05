@@ -203,7 +203,7 @@
       if (!empty) {
         empty = document.createElement("tr");
         empty.className = "fwp-empty";
-        empty.innerHTML = '<td colspan="9" class="muted" style="text-align:center;padding:1.2rem">No rules in this group.</td>';
+        empty.innerHTML = '<td colspan="9" class="empty empty-sm">No rules in this group.</td>';
         tbody.appendChild(empty);
       }
     } else if (empty) {
@@ -294,7 +294,7 @@
         '<button type="button" class="btn btn-sm" disabled title="Restore of the legacy raw baseline is disabled">Restore</button></td></tr>');
     }
     body.innerHTML = rows.length ? rows.join("") :
-      '<tr><td colspan="5" class="muted" style="text-align:center;padding:1rem">No snapshots yet. Use “Snapshot now”.</td></tr>';
+      '<tr><td colspan="5" class="empty empty-sm">No snapshots yet. Use “Snapshot now”.</td></tr>';
   }
   function load() {
     if (state.loading) return;
