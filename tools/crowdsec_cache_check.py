@@ -46,7 +46,10 @@ def check(cond, name):
         print("FAIL:", name)
 
 
-def wait_for(pred, timeout=5.0):
+# Generous upper bounds: they only matter when something is wrong, and shared
+# CI runners can stall a thread for seconds. Ordering is enforced with events
+# and conditions, not sleeps.
+def wait_for(pred, timeout=15.0):
     end = time.time() + timeout
     while time.time() < end:
         if pred():
@@ -142,12 +145,13 @@ def t_swr_cache():
     # soft invalidation while a cold build runs: stored, but stale
     gate.clear()
     c4 = A._SwrCache("t4", 30.0, build)
+    n0 = len(calls)
     th = threading.Thread(target=c4.get)
     th.start()
-    time.sleep(0.05)
+    check(wait_for(lambda: len(calls) > n0), "cold build started")    # mark_stale must land mid-build
     c4.mark_stale()
     gate.set()
-    th.join(5)
+    th.join(15)
     check(c4.peek()[0] is not None and c4.peek()[1] == 0.0, "mark_stale during a cold build: value kept as stale")
     gate.set()
 
@@ -159,10 +163,11 @@ def t_swr_cache():
     ths = [threading.Thread(target=lambda: got.append(c3.get())) for _ in range(8)]
     for th in ths:
         th.start()
+    wait_for(lambda: len(calls) >= 1)
     time.sleep(0.1)
     gate.set()
     for th in ths:
-        th.join(5)
+        th.join(15)
     check(len(calls) == 1 and len(got) == 8 and all(g is got[0] for g in got),
           "8 concurrent cold readers -> 1 build (%d)" % len(calls))
 
@@ -226,7 +231,9 @@ def t_panel_background_and_invalidation():
     outs = [A.build_crowdsec() for _ in range(10)]
     dt = time.time() - t0
     check(wait_for(lambda: FAKE.fetches == 2), "the next read starts a decisions refresh")
-    check(all(o.get("ok") and o["active_count"] == FAKE.n for o in outs) and dt < 1.0,
+    # the refresh is gated (blocks up to 10 s): a read waiting for it would take
+    # that long; 3 s only bounds a slow runner
+    check(all(o.get("ok") and o["active_count"] == FAKE.n for o in outs) and dt < 3.0,
           "panel served from the stale snapshot while the refresh runs (%.2fs)" % dt)
     check(FAKE.fetches == 2, "one decisions refresh in flight (%d)" % FAKE.fetches)
     FAKE.n = 320
@@ -288,14 +295,16 @@ def t_summary_http():
     FAKE.fail = False
 
 
-def abort_request(path):
-    """GET path, then reset the connection before the answer is written."""
+def abort_request(path, entered):
+    """GET path, then reset the connection before the answer is written:
+    the reset is sent once the handler is running (entered is set), so the
+    request line was read - a reset that beats the read is an idle reset."""
     tag = "abort-%d" % len(LOG)
     s = socket.create_connection(("127.0.0.1", H.port))
     req = ("GET %s HTTP/1.1\r\nHost: x\r\nCookie: %s=%s\r\n%s: %s\r\n\r\n"
            % (path, A.SESSION_COOKIE, H.session("viewer"), api_harness.REQ_HEADER, tag))
     s.sendall(req.encode())
-    time.sleep(0.1)
+    check(entered.wait(15), "handler reached for %s" % path)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     s.close()
     return tag
@@ -303,19 +312,20 @@ def abort_request(path):
 
 def t_client_abort():
     released = threading.Event()
+    entered = threading.Event()
     served = []
     real = A.build_crowdsec
 
     def slow_big():
-        released.wait(10)
+        entered.set()
+        released.wait(15)
         served.append(1)
         return {"ok": True, "decisions": ["x" * 200] * 40000}    # ~8 MB
 
     A.build_crowdsec = slow_big
     try:
         LOG.clear()
-        tag = abort_request("/api/crowdsec?x=1")
-        time.sleep(0.1)
+        tag = abort_request("/api/crowdsec?x=1", entered)
         released.set()
         check(wait_for(lambda: any("client closed" in x for x in LOG)), "client abort logged (%r)" % LOG[-3:])
         notes = [x for x in LOG if "client closed" in x]
@@ -324,11 +334,12 @@ def t_client_abort():
         time.sleep(0.2)
         check(tag not in H._traces, "no traceback for a client abort")
         released.clear()
-        tag2 = abort_request("/api/crowdsec")
-        time.sleep(0.1)
+        entered.clear()
+        tag2 = abort_request("/api/crowdsec", entered)
         released.set()
         wait_for(lambda: len(served) == 2)
-        time.sleep(0.3)
+        wait_for(lambda: (A._CLIENT_ABORT_LOG.get("/api/crowdsec") or [0, 0])[1] >= 1)
+        time.sleep(0.2)
         check(len([x for x in LOG if "client closed" in x]) == 1, "second abort on the same path muted")
         check(tag2 not in H._traces, "no traceback for the second abort")
         ent = A._CLIENT_ABORT_LOG.get("/api/crowdsec")
@@ -338,7 +349,7 @@ def t_client_abort():
         s = socket.create_connection(("127.0.0.1", H.port))
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         s.close()
-        time.sleep(0.2)
+        time.sleep(0.3)
         check(not LOG, "idle connection reset: nothing logged")
 
         # a real handler error still produces its traceback
