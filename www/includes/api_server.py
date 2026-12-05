@@ -12257,21 +12257,8 @@ def build_bandwidth():
     clients_error = ""
     traffic = get_client_traffic()
     if traffic is not None:
-        try:
-            leases = build_leases().get("leases", [])
-        except Exception:
-            leases = []
-        lease_map = {l["ip"]: l for l in leases if l.get("ip")}
-        # Only list clients that hold a lease AND answer on the LAN right now,
-        # so dead/offline clients drop out of the sets and the page.
-        active_map = {}
-        for ip, lease in lease_map.items():
-            try:
-                online = arp_online(ip)
-            except Exception:
-                online = True
-            if online:
-                active_map[ip] = lease
+        active_map = _bw_client_targets()
+        get_client_usage().set_targets(active_map)
         try:
             sync_client_traffic_clients(list(active_map))
         except Exception as exc:
@@ -12566,6 +12553,9 @@ class ClientTrafficMonitor:
         self.last = {}
         self.running = False
         self.thread = None
+        # on_delta(now, [(ip, rx bytes, tx bytes, seconds)]) after each tick
+        # (Bandwidth > Top Downloaders history); resets never produce a delta
+        self.on_delta = None
 
     @staticmethod
     def _read():
@@ -12587,9 +12577,10 @@ class ClientTrafficMonitor:
                 result.setdefault(match.group(1), {})[direction] = int(match.group(2))
         return result
 
-    def _tick(self):
-        now = time.time()
-        current = self._read()
+    def _tick(self, now=None, current=None):
+        now = time.time() if now is None else now
+        current = self._read() if current is None else current
+        deltas = []
         with self.lock:
             for ip, counts in current.items():
                 prev = self.last.get(ip)
@@ -12607,11 +12598,19 @@ class ClientTrafficMonitor:
                         tot = self.totals.setdefault(ip, {"rx": 0, "tx": 0})
                         tot["rx"] += rx - prev["rx"]
                         tot["tx"] += tx - prev["tx"]
+                        if rx > prev["rx"] or tx > prev["tx"]:
+                            deltas.append((ip, rx - prev["rx"], tx - prev["tx"], dt))
                 self.last[ip] = {"t": now, "rx": rx, "tx": tx}
-            for gone in set(self.rates) - set(current):
+            for gone in set(self.last) - set(current):
                 self.rates.pop(gone, None)
                 self.totals.pop(gone, None)
                 self.last.pop(gone, None)
+        cb = self.on_delta
+        if cb is not None and deltas:
+            try:
+                cb(now, deltas)
+            except Exception as exc:
+                print("[bw-clients] feed failed: %r" % (exc,), flush=True)
 
     def start(self):
         if self.running:
@@ -12646,9 +12645,454 @@ def get_client_traffic():
             if _CLIENT_TRAFFIC_ERROR:
                 return None
             monitor = ClientTrafficMonitor()
+            monitor.on_delta = _client_usage_feed
             monitor.start()
             _CLIENT_TRAFFIC = monitor
         return _CLIENT_TRAFFIC
+
+
+def _bw_client_targets(now=None):
+    """{ip: {"hostname", "mac"}} of the clients the per-client counters
+    follow: leases that answer on the LAN right now (dead/offline clients
+    drop out of the sets and the page) and WireGuard peers with a recent
+    handshake (their /32 addresses, named like the peer); never the
+    router's own addresses."""
+    now = time.time() if now is None else now
+    try:
+        leases = build_leases().get("leases", [])
+    except Exception:
+        leases = []
+    own = _host_ipv4_addrs()
+    active = {}
+    for lease in leases:
+        ip = lease.get("ip")
+        if not ip or not IPV4_RE.match(ip) or ip in own:
+            continue
+        try:
+            online = arp_online(ip)
+        except Exception:
+            online = True
+        if online:
+            active[ip] = lease
+    try:
+        peers = _devices_wg_peers()
+    except Exception:
+        peers = []
+    for p in peers:
+        if not isinstance(p, dict) or int(p.get("last_handshake") or 0) < now - BW_WG_HANDSHAKE_FRESH:
+            continue
+        for a in p.get("allowed_ips") or []:
+            a = str(a)
+            ip = a[:-3] if a.endswith("/32") else a
+            if IPV4_RE.match(ip) and ip not in active and ip not in own:
+                active[ip] = {"ip": ip, "hostname": str(p.get("name") or "")[:64], "mac": "", "vpn": True}
+    return active
+
+
+# --- Bandwidth > Top Downloaders: per-device history (3.5.0) -------------
+# The per-client counters above (nftables sets, 2 s ticks) feed byte deltas
+# per device - key: the lease's MAC, else "ip:<address>" (VPN peers, leases
+# without a MAC). Buckets [rx bytes, tx bytes, peak rx B/s, peak tx B/s]
+# (peak = the highest 2 s rate in the bucket): 30 s for 10 min (memory),
+# 5 min for 24 h and 1 h for 7 d. The 5 min and 1 h buckets persist in
+# BW_CLIENTS_FILE (root 0600, atomic replace, saved every 2 min and before a
+# reload; only non-empty buckets, bytes in KiB: ~100-300 KB for a busy home
+# network); a corrupt or foreign file is ignored. At most BW_CLIENTS_MAX
+# devices (the least recently active one makes room for a new one); devices
+# silent for 7 days are dropped. A sync thread keeps the counted address set
+# in step with the leases once a minute, so the history fills while nobody
+# has the Bandwidth page open. Counter resets (an element re-created) and new
+# leases start a new baseline in ClientTrafficMonitor: never a delta.
+BW_CLIENTS_FILE = "/var/lib/tuxwall/bw-clients.json"
+BW_CLIENTS_MAX = 64
+BW_CLIENTS_LIVE = 30              # 30 s buckets ...
+BW_CLIENTS_LIVE_N = 20            # ... x 20 = 10 min (memory only)
+BW_CLIENTS_FIVE = 288             # 24 h of 5 min buckets
+BW_CLIENTS_HOURS = 168            # 7 d of 1 h buckets
+BW_CLIENTS_KEEP = 7 * 86400
+BW_CLIENTS_SAVE_EVERY = 120
+BW_CLIENTS_SYNC_EVERY = 60
+BW_CLIENTS_UNIT = 1024
+BW_CLIENTS_FILE_MAX = 1 << 20     # never read or write more than this
+BW_CLIENTS_IPMAP_TTL = 600
+BW_WG_HANDSHAKE_FRESH = 180
+BW_TOP_RANGES = {                 # range -> (span s, sparkline step s, store)
+    "now": (600, 30, "live"),
+    "1h": (3600, 300, "five"),
+    "24h": (86400, 3600, "five"),
+    "7d": (7 * 86400, 7 * 3600, "hour"),
+}
+BW_TOP_DIRS = ("down", "up", "total")
+BW_STORE_STEP = {"live": BW_CLIENTS_LIVE, "five": 300, "hour": 3600}
+BW_DEVIDX_TTL = 30
+_BW_MAC_RE = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$")
+_BW_KEY_RE = re.compile(r"^(?:[0-9a-f]{2}(?::[0-9a-f]{2}){5}|ip:\d{1,3}(?:\.\d{1,3}){3})$")
+
+
+def _bw_kib(n):
+    return 0 if n <= 0 else max(1, int(round(n / BW_CLIENTS_UNIT)))
+
+
+def _bw_uint(x):
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
+class ClientUsage:
+    def __init__(self, path=None):
+        self.path = path or BW_CLIENTS_FILE
+        self.lock = threading.Lock()
+        self.devs = {}            # key -> {"ip", "mac", "host", "seen", "live", "five", "hour"}
+        self.ipmap = {}           # ip -> (key, mac, host, refreshed)
+        self.ready = False        # the address map was set once (before that, deltas are dropped)
+        self.since = None
+        self.dirty = False
+        self.load()
+
+    @staticmethod
+    def key_for(ip, mac):
+        mac = str(mac or "").strip().lower()
+        return mac if _BW_MAC_RE.match(mac) else "ip:" + str(ip)
+
+    def set_targets(self, targets, now=None):
+        """Address -> device map from the counted clients ({ip: lease})."""
+        now = time.time() if now is None else now
+        with self.lock:
+            for ip, lease in (targets or {}).items():
+                mac = str(lease.get("mac") or "").strip().lower()
+                mac = mac if _BW_MAC_RE.match(mac) else ""
+                self.ipmap[ip] = (self.key_for(ip, mac), mac, str(lease.get("hostname") or "")[:64], now)
+            for ip in [ip for ip, v in self.ipmap.items() if v[3] < now - BW_CLIENTS_IPMAP_TTL]:
+                del self.ipmap[ip]
+            self.ready = True
+
+    def _dev(self, key, now):
+        d = self.devs.get(key)
+        if d is None:
+            if len(self.devs) >= BW_CLIENTS_MAX:
+                old = min(self.devs, key=lambda k: (self.devs[k]["seen"], k))
+                del self.devs[old]
+            d = self.devs[key] = {"ip": "", "mac": "", "host": "", "seen": now, "live": {}, "five": {}, "hour": {}}
+        return d
+
+    def feed(self, now, deltas):
+        """Byte deltas of one counter tick: [(ip, rx, tx, seconds)]."""
+        with self.lock:
+            if not self.ready:
+                return 0
+            n = 0
+            for ip, drx, dtx, dt in deltas:
+                if drx < 0 or dtx < 0 or drx + dtx <= 0:
+                    continue
+                m = self.ipmap.get(ip)
+                key, mac, host = (m[0], m[1], m[2]) if m else (self.key_for(ip, ""), "", "")
+                d = self._dev(key, now)
+                d["ip"], d["seen"] = ip, now
+                if mac:
+                    d["mac"] = mac
+                if host:
+                    d["host"] = host
+                secs = max(1.0, float(dt or 0))
+                prx, ptx = int(round(drx / secs)), int(round(dtx / secs))
+                for store, step in ((d["live"], BW_CLIENTS_LIVE), (d["five"], 300), (d["hour"], 3600)):
+                    k = int(now // step) * step
+                    b = store.get(k)
+                    if b is None:
+                        b = store[k] = [0, 0, 0, 0]
+                    b[0] += int(drx)
+                    b[1] += int(dtx)
+                    if prx > b[2]:
+                        b[2] = prx
+                    if ptx > b[3]:
+                        b[3] = ptx
+                if self.since is None or now < self.since:
+                    self.since = now
+                n += 1
+            if n:
+                self.dirty = True
+            return n
+
+    def prune(self, now=None):
+        now = time.time() if now is None else now
+        cuts = (("live", BW_CLIENTS_LIVE * (BW_CLIENTS_LIVE_N + 1)), ("five", 300 * (BW_CLIENTS_FIVE + 1)),
+                ("hour", 3600 * (BW_CLIENTS_HOURS + 1)))
+        with self.lock:
+            for key in list(self.devs):
+                d = self.devs[key]
+                for name, keep in cuts:
+                    st = d[name]
+                    for k in [k for k in st if k < now - keep or k > now + 3600]:
+                        del st[k]
+                if d["seen"] < now - BW_CLIENTS_KEEP or not (d["five"] or d["hour"] or d["live"]):
+                    del self.devs[key]
+                    self.dirty = True
+            if not self.devs:
+                self.since = None
+            elif self.since is not None and self.since < now - 3600 * (BW_CLIENTS_HOURS + 1):
+                self.since = min((min(d["hour"]) for d in self.devs.values() if d["hour"]), default=None)
+
+    # -- persistence --
+    def _doc(self, now):
+        f0 = int(now // 300) * 300 - BW_CLIENTS_FIVE * 300
+        h0 = int(now // 3600) * 3600 - BW_CLIENTS_HOURS * 3600
+        devs = {}
+        for key, d in self.devs.items():
+            rows = {}
+            for name, base, step in (("f", f0, 300), ("h", h0, 3600)):
+                rows[name] = [[(t - base) // step, _bw_kib(b[0]), _bw_kib(b[1]), int(b[2]), int(b[3])]
+                              for t, b in sorted(d["five" if name == "f" else "hour"].items())
+                              if t >= base and (b[0] or b[1])]
+            if rows["f"] or rows["h"]:
+                devs[key] = {"ip": d["ip"], "mac": d["mac"], "host": d["host"], "seen": int(d["seen"]),
+                             "f": rows["f"], "h": rows["h"]}
+        return {"v": 1, "unit": BW_CLIENTS_UNIT, "saved": int(now), "f0": f0, "h0": h0,
+                "since": int(self.since) if self.since else None, "devices": devs}
+
+    def load(self):
+        try:
+            with open(self.path, "rb") as f:
+                raw = f.read(BW_CLIENTS_FILE_MAX + 1)
+            if len(raw) > BW_CLIENTS_FILE_MAX:
+                raise ValueError("larger than %d bytes" % BW_CLIENTS_FILE_MAX)
+            doc = json.loads(raw.decode("utf-8"))
+            if not isinstance(doc, dict) or doc.get("v") != 1 or doc.get("unit") != BW_CLIENTS_UNIT:
+                raise ValueError("unknown format")
+            f0, h0, devs_in = doc.get("f0"), doc.get("h0"), doc.get("devices")
+            if not (_bw_uint(f0) and _bw_uint(h0) and f0 % 300 == 0 and h0 % 3600 == 0 and isinstance(devs_in, dict)):
+                raise ValueError("bad header")
+            now = time.time()
+            devs = {}
+            for key, e in devs_in.items():
+                if not (isinstance(key, str) and _BW_KEY_RE.match(key) and isinstance(e, dict)):
+                    raise ValueError("bad device key")
+                ip, mac, host, seen = e.get("ip"), e.get("mac"), e.get("host"), e.get("seen")
+                if not (isinstance(ip, str) and (ip == "" or IPV4_RE.match(ip)) and isinstance(mac, str)
+                        and (mac == "" or _BW_MAC_RE.match(mac)) and isinstance(host, str) and len(host) <= 64
+                        and _bw_uint(seen)):
+                    raise ValueError("bad device fields")
+                d = {"ip": ip, "mac": mac, "host": host, "seen": float(seen), "live": {}, "five": {}, "hour": {}}
+                for name, store, base, step, keep in (("f", "five", f0, 300, BW_CLIENTS_FIVE),
+                                                      ("h", "hour", h0, 3600, BW_CLIENTS_HOURS)):
+                    rows = e.get(name)
+                    if not isinstance(rows, list):
+                        raise ValueError("bad rows")
+                    for row in rows:
+                        if not (isinstance(row, list) and len(row) == 5 and all(_bw_uint(x) for x in row)):
+                            raise ValueError("bad row")
+                        t = base + row[0] * step
+                        if not (now - (keep + 1) * step <= t <= now + step):
+                            continue
+                        d[store][t] = [row[1] * BW_CLIENTS_UNIT, row[2] * BW_CLIENTS_UNIT, row[3], row[4]]
+                if (d["five"] or d["hour"]) and d["seen"] >= now - BW_CLIENTS_KEEP:
+                    devs[key] = d
+            if len(devs) > BW_CLIENTS_MAX:
+                keep = sorted(devs, key=lambda k: -devs[k]["seen"])[:BW_CLIENTS_MAX]
+                devs = {k: devs[k] for k in keep}
+            since = doc.get("since")
+            with self.lock:
+                self.devs = devs
+                first = min((t for d in devs.values() for st in (d["five"], d["hour"]) for t in st), default=None)
+                self.since = float(since) if _bw_uint(since) and since <= now else first
+                if self.since is not None and first is not None and self.since < first - 3600 * (BW_CLIENTS_HOURS + 1):
+                    self.since = first
+                if not devs:
+                    self.since = None
+            return True
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, TypeError, AttributeError, UnicodeDecodeError) as exc:
+            print("[bw-clients] ignoring %s: %s" % (self.path, exc), flush=True)
+            return False
+
+    def save(self, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            doc = self._doc(now)
+            self.dirty = False
+        data = json.dumps(doc, separators=(",", ":"))
+        while len(data) > BW_CLIENTS_FILE_MAX and doc["devices"]:
+            # never happens on a home network: the least recently active go first
+            del doc["devices"][min(doc["devices"], key=lambda k: (doc["devices"][k]["seen"], k))]
+            data = json.dumps(doc, separators=(",", ":"))
+        d = os.path.dirname(self.path) or "."
+        try:
+            os.makedirs(d, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".bw-clients.", dir=d)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(data)
+                os.replace(tmp, self.path)
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
+            return True
+        except OSError as exc:
+            print("[bw-clients] save failed: %s" % exc, flush=True)
+            with self.lock:
+                self.dirty = True
+            return False
+
+    # -- view --
+    def top(self, rng, direction, now=None, rates=None, index=None, admin=False):
+        """Devices ranked by bytes in the range (rng "now": by the current
+        rate), with share, sparkline (bytes per point), peaks and names."""
+        rng = rng if rng in BW_TOP_RANGES else "now"
+        direction = direction if direction in BW_TOP_DIRS else "down"
+        span, step, store_name = BW_TOP_RANGES[rng]
+        base = BW_STORE_STEP[store_name]
+        now = time.time() if now is None else now
+        start = int(now // base) * base - (span // base - 1) * base
+        npts = span // step
+        index = index or {}
+        by_mac, by_ip = index.get("mac") or {}, index.get("ip") or {}
+        pick = {"down": lambda a, b: a, "up": lambda a, b: b, "total": lambda a, b: a + b}[direction]
+        rows = []
+        with self.lock:
+            cur = {}
+            for ip, (rrx, rtx) in (rates or {}).items():
+                m = self.ipmap.get(ip)
+                key = m[0] if m else self.key_for(ip, "")
+                c = cur.setdefault(key, [0.0, 0.0])
+                c[0] += rrx or 0.0
+                c[1] += rtx or 0.0
+            for key, d in self.devs.items():
+                srx, stx = [0] * npts, [0] * npts
+                pk_rx = pk_tx = 0
+                for t, b in d[store_name].items():
+                    if t < start or t > now:
+                        continue
+                    i = min(npts - 1, int((t - start) // step))
+                    srx[i] += b[0]
+                    stx[i] += b[1]
+                    pk_rx, pk_tx = max(pk_rx, b[2]), max(pk_tx, b[3])
+                rx, tx = sum(srx), sum(stx)
+                rate = cur.get(key)
+                if not (rx or tx or (rate and (rate[0] or rate[1]))):
+                    continue
+                rate = rate or [0.0, 0.0]
+                info = by_mac.get(d["mac"]) if d["mac"] else None
+                info = info or by_ip.get(d["ip"]) or {}
+                name = info.get("name") or ""
+                if not name or info.get("name_source") in ("vendor", "mac", "address"):
+                    name = d["host"] or name or d["ip"] or key
+                row = {"key": key, "dev": info.get("id"), "name": name, "type": info.get("type") or "",
+                       "zone": info.get("zone") or "",
+                       "zone_name": info.get("zone_name") or "", "vendor": info.get("vendor") or "",
+                       "ip": d["ip"], "mac": d["mac"], "online": key in cur,
+                       "rx": rx, "tx": tx, "rate_rx": round(rate[0], 1), "rate_tx": round(rate[1], 1),
+                       "peak_rx": pk_rx, "peak_tx": pk_tx,
+                       "value": round(pick(rate[0], rate[1]), 1) if rng == "now" else pick(rx, tx),
+                       "spark": [pick(a, b) for a, b in zip(srx, stx)]}
+                if admin:
+                    row["dests"] = list(info.get("dests") or [])
+                rows.append(row)
+            since = self.since
+            tracked = len(self.devs)
+        total = sum(r["value"] for r in rows)
+        for r in rows:
+            r["share"] = round(100.0 * r["value"] / total, 1) if total > 0 else 0.0
+        rows.sort(key=lambda r: (-r["value"], -(r["rx"] + r["tx"]), r["name"].lower(), r["key"]))
+        return {"ok": True, "range": rng, "dir": direction, "span": span, "step": step, "points": npts,
+                "start": start, "now": now, "since": since, "unit": "B/s" if rng == "now" else "B",
+                "total": round(total, 1), "total_rx": sum(r["rx"] for r in rows),
+                "total_tx": sum(r["tx"] for r in rows), "active": sum(1 for r in rows if r["value"] > 0),
+                "tracked": tracked, "devices": rows}
+
+
+_CLIENT_USAGE = None
+_CLIENT_USAGE_LOCK = threading.Lock()
+_BW_DEVIDX = {"at": 0.0, "idx": None}
+
+
+def get_client_usage():
+    global _CLIENT_USAGE
+    with _CLIENT_USAGE_LOCK:
+        if _CLIENT_USAGE is None:
+            _CLIENT_USAGE = ClientUsage()
+        return _CLIENT_USAGE
+
+
+def _client_usage_feed(now, deltas):
+    get_client_usage().feed(now, deltas)
+
+
+def _bw_device_index(now=None):
+    """{"mac": {mac: info}, "ip": {ip: info}} from device monitoring's
+    inventory (names, type, zone, vendor, top 3 destinations); 30 s cache."""
+    now = time.time() if now is None else now
+    if _BW_DEVIDX["idx"] is not None and now - _BW_DEVIDX["at"] < BW_DEVIDX_TTL:
+        return _BW_DEVIDX["idx"]
+    by_mac, by_ip = {}, {}
+    try:
+        devices = _devices_state()[0] or []
+    except Exception as exc:
+        print("[bw-clients] device inventory unreadable: %r" % (exc,), flush=True)
+        devices = []
+    infos = []
+    for d in devices:
+        if not isinstance(d, dict):
+            continue
+        dests = []
+        for x in d.get("top_destinations") or []:
+            if isinstance(x, dict) and (x.get("name") or x.get("ip")) and len(dests) < 3:
+                dests.append(str(x.get("name") or x.get("ip"))[:80])
+        info = {"id": d.get("id"), "name": str(d.get("name") or "")[:64], "name_source": d.get("name_source") or "",
+                "type": str(d.get("type") or ""), "zone": str(d.get("zone") or ""),
+                "zone_name": str(d.get("zone_name") or ""), "vendor": str(d.get("vendor") or "")[:64],
+                "kind": d.get("kind") or "", "dests": dests}
+        infos.append((d, info))
+        mac = str(d.get("mac") or "").lower()
+        if mac and mac not in by_mac:
+            by_mac[mac] = info
+    # current holders claim an address before devices that only held it earlier
+    for field in ("current_ips", "ips"):
+        for d, info in infos:
+            for ip in d.get(field) or []:
+                ip = str(ip).split("/")[0]
+                if ip not in by_ip:
+                    by_ip[ip] = info
+    idx = {"mac": by_mac, "ip": by_ip}
+    _BW_DEVIDX.update(at=now, idx=idx)
+    return idx
+
+
+def bandwidth_top(rng, direction, identity):
+    usage = get_client_usage()
+    mon = get_client_traffic()
+    rates = {}
+    if mon is not None:
+        rates = {ip: (s["rx_rate"], s["tx_rate"]) for ip, s in mon.snapshot().items()}
+    out = usage.top(rng, direction, rates=rates, index=_bw_device_index(), admin=_is_admin(identity))
+    out["error"] = "" if mon is not None else (_CLIENT_TRAFFIC_ERROR or "Per-client tracking unavailable.")
+    return out
+
+
+def _bw_clients_loop():
+    usage = get_client_usage()
+    last_save = time.time()
+    while True:
+        try:
+            targets = _bw_client_targets()
+            usage.set_targets(targets)
+            if get_client_traffic() is not None:
+                sync_client_traffic_clients(list(targets))
+        except Exception as exc:
+            print("[bw-clients] sync failed: %r" % (exc,), flush=True)
+        try:
+            usage.prune()
+            if usage.dirty and time.time() - last_save >= BW_CLIENTS_SAVE_EVERY - 1:
+                usage.save()
+                last_save = time.time()
+        except Exception as exc:
+            print("[bw-clients] save failed: %r" % (exc,), flush=True)
+        time.sleep(BW_CLIENTS_SYNC_EVERY)
+
+
+def start_bw_clients():
+    threading.Thread(target=_bw_clients_loop, name="bw-clients", daemon=True).start()
 
 
 class SystemMonitor:
@@ -18854,6 +19298,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/bandwidth/history":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._send(200, bandwidth_history((qs.get("range") or ["24h"])[0]))
+        elif path == "/api/bandwidth/top":
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send(200, bandwidth_top((qs.get("range") or ["now"])[0], (qs.get("dir") or ["down"])[0], identity))
         elif path == "/api/blocklists":
             self._send(200, build_blocklists())
         elif path == "/api/blocklists/catalog":
@@ -26461,6 +26908,8 @@ def _self_restart(signum, frame):
     print("tuxwall API self-restarting...", flush=True)
     if _SEC_HITS is not None and _SEC_HITS.dirty:
         _SEC_HITS.save()
+    if _CLIENT_USAGE is not None and _CLIENT_USAGE.dirty:
+        _CLIENT_USAGE.save()
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
 
@@ -26548,6 +26997,7 @@ def main():
     threading.Thread(target=build_crowdsec, name="crowdsec-warm", daemon=True).start()   # full decision list cached before the first poll
     get_security_monitor()
     get_security_hits()           # Security > Hits over time history (10 s tick, saved every 2 min)
+    start_bw_clients()            # Bandwidth > Top Downloaders per-device history (60 s sync, saved every 2 min)
     get_system_monitor()
     get_latency_monitor()
     get_insights_history()

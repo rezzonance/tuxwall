@@ -348,6 +348,7 @@ class Harness:
         mod.CANARY_TOKEN_FILE = os.path.join(s, "canary-token")
         mod.AGENT_API_TOKEN_DIR = os.path.join(s, "agent")
         mod.AGENT_API_TOKEN_FILE = os.path.join(s, "agent", "api.token")
+        mod.BW_CLIENTS_FILE = os.path.join(s, "bw-clients.json")
         os.makedirs(mod.AGENT_API_TOKEN_DIR, exist_ok=True)
         for path, val in ((mod.INTERNAL_TOKEN_FILE, INTERNAL_TOKEN), (mod.CANARY_TOKEN_FILE, CANARY_TOKEN),
                           (mod.AGENT_API_TOKEN_FILE, AGENT_TOKEN)):
