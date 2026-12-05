@@ -55,6 +55,8 @@ REQUIRED = {
     "./var/www/html/includes/quarantine.py": None,
     "./etc/systemd/system/tuxwall-quarantine.service": "-rw-r--r--",
     "./var/www/html/scripts/devices.js": None,
+    # shared chart module (3.5.0)
+    "./var/www/html/scripts/twchart.js": None,
     # device monitoring fixes (3.3.7): Zeek MAC logging, Suricata LAN capture
     "./usr/local/share/tuxwall/scripts/zeek-site-setup.sh": "-rwxr-xr-x",
     "./usr/local/share/tuxwall/scripts/tune-suricata.py": "-rw-r--r--",
