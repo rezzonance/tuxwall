@@ -130,12 +130,22 @@ for d in range(45):
         det.pairs[(did, "svc%d.example%d.com" % (k, d % 7))] = [times, array("I", [rnd.randrange(200, 4000) for _ in range(n)]),
                                                               "198.51.100.%d" % (k % 250), 443, "tcp", 0, 0, 0]
         total += n
+TYPES = ("computer", "phone", "iot", "tv", "unknown")
 class E:
     class intel:
         @staticmethod
         def match_ip(ip): return []
         @staticmethod
         def match_domain(q): return []
+    class asn:
+        @staticmethod
+        def ready(): return True
+        @staticmethod
+        def number(ip): return 16509
+    @staticmethod
+    def device_type(did): return TYPES[int(did[-2:], 16) % len(TYPES)]
+    @staticmethod
+    def device_groups(did): return ("v:vendor%d" % (int(did[-2:], 16) % 9), "t:" + E.device_type(did))
 gc.collect()
 state_kb = rss_kb() - rss0
 c0 = time.process_time()

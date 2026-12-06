@@ -11,6 +11,8 @@ network: IPAddressDeny=any) and writes its results to
     devicewatch.py feeds-update [--force] [--only NAME]
                                             threat-intel download (tuxwall-devicewatch-feeds.service)
     devicewatch.py status                   print status.json
+    devicewatch.py shadow-reset DETECTOR    (root) clear a behaviour detector's shadow rows
+                                            from before now - a new soak after tuning
 
 Inputs (all read-only)
   /opt/zeek/logs/current/{conn,dns,dhcp,software,known_hosts,ssl}.log  (group zeek)
@@ -35,9 +37,12 @@ Inputs (all read-only)
                                   LAN at all? - status warning otherwise)
   /usr/share/ieee-data/oui.txt    vendor names
   /var/lib/tuxwall/dbip-city-lite.mmdb  countries (python3-maxminddb, optional)
+  /var/lib/tuxwall/dbip-asn-lite.mmdb   autonomous systems (beaconing: big
+                                  clouds vs elsewhere; optional)
   /var/lib/tuxwall/devices/feeds/*.json  parsed threat-intel feeds
   /etc/tuxwall/devices/{names,expected,local-indicators,devicewatch}.json
                                   admin overlays written by the API
+                                  (shadow-reset.json: by `shadow-reset`)
 
 Outputs (/var/lib/tuxwall/devices/, 0640, schema 1)
   devices.json   {"schema", "generated_at", "devices": [device, ...]}
@@ -122,7 +127,10 @@ normal finding; otherwise a shadow row in shadow.json (reason "shadow", or
 silence rules match detector keys (the finding's indicator: destination,
 provider, scan pattern) like any other indicator. Baselines (C1): see
 Baselines; a device is established after LEARN_DAYS with LEARN_MIN_HOURS
-active hours.
+active hours. A new soak after tuning: `devicewatch.py shadow-reset
+<detector>` (shadow-reset.json) drops that detector's older shadow rows.
+Beaconing tuning (Dec 2026, after the wave-1 soak): BEACON_ALLOW_GROUPS,
+same maker/type fleet check, beacon_severity() by device type.
 """
 import bisect
 import csv
@@ -253,7 +261,8 @@ TYPE_RULES = tuple((f, re.compile(rx, re.I), t) for f, rx, t in (
     ("name", r"printer|epson|brother|canon|officejet|deskjet|laserjet|^npi[0-9a-f]", "printer"),
     ("name", r"xbox|playstation|^ps[45]|nintendo|steam-?deck", "console"),
     ("name", r"esp[-_]?[0-9a-f]{4,}|esp32|esp8266|tasmota|shelly|sonoff|tuya|wled|(^|-)hue|smartthings|"
-             r"zigbee|(^|-)iot|smart-?plug|bulb|thermostat|ecobee|myq", "iot"),
+             r"zigbee|(^|-)iot|smart-?plug|bulb|thermostat|ecobee|myq|"
+             r"^(lwip|wlan)\d*$", "iot"),     # lwIP / embedded Wi-Fi firmware default host names
     ("name", r"(^|-)nas(-|\d|$)|synology|diskstation|qnap|truenas|unraid", "nas"),
     ("name", r"unifi|^u6-|^uap|^usw|access-?point|^ap-|(^|-)deco(-|$)|orbi|eero|^switch-", "network"),
     ("name", r"raspberry|^pi\d?$|^rpi", "computer"),
@@ -340,6 +349,7 @@ class Config:
         self.wg_snapshot = p("/var/lib/tuxwall/shared/wg-peers.json")
         self.wg_snapshot_legacy = p("/var/lib/tuxwall/wg-peers.json")
         self.geo_db = p("/var/lib/tuxwall/dbip-city-lite.mmdb")
+        self.asn_db = p("/var/lib/tuxwall/dbip-asn-lite.mmdb")
         self.suricata_conf = p("/etc/suricata/suricata.yaml")
 
     def conf(self, name):
@@ -545,6 +555,49 @@ class Geo:
             self.cache.clear()
         self.cache[ip] = iso
         return iso
+
+
+class Asn:
+    """Autonomous system number of an address from the DB-IP ASN lite
+    database (geoip-setup.sh); 0 for an address the database does not
+    know, None when there is no database."""
+
+    def __init__(self, path):
+        self.path = path
+        self.reader = None
+        self.checked = False
+        self.cache = {}
+        self.available = False
+
+    def ready(self):
+        """True when the database is open (opened on first use)."""
+        if not self.checked:
+            self.checked = True
+            try:
+                import maxminddb
+                self.reader = maxminddb.open_database(self.path, maxminddb.MODE_MMAP)
+                self.available = True
+            except Exception:
+                self.reader = None
+        return self.available
+
+    def number(self, ip):
+        if ip in self.cache:
+            return self.cache[ip]
+        self.ready()
+        asn = None
+        if self.reader is not None:
+            asn = 0
+            try:
+                rec = self.reader.get(ip)
+                if isinstance(rec, dict) and isinstance(rec.get("autonomous_system_number"), int):
+                    asn = rec["autonomous_system_number"]
+            except Exception:
+                asn = 0
+        if len(self.cache) > 50000:
+            self.cache.clear()
+        self.cache[ip] = asn
+        return asn
 
 
 # ── incremental log follower ─────────────────────────────────────────────────
@@ -1038,6 +1091,9 @@ class Detector:
     def state_from_json(self, data, now):
         pass
 
+    def reset_reports(self):
+        """Forget when results were last reported (a shadow reset)."""
+
     def on_dns(self, eng, ev):
         return ()
 
@@ -1198,46 +1254,114 @@ def localish_ip(ip):
     return v
 
 
-# Well-known periodic services (D1): time, OS updates and telemetry, push
-# and connectivity checks, Home Assistant cloud, big media/messaging apps
-# and common smart-home clouds. Each entry covers its subdomains; the
-# shared platforms of devicewatch_feeds (google.com, apple.com, microsoft.com
-# ...) are allowed as well. Deliberately NOT here: generic hosting/CDN
-# names (amazonaws.com, cloudfront.net, azurewebsites.net, workers.dev) -
-# malware C2 lives there too.
-BEACON_ALLOW = frozenset((
-    # time
-    "ntp.org", "time.apple.com", "time.windows.com", "time.google.com", "time.cloudflare.com", "ntp.ubuntu.com",
-    # Apple
-    "push.apple.com", "mzstatic.com", "apple-dns.net", "aaplimg.com", "cdn-apple.com", "apple-cloudkit.com",
-    "icloud-content.com", "itunes.apple.com",
-    # Google / Android
-    "gstatic.com", "googleapis.com", "1e100.net", "googleusercontent.com", "gvt1.com", "gvt2.com",
-    "android.com", "googlesyndication.com", "doubleclick.net", "google-analytics.com", "app-measurement.com",
-    "crashlytics.com", "firebaseio.com", "googletagmanager.com", "nest.com", "home.nest.com",
-    # Microsoft / Windows / Xbox
-    "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "events.data.microsoft.com",
-    "telemetry.microsoft.com", "msftconnecttest.com", "msftncsi.com", "wns.windows.com", "notify.windows.com",
-    "windows.com", "msn.com", "bing.com", "skype.com", "office365.com", "office.net", "msedge.net",
-    "azureedge.net", "trafficmanager.net", "xboxlive.com", "microsoftonline.com", "sharepoint.com",
-    # Linux distributions, browsers
-    "ubuntu.com", "canonical.com", "snapcraft.io", "launchpad.net", "debian.org", "fedoraproject.org",
-    "gnome.org", "kde.org", "mozilla.com", "mozilla.net", "mozilla.org", "firefox.com", "brave.com",
-    "opera.com", "duckduckgo.com",
-    # Home Assistant
-    "nabucasa.com", "nabu.casa", "home-assistant.io",
-    # media, messaging, gaming
-    "netflix.com", "nflxvideo.net", "nflxso.net", "spotify.com", "scdn.co", "spotifycdn.com", "whatsapp.net",
-    "whatsapp.com", "signal.org", "zoom.us", "slack.com", "plex.tv", "plex.direct", "roku.com",
-    "playstation.net", "playstation.com", "nintendo.net", "nintendo.com", "sonos.com", "twitch.tv",
-    "disneyplus.com", "dssott.com", "hulu.com", "primevideo.com", "amazonvideo.com",
-    # smart-home clouds
-    "meethue.com", "tuyaus.com", "tuyaeu.com", "tuyacn.com", "tuya.com", "shelly.cloud", "coolkit.cc",
-    "ring.com", "ecobee.com", "smartthings.com", "meross.com", "wyze.com", "tplinkcloud.com", "tp-link.com",
-    "alexa.amazon.com", "amazonalexa.com", "a2z.com", "amazon-dss.com", "media-amazon.com",
-    # security vendors / VPN keepalives
-    "tailscale.com", "tailscale.io",
-))
+# Well-known periodic services (D1), by category - the only beaconing
+# allow-list (curated Nov/Dec 2026 from the wave-1 shadow soak: every one
+# of its beacons was vendor/app telemetry). Each entry covers its
+# subdomains (label-boundary suffix match, name_in()); the shared platforms
+# of devicewatch_feeds (google.com, apple.com, microsoft.com ...) count as
+# well. Only vendor-operated names: deliberately NOT here are generic
+# hosting/CDN names that hand out customer subdomains (amazonaws.com,
+# cloudfront.net, azurewebsites.net, windows.net, workers.dev, fastly.net,
+# herokuapp.com) - malware C2 lives there too. AWS-operated service APIs
+# under amazonaws.com are matched by BEACON_ALLOW_RX, Apple's own address
+# block (APNs push on 5223 often has no name) by BEACON_ALLOW_NETS.
+BEACON_ALLOW_GROUPS = {
+    "time": (
+        "ntp.org", "time.apple.com", "time.windows.com", "time.google.com", "time.cloudflare.com", "ntp.ubuntu.com"),
+    "connectivity checks / captive-portal probes": (
+        "msftconnecttest.com", "msftncsi.com", "connectivity-check.ubuntu.com", "nmcheck.gnome.org",
+        "networkcheck.kde.org", "fedoraproject.org", "ping.archlinux.org", "detectportal.firefox.com",
+        "captive.apple.com", "firetvcaptiveportal.com", "fireoscaptiveportal.com", "cloudflare-ech.com",
+        "cloudflare-quic.com", "cloudflareinsights.com", "one.one.one.one"),
+    "Apple (push, iCloud, updates)": (
+        "push.apple.com", "mzstatic.com", "apple-dns.net", "aaplimg.com", "cdn-apple.com", "apple-cloudkit.com",
+        "icloud-content.com", "itunes.apple.com", "apple.news", "apple-mapkit.com"),
+    "Google / Android / Chrome / Nest": (
+        "gstatic.com", "googleapis.com", "1e100.net", "googleusercontent.com", "gvt1.com", "gvt2.com", "gvt3.com",
+        "android.com", "googlesyndication.com", "doubleclick.net", "google-analytics.com", "app-measurement.com",
+        "crashlytics.com", "firebaseio.com", "firebaseinstallations.googleapis.com", "googletagmanager.com",
+        "googleadservices.com", "chrome.com", "chromium.org", "pki.goog", "nest.com", "home.nest.com",
+        "nestlabs.com"),
+    "Microsoft / Windows / Office / Teams / Xbox": (
+        "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "events.data.microsoft.com",
+        "telemetry.microsoft.com", "wns.windows.com", "notify.windows.com", "windows.com", "msn.com", "bing.com",
+        "skype.com", "office365.com", "office.net", "msedge.net", "azureedge.net", "trafficmanager.net",
+        "microsoftonline.com", "sharepoint.com", "msftauth.net", "msauth.net", "live.net", "outlook.com",
+        "onenote.com", "teams.cloud.microsoft", "xboxlive.com", "xbox.com", "xboxservices.com", "gamepass.com"),
+    "Linux distributions, browsers, OS update checks": (
+        "ubuntu.com", "canonical.com", "snapcraft.io", "launchpad.net", "debian.org", "archlinux.org",
+        "gnome.org", "kde.org", "flathub.org", "mozilla.com", "mozilla.net", "mozilla.org", "firefox.com",
+        "mozilla-ohttp.fastly-edge.com", "brave.com", "bravesoftware.com", "opera.com", "opera-api.com",
+        "operacdn.com", "duckduckgo.com", "vivaldi.com", "wireguard.com"),
+    "certificate revocation (CRL / OCSP)": (
+        "digicert.com", "letsencrypt.org", "lencr.org", "sectigo.com", "usertrust.com", "comodoca.com",
+        "globalsign.com", "globalsign.net", "entrust.net", "godaddy.com", "amazontrust.com", "identrust.com"),
+    "Home Assistant": (
+        "nabucasa.com", "nabu.casa", "home-assistant.io"),
+    "media, messaging, meetings": (
+        "netflix.com", "nflxvideo.net", "nflxso.net", "nflxext.com", "spotify.com", "scdn.co", "spotifycdn.com",
+        "whatsapp.net", "whatsapp.com", "signal.org", "zoom.us", "zoom.com", "slack.com", "slack-edge.com",
+        "slack-msgs.com", "plex.tv", "plex.direct", "roku.com", "sonos.com", "sonos.radio", "twitch.tv",
+        "disneyplus.com", "dssott.com", "hulu.com", "primevideo.com", "amazonvideo.com", "aiv-cdn.net"),
+    "gaming": (
+        "steamcontent.com", "steamserver.net", "valvesoftware.com", "epicgames.com", "epicgames.dev",
+        "unrealengine.com", "roblox.com", "rbxcdn.com", "playstation.net", "playstation.com", "nintendo.net",
+        "nintendo.com", "ea.com", "blizzard.com", "battle.net"),
+    "Amazon devices / Fire TV / Alexa": (
+        "alexa.amazon.com", "amazonalexa.com", "a2z.com", "amazon-dss.com", "media-amazon.com",
+        "ssl-images-amazon.com", "amazon-adsystem.com"),
+    "Samsung": (
+        "samsung.com", "samsungcloud.com", "samsungcloudsolution.com", "samsungosp.com", "samsungqbe.com",
+        "samsungapps.com", "samsungelectronics.com", "samsungiotcloud.com", "smartthings.com"),
+    "software vendors (licence / update checks)": (
+        "adobe.com", "adobe.io", "adobecc.com", "adobess.com", "adobelogin.com", "typekit.net",
+        "jetbrains.com", "logitech.com", "nvidia.com", "amd.com", "intel.com", "dell.com", "hp.com", "lenovo.com"),
+    "antivirus / EDR / managed-device agents / VPN keepalives": (
+        "malwarebytes.com", "mwbsys.com", "goskope.com", "netskope.com", "tenable.com", "smoothwall.cloud",
+        "smoothwall.com", "crowdstrike.com", "cloudsink.net", "sentinelone.net", "sentinelone.com",
+        "securitycenter.windows.com", "endpoint.security.microsoft.com", "wdcp.microsoft.com", "avast.com",
+        "avg.com", "norton.com", "bitdefender.com", "bitdefender.net", "eset.com", "kaspersky.com", "sophos.com",
+        "tailscale.com", "tailscale.io"),
+    "feature-flag / analytics / crash-report SDKs": (
+        "launchdarkly.com", "bazaarvoice.com", "aptrinsic.com", "segment.io", "segment.com", "sentry.io",
+        "mixpanel.com", "amplitude.com", "braze.com", "appsflyer.com", "branch.io", "optimizely.com",
+        "tnapplications.com"),
+    "smart-home / IoT clouds": (
+        "meethue.com", "philips-hue.com", "tuyaus.com", "tuyaeu.com", "tuyacn.com", "tuyain.com", "tuya.com",
+        "shelly.cloud", "shelly.com", "coolkit.cc", "ring.com", "ecobee.com", "meross.com", "wyze.com",
+        "wyzecam.com", "tplinkcloud.com", "tp-link.com", "govee.com", "afero.net", "afero.io",
+        "hubspaceconnect.com", "clouddevice.io", "resideo.com", "honeywellhome.com", "alarmnet.com",
+        "reolink.com", "eufylife.com", "myq-cloud.com", "lifx.com", "ezviz.com", "ewelink.cc",
+        # Azure IoT Hub: per-customer hubs, but many thermostats and appliances use it (owner decision)
+        "azure-devices.net"),
+}
+BEACON_ALLOW = frozenset(n for names in BEACON_ALLOW_GROUPS.values() for n in names)
+# AWS-operated service APIs (not customer content): Cognito sign-in used by
+# app and Home Assistant integrations
+BEACON_ALLOW_RX = re.compile(r"^cognito-(idp|identity)\.[a-z0-9-]+\.amazonaws\.com$")
+# raw-address destinations always allowed: Apple's own /8 (APNs, iCloud)
+BEACON_ALLOW_NETS = tuple(ipaddress.ip_network(n) for n in ("17.0.0.0/8",))
+# Big clouds / CDNs by autonomous system (DB-IP ASN lite): a raw-address
+# beacon from an IoT device into one of these is low, elsewhere medium
+# (vendor IoT clouds run there; cheap VPS hosting where C2 servers sit is
+# deliberately not listed)
+MAJOR_CLOUD_ASNS = {
+    "Amazon AWS": (16509, 14618, 8987, 38895, 39111, 7224),
+    "Microsoft Azure": (8075, 8068, 8069, 12076),
+    "Google Cloud": (15169, 396982, 19527, 36040, 43515),
+    "Cloudflare": (13335, 209242),
+    "Akamai (incl. Akamai Connected Cloud)": (20940, 16625, 21342, 32787, 63949),
+    "Fastly": (54113,),
+    "Apple": (714, 6185),
+    "Oracle Cloud": (31898,),
+    "Alibaba Cloud": (45102, 37963, 24429),
+    "Tencent Cloud": (132203, 45090),
+}
+MAJOR_CLOUD_ASN = frozenset(a for v in MAJOR_CLOUD_ASNS.values() for a in v)
+# device types whose domain beacons are informational only (apps, browsers
+# and OS services phone home all day); every other type - IoT, cameras,
+# TVs, NAS, printers, unknown - gets low, raw addresses up to medium
+BEACON_QUIET_TYPES = frozenset(("computer", "phone", "tablet", "vpn-client"))
 BEACON_SKIP_PORTS = frozenset((53, 67, 68, 123, 137, 138, 853, 1900, 5353))
 
 # Public DoH / DoT / DoQ resolvers (D2), curated Nov 2026 - no refresh: a
@@ -1353,6 +1477,38 @@ def _median(xs):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
+def beacon_allowed(dest):
+    """True when a beacon destination (host name or raw address) is a
+    well-known periodic service: BEACON_ALLOW (+ subdomains), an
+    AWS-operated service API, a shared platform, or an address in
+    BEACON_ALLOW_NETS."""
+    d = str(dest or "").lower().rstrip(".")
+    try:
+        a = ipaddress.ip_address(d)
+    except ValueError:
+        return bool(name_in(d, BEACON_ALLOW) or BEACON_ALLOW_RX.match(d) or feeds.shared_platform(d))
+    return any(a.version == n.version and a in n for n in BEACON_ALLOW_NETS)
+
+
+def beacon_severity(dev_type, is_ip, users, intel, asn=None):
+    """Severity of a beacon that passed the allow-list and fleet checks:
+      threat-intel hit on the destination                    high
+      computer / phone / tablet / VPN peer: a host name      info
+                                            a raw address    low
+      any other type (IoT, camera, TV, NAS ..., unknown):
+        a host name                                          low
+        a raw address no other device uses, outside the
+        big clouds (needs the ASN database)                  medium
+        any other raw address                                low"""
+    if intel:
+        return "high"
+    if dev_type in BEACON_QUIET_TYPES:
+        return "low" if is_ip else "info"
+    if is_ip and users <= 1 and asn is not None and asn not in MAJOR_CLOUD_ASN:
+        return "medium"
+    return "low"
+
+
 def _fmt_interval(sec):
     sec = int(round(sec))
     if sec < 120:
@@ -1371,12 +1527,16 @@ class BeaconDetector(Detector):
         0.45 x interval regularity (1 - MAD/median / 0.25, floored at 0)
       + 0.35 x share of intervals within 20 % of the median
       + 0.20 x request-size regularity (1 - MAD/median of bytes sent)
-    minus 0.05 when a second device uses the destination. Destinations used
-    by FLEET_COMMON devices or more, the curated BEACON_ALLOW list, the
-    shared platforms, DNS/NTP/mDNS ports and private addresses never count.
-    Severity low; medium for score >= 0.9 to a destination no other device
-    uses; high when the destination is also on a threat list. A pair is
-    reported at most every REPORT_EVERY seconds. Key: the destination."""
+    minus 0.05 when a second device uses the destination. Never counted:
+    destinations used by FLEET_COMMON devices or more, or by 2 or more
+    devices of the same maker (MAC vendor) or the same guessed type (a set
+    of plugs sharing their cloud's addresses), the curated allow-list
+    (beacon_allowed()), DNS/NTP/mDNS ports and private addresses. Severity:
+    beacon_severity() (info for a computer/phone/tablet beaconing to a host
+    name, low for IoT/unknown devices, medium only for a raw address no
+    other device uses outside the big clouds, high with a threat-list hit).
+    A pair is reported at most every REPORT_EVERY seconds. Key: the
+    destination."""
     name = "beaconing"
     behaviour = True
     WINDOW = 86400
@@ -1396,11 +1556,12 @@ class BeaconDetector(Detector):
         self.allow = {}
         self.last_eval = 0
         self.last = {"candidates": 0, "scored": 0, "reported": 0}
+        self.asn_db = None
 
     def allowed(self, dest):
         a = self.allow.get(dest)
         if a is None:
-            a = name_in(dest, BEACON_ALLOW) or feeds.shared_platform(dest)
+            a = beacon_allowed(dest)
             if len(self.allow) > 50000:
                 self.allow.clear()
             self.allow[dest] = a
@@ -1452,6 +1613,10 @@ class BeaconDetector(Detector):
             for k in sorted(self.pairs, key=lambda k: (len(self.pairs[k][0]), self.pairs[k][0][-1]))[:self.MAX_PAIRS // 5]:
                 del self.pairs[k]
 
+    def reset_reports(self):
+        for p in self.pairs.values():
+            p[5] = p[6] = p[7] = 0
+
     def score(self, times, sizes, floor=0.0):
         """(score, details) of one pair's check-ins (sorted, collapsed; the
         sizes in any order), or None when there are too few, they span too
@@ -1485,7 +1650,7 @@ class BeaconDetector(Detector):
             return ()
         self.last_eval = now
         cut = now - self.WINDOW
-        fleet, devs, cands = {}, set(), []
+        fleet, alike, groups, devs, cands = {}, {}, {}, set(), []
         for key in list(self.pairs):
             p = self.pairs[key]
             self._trim(p, cut)
@@ -1495,6 +1660,11 @@ class BeaconDetector(Detector):
             devs.add(key[0])
             if len(p[0]) >= 4:
                 fleet[key[1]] = fleet.get(key[1], 0) + 1
+                g = groups.get(key[0])
+                if g is None:
+                    g = groups[key[0]] = eng.device_groups(key[0])
+                for k in g:
+                    alike[(k, key[1])] = alike.get((k, key[1]), 0) + 1
             if len(p[0]) >= self.MIN_CHECKINS:
                 cands.append(key)
         common = max(3, int(math.ceil(0.1 * len(devs))))
@@ -1503,7 +1673,8 @@ class BeaconDetector(Detector):
         for key in cands:
             did, dest = key
             users = fleet.get(dest, 1)
-            if users >= common:
+            # common in the fleet, or among devices of the same maker / type
+            if users >= common or any(alike.get((k, dest), 0) >= 2 for k in groups.get(did, ())):
                 continue
             p = self.pairs[key]
             # each pair at most every PAIR_EVAL seconds, and only with new check-ins
@@ -1525,8 +1696,13 @@ class BeaconDetector(Detector):
             p[5] = now
             is_ip = dest == p[2]
             intel = bool(eng.intel.match_ip(p[2]) or (not is_ip and eng.intel.match_domain(dest)))
-            sev = "high" if intel else ("medium" if sc >= 0.9 and users == 1 else "low")
-            det.update(devices=users, peer=p[2], port=p[3], proto=p[4])
+            typ = eng.device_type(did)
+            asn = eng.asn.number(p[2]) if is_ip else None
+            sev = beacon_severity(typ, is_ip, users, intel, asn)
+            det.update(devices=users, peer=p[2], port=p[3], proto=p[4], device_type=typ)
+            if asn:
+                det["asn"] = asn
+                det["big_cloud"] = asn in MAJOR_CLOUD_ASN
             if intel:
                 det["intel"] = True
             out.append(({"kind": "beaconing", "indicator": dest, "indicator_type": "ip" if is_ip else "domain",
@@ -1534,10 +1710,11 @@ class BeaconDetector(Detector):
                          "title": "Regular check-ins every %s to %s" % (_fmt_interval(det["interval_s"]), dest),
                          "source": "beaconing", "details": det}, did, times[-1]))
         self.last = {"candidates": len(cands), "scored": scored, "reported": len(out)}
+        self.asn_db = eng.asn.ready()
         return out
 
     def stats(self):
-        return dict(self.last, pairs=len(self.pairs), last_eval=int(self.last_eval))
+        return dict(self.last, pairs=len(self.pairs), last_eval=int(self.last_eval), asn_db=self.asn_db)
 
     def state_to_json(self, now):
         cut = now - self.WINDOW
@@ -2135,6 +2312,7 @@ class Engine:
         self.clock = clock
         self.oui = Oui(self.cfg.oui)
         self.geo = Geo(self.cfg.geo_db)
+        self.asn = Asn(self.cfg.asn_db)
         self.intel = Intel(self.cfg)
         self.detectors = list(detectors) if detectors is not None else \
             [IntelDetector(), SuricataDetector()] + behaviour_detectors()
@@ -2169,7 +2347,7 @@ class Engine:
         self.wan_devs = set()
         self.topology_at = 0
         self.config = {}
-        self.overlay = {"names": {}, "expected": [], "silence": [], "forget": []}
+        self.overlay = {"names": {}, "expected": [], "silence": [], "forget": [], "shadow_reset": []}
         self.forget_done = set()        # (device, request time) handled since the start
         self.forget_log = []            # last outcomes (status.json "forget")
         self.silence_next_expiry = 0
@@ -2316,12 +2494,33 @@ class Engine:
         fg, ch = self._load_if_changed("forget.json")
         if ch:
             self.overlay["forget"] = forget_entries(fg, self.clock())
+        rs, ch = self._load_if_changed(SHADOW_RESET_FILE)
+        if ch:
+            self.overlay["shadow_reset"] = shadow_resets(rs)
+            self.apply_shadow_reset()
         sil, ch = self._load_if_changed("silence.json")
         now = self.clock()
         if ch:
             self.overlay["silence"] = silence_rules(sil)
         if ch or (self.silence_next_expiry and now >= self.silence_next_expiry):
             self._apply_silence(now)
+
+    def apply_shadow_reset(self):
+        """Shadow resets (shadow-reset.json, `devicewatch.py shadow-reset
+        <detector>`): a detector's shadow rows that began before the reset
+        are dropped - a new soak after tuning; other detectors' rows stay.
+        Rows that begin later are kept, so a reset applies once however
+        often the file is read again."""
+        for r in self.overlay.get("shadow_reset") or []:
+            drop = [k for k, f in self.shadow.items() if (f.get("detector") or f.get("kind")) == r["detector"]
+                    and (f.get("first") or 0) <= r["at"]]
+            for k in drop:
+                del self.shadow[k]
+            if drop:
+                for det in self.detectors:
+                    if det.behaviour and det.name == r["detector"]:
+                        det.reset_reports()
+                self.last_save = 0          # persist with the next cycle
 
     def _apply_expected(self):
         for f in self.findings.values():
@@ -3034,6 +3233,21 @@ class Engine:
             typ = guess_type(d, self.oui.vendor(mac) if mac else "", names, sw)[0]
             self.dev_types[did] = typ
         return typ
+
+    def device_groups(self, did):
+        """("v:<MAC vendor>", "t:<guessed type>") of a device, for "common
+        among devices of the same maker / type" (beaconing); a private MAC
+        has no vendor, an unknown type is no group."""
+        out = []
+        d = self.devices.get(did) or {}
+        mac = d.get("mac")
+        vendor = self.oui.vendor(mac) if mac and not is_private_mac(mac) else ""
+        if vendor:
+            out.append("v:" + vendor.lower())
+        typ = self.device_type(did)
+        if typ and typ != "unknown":
+            out.append("t:" + typ)
+        return tuple(out)
 
     def _lan_flow(self, ev, o, oif, r, cr, did):
         """Device -> LAN host / router flow (D3): the router's own services in
@@ -3819,6 +4033,38 @@ def forget_entries(data, now):
     return out[-FORGET_MAX:]
 
 
+SHADOW_RESET_FILE = "shadow-reset.json"
+
+
+def shadow_resets(data):
+    """Valid entries of shadow-reset.json: newest {detector, at, by} per
+    behaviour detector."""
+    out = {}
+    for e in (data.get("resets") if isinstance(data, dict) else None) or []:
+        if not isinstance(e, dict) or e.get("detector") not in BEHAVIOUR_DETECTORS:
+            continue
+        at = e.get("at")
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
+            continue
+        if e["detector"] not in out or at > out[e["detector"]]["at"]:
+            out[e["detector"]] = {"detector": e["detector"], "at": int(at), "by": str(e.get("by") or "")[:64]}
+    return [out[k] for k in sorted(out)]
+
+
+def request_shadow_reset(cfg, detector, by="", now=None):
+    """Write a shadow reset for `detector` into the overlay (root: the
+    engine applies it next cycle). Returns the entry."""
+    if detector not in BEHAVIOUR_DETECTORS:
+        raise ValueError("unknown detector %r" % (detector,))
+    path = cfg.conf(SHADOW_RESET_FILE)
+    entries = [e for e in shadow_resets(read_json(path, {}, 1 << 20) or {}) if e["detector"] != detector]
+    entry = {"detector": detector, "at": int(time.time() if now is None else now), "by": str(by or "")[:64]}
+    entries.append(entry)
+    os.makedirs(cfg.conf_dir, mode=0o755, exist_ok=True)
+    atomic_write_json(path, {"version": 1, "resets": entries}, 0o644, indent=1)
+    return entry
+
+
 def forget_hides(entries, device):
     """True when a forget request covers this device's current record."""
     return any(e["device"] == device.get("id") and (device.get("last_seen") or 0) <= e["at"] for e in entries)
@@ -3982,6 +4228,16 @@ def main(argv):
         return 0
     if cmd == "status":
         print(json.dumps(read_json(cfg.state("status.json"), {}), indent=1))
+        return 0
+    if cmd == "shadow-reset" and len(argv) >= 2:
+        by = argv[argv.index("--by") + 1] if "--by" in argv[:-1] else os.environ.get("SUDO_USER", "")
+        try:
+            e = request_shadow_reset(cfg, argv[1], by)
+        except (ValueError, OSError) as exc:
+            print("devicewatch: shadow reset failed: %s" % exc, file=sys.stderr)
+            return 1
+        print("devicewatch: %s shadow rows from before %s will be cleared on the next cycle"
+              % (e["detector"], time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(e["at"]))))
         return 0
     print(__doc__.split("\n\n")[1])
     return 2

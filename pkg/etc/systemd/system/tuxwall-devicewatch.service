@@ -32,7 +32,7 @@ StateDirectory=tuxwall/devices
 StateDirectoryMode=0750
 TemporaryFileSystem=/var/lib/tuxwall:ro
 BindPaths=/var/lib/tuxwall/devices
-BindReadOnlyPaths=-/var/lib/tuxwall/shared -/var/lib/tuxwall/dbip-city-lite.mmdb
+BindReadOnlyPaths=-/var/lib/tuxwall/shared -/var/lib/tuxwall/dbip-city-lite.mmdb -/var/lib/tuxwall/dbip-asn-lite.mmdb
 # _kea membership must not reach Kea's control socket
 InaccessiblePaths=-/run/kea -/etc/wireguard -/etc/tuxwall/agent
 

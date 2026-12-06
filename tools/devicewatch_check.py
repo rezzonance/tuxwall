@@ -55,6 +55,14 @@ domains and made-up MACs; no command, network or real log is touched.
   baseline bounds and retention, restart persistence; the API's Detector
   tuning routes (admin + same Origin), shadow rows kept out of summary,
   threat table, device detail and Home Assistant.
+- Beaconing tuning (after the wave-1 soak): every allow-list category and
+  the soak's destination classes (incl. Apple 17.0.0.0/8, AWS Cognito) never
+  count while customer-hosting names and look-alikes do; severity by device
+  type (computer host name info, IoT host name low, IoT rare raw address
+  outside the big clouds medium, threat-list hit high, no ASN data low);
+  same-type / same-maker devices sharing a destination never fire; the
+  shadow reset (overlay + CLI: beaconing rows go, the others stay, applied
+  once); the expected overlay on dns_bypass in mode on.
 """
 import base64
 import configparser
@@ -1843,11 +1851,13 @@ def t_behaviour():
     sh = {(f["device"], f["kind"], f["indicator"]): f for f in eng.shadow.values()}
     check(set(eng.modes.values()) == {"shadow"}, "defaults: every behaviour detector in shadow mode")
     b = sh.get((L, "beaconing", BEACON_DOM))
-    check(b is not None and b["reason"] == "shadow" and b["severity"] == "medium" and b["details"]["interval_s"] in (299, 300, 301)
-          and b["details"]["devices"] == 1 and b["details"]["checkins"] >= 140,
-          "D1: a regular beacon to a rare destination (named by DNS) -> shadow row, key = destination (%r)" % (b and b["details"]))
+    check(b is not None and b["reason"] == "shadow" and b["severity"] == "info" and b["details"]["interval_s"] in (299, 300, 301)
+          and b["details"]["devices"] == 1 and b["details"]["checkins"] >= 140 and b["details"]["device_type"] == "computer",
+          "D1: a laptop's regular beacon to a rare destination (named by DNS) -> shadow row (info), key = destination (%r)"
+          % (b and b["details"]))
     b2 = sh.get((I, "beaconing", "beacon-two.example.net"))
-    check(b2 is not None and b2["indicator_type"] == "domain", "D1: destination named by the TLS server name (ssl.log)")
+    check(b2 is not None and b2["indicator_type"] == "domain" and b2["severity"] == "low",
+          "D1: destination named by the TLS server name (ssl.log); an IoT device's domain beacon is low")
     beac = [k for k in sh if k[1] == "beaconing"]
     check(len(beac) == 2, "D1: NTP, OS update checks, HA cloud, push, shared vendor telemetry, browsing -> no beacon (%r)"
           % beac)
@@ -1960,6 +1970,235 @@ def t_behaviour():
           "baselines: JSON round trip, aggregates only (no destination stored)")
     bl2.prune(NOW + 31 * 86400)
     check(L not in bl2.devs and not bl2.cur, "baselines: a device not seen for 30 days is dropped (retention)")
+
+
+# Beaconing tuning after the wave-1 shadow soak (Dec 2026): every beacon
+# it found was vendor/app telemetry. Fixtures: documentation addresses,
+# generic vendor domains, made-up device names.
+BT_MACS = {"laptop-t": "00:00:5e:00:53:31", "esp-a1a1a1": "02:00:5e:10:00:41", "esp-b2b2b2": "02:00:5e:10:00:42",
+           "camera-c": "02:00:5e:10:00:43", "device-u": "02:00:5e:10:00:44", "dev-x1": "00:00:5e:00:53:45",
+           "dev-x2": "00:00:5e:00:53:46"}
+BT_IPS = {"laptop-t": "192.0.2.20", "esp-a1a1a1": "192.0.2.80", "esp-b2b2b2": "192.0.2.81", "camera-c": "192.0.2.21",
+          "device-u": "192.0.2.22", "dev-x1": "192.0.2.23", "dev-x2": "192.0.2.24"}
+BT_ASN = {"203.0.113.150": 64500, "203.0.113.151": 16509, "203.0.113.152": 64500, "203.0.113.153": 64500,
+          "203.0.113.154": 64500, "203.0.113.155": 64500, "17.57.144.12": 714}
+
+
+class FakeAsn:
+    available = checked = True
+
+    def ready(self):
+        return True
+
+    def number(self, ip):
+        return BT_ASN.get(ip, 0)
+
+
+def bt_engine(name, with_asn=True):
+    r = make_root(name)
+    w(r + "/var/lib/kea/kea-leases4.csv", leases_csv([(BT_IPS[n], m, n, NOW + 9000) for n, m in BT_MACS.items()]))
+    w(r + "/etc/tuxwall/devices/local-indicators.json", json.dumps({"version": 1, "indicators": [
+        {"type": "ip", "value": "203.0.113.152", "severity": "high", "note": "test"}]}))
+    src = FakeSources()
+    src.neigh = [{"dst": BT_IPS[n], "dev": "lan0.10" if n.startswith("esp") else "lan0", "lladdr": m,
+                  "state": ["REACHABLE"]} for n, m in BT_MACS.items()]
+    clock = Clock(NOW - 13 * 3600)
+    eng = dw.Engine(dw.Config(r), src, clock)
+    if with_asn:
+        eng.asn = FakeAsn()
+    eng.cycle()
+    start = NOW - 12 * 3600
+    beacons = [("laptop-t", "sync.rare-app.example", "198.51.100.140"),      # computer, rare host name -> info
+               ("esp-a1a1a1", "app.govee.com", "198.51.100.141"),            # IoT vendor cloud (allow-list)
+               ("camera-c", None, "17.57.144.12"),                           # Apple 17.0.0.0/8, no name
+               ("esp-a1a1a1", "cloud.rare-iot.example", "198.51.100.142"),   # IoT, rare host name -> low
+               ("esp-a1a1a1", None, "203.0.113.150"),                        # IoT, rare raw address outside the clouds
+               ("camera-c", None, "203.0.113.151"),                          # camera, rare raw address in AWS -> low
+               ("device-u", None, "203.0.113.152"),                          # unknown, raw address on a threat list
+               ("esp-a1a1a1", None, "203.0.113.153"), ("esp-b2b2b2", None, "203.0.113.153"),  # same type
+               ("camera-c", None, "203.0.113.154"), ("device-u", None, "203.0.113.154"),      # 2 users, different
+               ("dev-x1", None, "203.0.113.155"), ("dev-x2", None, "203.0.113.155")]          # same maker (OUI)
+    conns, dnsl = [], []
+    for i, (dev, name, ip) in enumerate(beacons):
+        if name:
+            dnsl.append(dns(start, BT_IPS[dev], name, [ip], tid=10 + i))
+        for k in range(12 * 3600 // 300):
+            conns.append(conn(start + 20 + i + k * 300 + (k % 3), BT_IPS[dev], ip, ob=400, rb=800))
+    conns.sort(key=lambda x: json.loads(x)["ts"])
+    zeek(r, "dns", "".join(dnsl))
+    zeek(r, "conn", "".join(conns))
+    clock.t = NOW
+    eng.cycle()
+    ids = {n: dw.mac_id(m) for n, m in BT_MACS.items()}
+    rows = {(n, f["indicator"]): f for f in eng.shadow.values() if f["kind"] == "beaconing"
+            for n in ids if ids[n] == f["device"]}
+    return r, eng, clock, ids, rows
+
+
+def t_beacon_tuning():
+    # every allow-list category: an entry and a subdomain of it never count
+    bad = [(g, n) for g, names in dw.BEACON_ALLOW_GROUPS.items() for n in names
+           if not (dw.beacon_allowed(n) and dw.beacon_allowed("x1." + n))]
+    check(len(dw.BEACON_ALLOW_GROUPS) >= 15 and len(dw.BEACON_ALLOW) >= 200 and not bad,
+          "allow-list: %d categories, %d names, each (and its subdomains) allowed (%r)"
+          % (len(dw.BEACON_ALLOW_GROUPS), len(dw.BEACON_ALLOW), bad[:3]))
+    review = ("accounts.hubspaceconnect.com", "api2.afero.net", "cognito-idp.us-east-1.amazonaws.com", "app2.govee.com",
+              "app.govee.com", "iot-x1prod-usc-1.azure-devices.net", "provprod02.clouddevice.io",
+              "weather02.clouddevice.io", "acrobat.adobe.com", "harmonydl.adobe.com", "download.wireguard.com",
+              "crl3.digicert.com", "account-public-service-prod.ol.epicgames.com", "clientsettingscdn.roblox.com",
+              "apis.roblox.com", "catalog.gamepass.com", "mozilla-ohttp.fastly-edge.com", "ab-merchandise.opera-api.com",
+              "cloudflare-ech.com", "ping.archlinux.org", "cloudflare-quic.com", "mobile.launchdarkly.com",
+              "mbma-c-5-35-0.v2.tel.malwarebytes.com", "holocron.mwbsys.com", "api.tnapplications.com",
+              "network.bazaarvoice.com", "firetvcaptiveportal.com", "events.goskope.com", "gateway.gslb.goskope.com",
+              "sensor.cloud.tenable.com", "device-mgt-prd-us.smoothwall.cloud", "esp-us2.aptrinsic.com",
+              "connectivitycheck.gstatic.com", "connectivity-check.ubuntu.com", "nmcheck.gnome.org",
+              "ocsp.digicert.com", "r3.o.lencr.org", "ocsp.sectigo.com", "ocsp.globalsign.com", "a1.tuyaus.com",
+              "ts01-b.cloudsink.net", "x.sentinelone.net", "o1.ingest.sentry.io", "api.segment.io", "17.57.144.12",
+              "17.0.0.1")
+    check(all(dw.beacon_allowed(n) for n in review),
+          "allow-list: every destination class of the wave-1 soak (IoT clouds, HA integrations, software, games, "
+          "phones, managed laptops, CRL/OCSP, connectivity checks, Apple 17.0.0.0/8) (%r)"
+          % [n for n in review if not dw.beacon_allowed(n)])
+    check(not any(dw.beacon_allowed(n) for n in (
+        "bucket.s3.amazonaws.com", "ec2-198-51-100-1.compute-1.amazonaws.com", "d111.cloudfront.net",
+        "x.azurewebsites.net", "acct.blob.core.windows.net", "y.workers.dev", "z.global.ssl.fastly.net",
+        "fastly-edge.com", "govee.com.evil.example", "cognito-idp.us-east-1.amazonaws.com.evil.example",
+        "18.0.0.1", "198.51.100.7", "2001:db8::17")),
+          "allow-list: customer-content hosting / CDN names, look-alike suffixes and other addresses still count")
+    S = dw.beacon_severity
+    check(S("computer", False, 1, False) == "info" and S("phone", False, 1, False) == "info"
+          and S("tablet", False, 1, False) == "info" and S("vpn-client", False, 1, False) == "info"
+          and S("computer", True, 1, False, 64500) == "low"
+          and S("iot", False, 1, False, 64500) == "low" and S("unknown", False, 1, False) == "low"
+          and S("iot", True, 1, False, 64500) == "medium" and S("camera", True, 1, False, 0) == "medium"
+          and S("iot", True, 1, False, 16509) == "low" and S("iot", True, 2, False, 64500) == "low"
+          and S("iot", True, 1, False, None) == "low" and S("iot", True, 1, True, 16509) == "high"
+          and S("computer", False, 1, True) == "high",
+          "severity: computer/phone/tablet/VPN host name info (raw address low); IoT/unknown host name low; raw "
+          "address medium only when rare + outside the big clouds (no ASN data: low); threat-list hit high")
+
+    r, eng, clock, ids, rows = bt_engine("bt")
+    sev = {k: f["severity"] for k, f in rows.items()}
+    check(sev.get(("laptop-t", "sync.rare-app.example")) == "info", "engine: computer -> rare host name = info (%r)" % sev)
+    check(sev.get(("esp-a1a1a1", "cloud.rare-iot.example")) == "low", "engine: IoT -> rare host name = low")
+    check(sev.get(("esp-a1a1a1", "203.0.113.150")) == "medium"
+          and rows[("esp-a1a1a1", "203.0.113.150")]["details"].get("big_cloud") is False,
+          "engine: IoT -> rare raw address outside the big clouds = medium")
+    check(sev.get(("camera-c", "203.0.113.151")) == "low"
+          and rows[("camera-c", "203.0.113.151")]["details"].get("asn") == 16509,
+          "engine: camera -> rare raw address in a big cloud (AWS) = low")
+    check(sev.get(("device-u", "203.0.113.152")) == "high", "engine: unknown device -> raw address on a threat list = high")
+    check(not [k for k in rows if k[1] in ("app.govee.com", "17.57.144.12")],
+          "engine: an IoT vendor cloud on the allow-list and Apple's 17.0.0.0/8 never count")
+    check(not [k for k in rows if k[1] == "203.0.113.153"],
+          "engine: a raw address shared by 2 devices of the same type (two plugs) is fleet-common -> nothing")
+    check(not [k for k in rows if k[1] == "203.0.113.155"],
+          "engine: a raw address shared by 2 devices of the same maker (MAC vendor) is fleet-common -> nothing")
+    check(sev.get(("camera-c", "203.0.113.154")) == "low" and sev.get(("device-u", "203.0.113.154")) == "low",
+          "engine: a raw address 2 unrelated devices use is not rare -> low, not medium")
+    check(len(rows) == 7, "engine: exactly the expected beacon rows (%r)" % sorted(rows))
+    st = eng.status(clock.t)
+    check(st["detectors"]["beaconing"]["asn_db"] is True, "status: beaconing reports the ASN database")
+    check(eng.device_groups(ids["esp-a1a1a1"]) == ("t:iot",) and eng.device_groups(ids["dev-x1"])[0].startswith("v:")
+          and eng.device_groups(ids["device-u"]) == (),
+          "device groups: private MAC -> no vendor, unknown type -> no type group (%r)" % (eng.device_groups(ids["dev-x1"]),))
+    check(dw.guess_type({"kind": "mac"}, "", [("dhcp", "lwip0")], [])[0] == "iot"
+          and dw.guess_type({"kind": "mac"}, "", [("dhcp", "wlan0")], [])[0] == "iot",
+          "type: lwIP / embedded Wi-Fi default host names are IoT")
+    _r2, eng2, _c2, _i2, rows2 = bt_engine("bt-noasn", with_asn=False)
+    check(rows2.get(("esp-a1a1a1", "203.0.113.150"), {}).get("severity") == "low"
+          and eng2.status(NOW)["detectors"]["beaconing"]["asn_db"] is False,
+          "engine without the ASN database: an IoT raw-address beacon stays low")
+
+    # shadow reset: beaconing rows go, the other detectors' rows stay; applied once
+    def srow(kind, ind, first):
+        return {"id": "%016x" % (abs(hash((kind, ind))) % (1 << 60)), "device": ids["laptop-t"], "kind": kind,
+                "indicator": ind, "indicator_type": "provider", "severity": "info", "title": "t", "source": kind,
+                "first": first, "last": first, "count": 1, "details": {}, "shadow": True, "reason": "shadow",
+                "detector": kind, "days": {}}
+    for f in (srow("dns_bypass", "cloudflare", NOW - 3600), srow("internal_scan", "hosts:tcp/80", NOW - 3600)):
+        eng.shadow[f["id"]] = f
+    bd = [d for d in eng.detectors if d.name == "beaconing"][0]
+    before = len([f for f in eng.shadow.values() if f["kind"] == "beaconing"])
+    check(before == 7 and any(p[5] for p in bd.pairs.values()), "shadow reset: beaconing rows before (%d)" % before)
+    e = dw.request_shadow_reset(dw.Config(r), "beaconing", "tester", now=NOW + 30)
+    conf = json.load(open(r + "/etc/tuxwall/devices/shadow-reset.json"))
+    check(conf == {"version": 1, "resets": [{"detector": "beaconing", "at": int(NOW + 30), "by": "tester"}]} and e["at"] == NOW + 30
+          and os.stat(r + "/etc/tuxwall/devices/shadow-reset.json").st_mode & 0o777 == 0o644,
+          "shadow reset: overlay file written (detector, time, who; 0644)")
+    clock.t = NOW + 60
+    eng.cycle()
+    kinds = sorted(f["kind"] for f in eng.shadow.values())
+    check(kinds == ["dns_bypass", "internal_scan"] and not any(p[5] or p[6] or p[7] for p in bd.pairs.values())
+          and len(bd.pairs) > 0,
+          "shadow reset: beaconing rows cleared, dns_bypass + internal_scan rows kept, check-ins kept, reports re-armed (%r)"
+          % kinds)
+    out = json.load(open(r + "/var/lib/tuxwall/devices/shadow.json"))
+    check(sorted(f["kind"] for f in out["findings"]) == kinds, "shadow reset: shadow.json rewritten")
+    det = [d for d in eng.detectors if d.name == "beaconing"][0]
+    eng.record_behaviour(det, ids["esp-a1a1a1"], {"kind": "beaconing", "indicator": "new.rare.example",
+                                                  "indicator_type": "domain", "severity": "low", "title": "t"}, NOW + 90)
+    os.utime(r + "/etc/tuxwall/devices/shadow-reset.json", (NOW + 120, NOW + 120))
+    clock.t = NOW + 180
+    eng.cycle()
+    eng.save_state()
+    eng3 = dw.Engine(dw.Config(r), FakeSources(), Clock(NOW + 240))
+    eng3.load_state()
+    eng3.load_overlays()
+    check(any(f["indicator"] == "new.rare.example" for f in eng.shadow.values())
+          and any(f["indicator"] == "new.rare.example" for f in eng3.shadow.values()) and len(eng3.shadow) == 3,
+          "shadow reset: rows of the new soak survive re-reading the overlay and a restart")
+    check(dw.shadow_resets({"resets": [{"detector": "bogus", "at": 5}, {"detector": "beaconing", "at": "x"},
+                                       {"detector": "beaconing", "at": True}, {"detector": "beaconing", "at": 10},
+                                       {"detector": "beaconing", "at": 20, "by": "b" * 99}]})
+          == [{"detector": "beaconing", "at": 20, "by": "b" * 64}] and dw.shadow_resets(None) == [],
+          "shadow reset: validation (known detector, numeric time, newest wins, bounded name)")
+    old_env = os.environ.get("TUXWALL_DEVICEWATCH_ROOT")
+    os.environ["TUXWALL_DEVICEWATCH_ROOT"] = r
+    try:
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc_bad = dw.main(["shadow-reset", "bogus"])
+            rc_ok = dw.main(["shadow-reset", "internal_scan", "--by", "cli"])
+    finally:
+        if old_env is None:
+            os.environ.pop("TUXWALL_DEVICEWATCH_ROOT", None)
+        else:
+            os.environ["TUXWALL_DEVICEWATCH_ROOT"] = old_env
+    conf = json.load(open(r + "/etc/tuxwall/devices/shadow-reset.json"))
+    check(rc_bad == 1 and rc_ok == 0 and sorted(x["detector"] for x in conf["resets"]) == ["beaconing", "internal_scan"]
+          and [x["by"] for x in conf["resets"] if x["detector"] == "internal_scan"] == ["cli"],
+          "shadow reset CLI: unknown detector refused; a second detector merged into the overlay")
+
+    # expected overlay on dns_bypass (mode on, established IoT device): no event, no health impact
+    r, src = beh_root("bt-exp", {"detectors": {"beaconing": "shadow", "dns_bypass": "on", "internal_scan": "on"}})
+    I = dw.mac_id(MAC_I)
+    w(r + "/etc/tuxwall/devices/expected.json", json.dumps({"version": 1, "entries": [
+        {"device": I, "kind": "dns_bypass", "indicator": "google", "at": int(NOW), "by": "t", "note": ""},
+        {"device": I, "kind": "dns_bypass", "indicator": "quad9", "at": int(NOW), "by": "t", "note": ""}]}))
+    clock = Clock(NOW - 13 * 3600)
+    eng = dw.Engine(dw.Config(r), src, clock)
+    eng.cycle()
+    beh_logs(r, NOW - 12 * 3600)
+    clock.t = NOW
+    eng.baselines.devs[I] = dict(eng.baselines._rec(I, NOW - 9 * 86400), start=int(NOW - 9 * 86400), hours=60)
+    eng.cycle()
+    f_i = {f["indicator"]: f for f in eng.findings.values() if f["device"] == I and f["kind"] == "dns_bypass"}
+    evp = r + "/var/lib/tuxwall/devices/events.jsonl"
+    evs = [json.loads(x) for x in open(evp)] if os.path.exists(evp) else []
+    devs = {d["id"]: d for d in json.load(open(r + "/var/lib/tuxwall/devices/devices.json"))["devices"]}
+    check(set(f_i) == {"google", "quad9"} and all(f["expected"] and f["severity"] == "medium" for f in f_i.values())
+          and not [e for e in evs if e.get("device") == I and e.get("kind") == "dns_bypass"]
+          and not any(f["kind"] == "dns_bypass" and f["device"] == I and not dw.suppressed(f)
+                      for f in eng.findings.values()),
+          "expected overlay on dns_bypass: the IoT device's DoH/DoT findings are recorded as expected, no alert event (%r)"
+          % sorted(f_i))
+    check(all(f["reason"] == "learning" for f in eng.shadow.values() if f["kind"] in ("dns_bypass", "internal_scan"))
+          and eng.modes == {"beaconing": "shadow", "dns_bypass": "on", "internal_scan": "on"},
+          "modes beaconing shadow / dns_bypass + internal_scan on: learning devices stay in shadow (reason learning)")
+    check(devs[I]["id"] == I and not any(f["kind"] == "beaconing" for f in eng.findings.values()),
+          "beaconing in shadow never becomes a finding")
 
 
 def t_behaviour_api():
@@ -2112,6 +2351,8 @@ def t_units():
     check("-/var/lib/tuxwall/shared" in ro and not any(x.endswith("wg-peers.json") for x in ro)
           and dw.Config("").wg_snapshot == "/var/lib/tuxwall/shared/wg-peers.json",
           "DW-4: the WireGuard snapshot is mapped as its directory (atomic rewrites stay visible) (%r)" % ro)
+    check("-" + dw.Config("").geo_db in ro and "-" + dw.Config("").asn_db in ro,
+          "analysis service: the country and ASN databases are mapped read-only (optional, '-') (%r)" % ro)
     geo = open(os.path.join(ROOT, "www", "scripts", "geoip-setup.sh")).read()
     check("try-restart tuxwall-devicewatch" in geo, "DW-4: geoip-setup.sh restarts the engine after replacing the mapped database")
     fu = unit("tuxwall-devicewatch-feeds.service")
@@ -2137,7 +2378,7 @@ def t_units():
 
 
 for t in (t_follower, t_feeds, t_engine, t_campaign4, t_false_positives, t_small_batch, t_score, t_silence, t_forget,
-          t_units, t_guidance, t_behaviour, t_api, t_behaviour_api, t_forget_api):
+          t_units, t_guidance, t_behaviour, t_beacon_tuning, t_api, t_behaviour_api, t_forget_api):
     try:
         t()
     except Exception:
