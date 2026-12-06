@@ -349,7 +349,7 @@ There are **no default credentials**. On a fresh install, the dashboard opens a 
 1. Create the first administrator account with a strong password.
 2. Sign in and open **Settings → Users** to add any additional admins or read-only viewers.
 3. Enroll TOTP in **Settings** if you want two-factor authentication.
-4. Review **Settings → Plugins** to enable optional integrations.
+4. Review **System → Plugins** to enable optional integrations.
 
 The dashboard is restricted to your LAN/VPN by nginx. If you cannot reach it, confirm the LAN interface has an address and that nginx is running:
 
@@ -417,7 +417,7 @@ The dashboard is served over HTTPS by default (new installs and upgrades). Each 
 
 Plugins add a view, an API surface, or an alert source without changing the core dashboard. Each backend runs as an isolated unprivileged worker; credentials stay on the router in `/etc/tuxwall/plugins/<id>/config.json` and are never committed.
 
-Install and update plugins from **Settings → Plugins → Available Plugins**, or browse the source in [`plugins/`](plugins).
+Install and update plugins from **System → Plugins → Available Plugins**, or browse the source in [`plugins/`](plugins).
 
 | Plugin | Description |
 |---|---|
