@@ -293,7 +293,10 @@ try:
 
     # ── upload ─────────────────────────────────────────────────────────────
     mode(PORT, cap=200e6)
-    ph = M.SqmCfPhase("up", 8).run()
+    # 12 s, like the real 20 s phase long enough for the steady window to start 1 s after the last added
+    # stream: in an 8 s phase streams added at 4 s were still filling their socket buffers inside the window
+    # (upload counts what is handed to the socket) and the rate came out ~16 % high now and then
+    ph = M.SqmCfPhase("up", 12).run()
     st = ctl(PORT, "/__stats")
     check(ph["bps"] and abs(ph["bps"] - 200e6) / 200e6 < 0.15 and st["up"] >= ph["streams"] and st["recv"] > 0,
           "upload: POST /__up streams, steady %.0f Mbit of 200, %d requests" % ((ph["bps"] or 0) / 1e6, st["up"]))
