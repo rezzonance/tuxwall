@@ -23,6 +23,7 @@ import json
 import os
 import stat
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -46,7 +47,8 @@ M = H.mod
 TMP = H.scratch
 P = os.path.join(TMP, "bw-clients.json")
 check(M.BW_CLIENTS_FILE == os.path.join(TMP, "bw-clients.json"), "harness: history file in the scratch dir")
-T0 = 1796497200.0                      # an hour boundary
+T0 = float((int(time.time()) // 3600) * 3600 - 90000)   # an hour boundary 25 h ago (NOW = T0 + 1 day = 1 h ago):
+#   relative to the real clock - the /api/bandwidth/top endpoint measures ranges from time.time() (a fixed date failed after 7 days)
 MAC_TV, MAC_PC, MAC_PH = "02:00:5e:10:00:01", "02:00:5e:10:00:02", "02:00:5e:10:00:03"
 IP_TV, IP_PC, IP_PH, IP_VPN = "192.0.2.10", "192.0.2.11", "192.0.2.12", "198.51.100.7"
 TARGETS = {IP_TV: {"hostname": "tv-livingroom", "mac": MAC_TV.upper()},

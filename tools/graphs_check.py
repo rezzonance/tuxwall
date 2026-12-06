@@ -168,7 +168,8 @@ P_HITS = os.path.join(TMP, "sec-hits.json")
 M.UFW_LOG = os.path.join(TMP, "ufw.log")
 M.SURICATA_EVE_LOG = os.path.join(TMP, "eve.json")
 M.CANARY_LOG = os.path.join(TMP, "opencanary.log")
-T0 = 1796497200.0                      # an hour boundary
+T0 = float((int(time.time()) // 3600) * 3600 - 7200)   # an hour boundary 2 h ago - relative to the
+#   real clock: SecurityMonitor.record() and the 24 h minute window use time.time() (a fixed date failed a day later)
 
 
 def fresh():
@@ -362,6 +363,29 @@ r = H.request("GET", "/api/security/hits?range=7d", role="admin")
 check(r.status == 200 and len(r.json["points"]) == 168 and r.json["step"] == 3600, "hits endpoint: 7d shape")
 r = H.request("GET", "/api/security/hits?range=../../x", role="admin")
 check(r.status == 200 and r.json["range"] == "live", "hits endpoint: unknown range -> live")
+
+
+def rebased(o, delta):
+    """The fixture moved in time by delta seconds: every "timestamp" shifted and its
+    date/time siblings recomputed (the endpoint measures ranges from the real clock)."""
+    if isinstance(o, list):
+        return [rebased(x, delta) for x in o]
+    if not isinstance(o, dict):
+        return o
+    out = {k: rebased(v, delta) for k, v in o.items()}
+    if isinstance(out.get("timestamp"), (int, float)):
+        out["timestamp"] = int(out["timestamp"] + delta)
+        lt = time.localtime(out["timestamp"])
+        if isinstance(out.get("date"), dict):
+            out["date"] = dict(out["date"], year=lt.tm_year, month=lt.tm_mon, **({"day": lt.tm_mday} if "day" in out["date"] else {}))
+        if isinstance(out.get("time"), dict):
+            out["time"] = dict(out["time"], hour=lt.tm_hour, minute=lt.tm_min)
+    return out
+
+
+doc = rebased(doc, (int(time.time()) // 300) * 300 - UPD)
+M._VNSTAT_CACHE.update(at=0.0, data=None, error="")
+M.shutil.which = lambda n: "/usr/bin/vnstat"          # CI runners have no vnstat; run_ok answers with the fixture
 r = H.request("GET", "/api/bandwidth/history?range=24h", role="admin")
 check(r.status == 200 and r.json["available"] and {i["name"] for i in r.json["interfaces"]} >= {"eth0", "eth1"},
       "bandwidth history endpoint: vnstat series (%s)" % r.json.get("error"))
