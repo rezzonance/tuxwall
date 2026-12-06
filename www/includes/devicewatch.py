@@ -1654,7 +1654,7 @@ class BeaconDetector(Detector):
         for key in list(self.pairs):
             p = self.pairs[key]
             self._trim(p, cut)
-            if not p[0]:
+            if not p[0] or self.allowed(key[1]):    # allowed: check-ins from before an allow-list update
                 del self.pairs[key]
                 continue
             devs.add(key[0])
@@ -1737,7 +1737,7 @@ class BeaconDetector(Detector):
                 pts = [(int(t0) + int(d), int(s)) for d, s in zip(dts, sizes) if int(t0) + int(d) >= cut]
             except (TypeError, ValueError):
                 continue
-            if not pts or not DEVICE_ID_RE.match(str(did)) or len(self.pairs) >= self.MAX_PAIRS:
+            if not pts or not DEVICE_ID_RE.match(str(did)) or len(self.pairs) >= self.MAX_PAIRS or self.allowed(str(dest)):
                 continue
             self.pairs[(did, str(dest)[:255])] = [array("I", [t for t, _s in pts]),
                                                   array("I", [min(max(0, s), 0xffffffff) for _t, s in pts]),
@@ -2349,6 +2349,7 @@ class Engine:
         self.config = {}
         self.overlay = {"names": {}, "expected": [], "silence": [], "forget": [], "shadow_reset": []}
         self.forget_done = set()        # (device, request time) handled since the start
+        self.shadow_reset_done = {}     # detector -> time of the last shadow reset applied (engine.json)
         self.forget_log = []            # last outcomes (status.json "forget")
         self.silence_next_expiry = 0
         self.overlay_mtimes = {}
@@ -2399,6 +2400,10 @@ class Engine:
         for fid, f in (st.get("shadow") or {}).items():
             if isinstance(f, dict) and DEVICE_ID_RE.match(str(f.get("device") or "")) and f.get("kind"):
                 self.shadow[fid] = f
+        done = st.get("shadow_reset_done")
+        if isinstance(done, dict):
+            self.shadow_reset_done = {k: int(v) for k, v in done.items()
+                                      if k in BEHAVIOUR_DETECTORS and isinstance(v, (int, float))}
         return True
 
     def load_behaviour_state(self):
@@ -2441,7 +2446,8 @@ class Engine:
         st = {"schema": SCHEMA, "saved_at": int(self.clock()), "bootstrapped": self.bootstrapped,
               "journal_cursor": self.journal_cursor,
               "followers": {n: f.cp for n, f in self.followers.items()},
-              "devices": devs, "findings": self.findings, "ip_hist": self.ip_hist, "shadow": self.shadow}
+              "devices": devs, "findings": self.findings, "ip_hist": self.ip_hist, "shadow": self.shadow,
+              "shadow_reset_done": self.shadow_reset_done}
         atomic_write_json(self.cfg.state("engine.json"), st, 0o600)
         self.save_behaviour_state()
         self.last_save = self.clock()
@@ -2509,18 +2515,19 @@ class Engine:
         """Shadow resets (shadow-reset.json, `devicewatch.py shadow-reset
         <detector>`): a detector's shadow rows that began before the reset
         are dropped - a new soak after tuning; other detectors' rows stay.
-        Rows that begin later are kept, so a reset applies once however
-        often the file is read again."""
+        Each reset applies once (shadow_reset_done in engine.json): rows of
+        the new soak survive re-reading the file and restarts."""
         for r in self.overlay.get("shadow_reset") or []:
-            drop = [k for k, f in self.shadow.items() if (f.get("detector") or f.get("kind")) == r["detector"]
-                    and (f.get("first") or 0) <= r["at"]]
-            for k in drop:
+            if r["at"] <= self.shadow_reset_done.get(r["detector"], 0):
+                continue
+            self.shadow_reset_done[r["detector"]] = r["at"]
+            for k in [k for k, f in self.shadow.items() if (f.get("detector") or f.get("kind")) == r["detector"]
+                      and (f.get("first") or 0) <= r["at"]]:
                 del self.shadow[k]
-            if drop:
-                for det in self.detectors:
-                    if det.behaviour and det.name == r["detector"]:
-                        det.reset_reports()
-                self.last_save = 0          # persist with the next cycle
+            for det in self.detectors:
+                if det.behaviour and det.name == r["detector"]:
+                    det.reset_reports()
+            self.last_save = 0              # persist with the next cycle
 
     def _apply_expected(self):
         for f in self.findings.values():
@@ -3915,6 +3922,7 @@ class Engine:
                 "detectors": {d.name: dict(d.stats(), mode=self.modes.get(d.name, DETECTOR_DEFAULT_MODE))
                               for d in self.detectors if d.behaviour},
                 "baselines": self.baselines.counts(now), "shadow": len(self.shadow),
+                "shadow_resets": dict(self.shadow_reset_done),
                 "forget": list(self.forget_log)}
 
 

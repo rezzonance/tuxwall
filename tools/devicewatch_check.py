@@ -2136,8 +2136,10 @@ def t_beacon_tuning():
     out = json.load(open(r + "/var/lib/tuxwall/devices/shadow.json"))
     check(sorted(f["kind"] for f in out["findings"]) == kinds, "shadow reset: shadow.json rewritten")
     det = [d for d in eng.detectors if d.name == "beaconing"][0]
+    check(eng.status(clock.t)["shadow_resets"] == {"beaconing": int(NOW + 30)}, "shadow reset: applied, shown in status")
+    # the new soak's rows carry their last check-in time, which may be a little before the reset
     eng.record_behaviour(det, ids["esp-a1a1a1"], {"kind": "beaconing", "indicator": "new.rare.example",
-                                                  "indicator_type": "domain", "severity": "low", "title": "t"}, NOW + 90)
+                                                  "indicator_type": "domain", "severity": "low", "title": "t"}, NOW + 10)
     os.utime(r + "/etc/tuxwall/devices/shadow-reset.json", (NOW + 120, NOW + 120))
     clock.t = NOW + 180
     eng.cycle()
@@ -2148,6 +2150,19 @@ def t_beacon_tuning():
     check(any(f["indicator"] == "new.rare.example" for f in eng.shadow.values())
           and any(f["indicator"] == "new.rare.example" for f in eng3.shadow.values()) and len(eng3.shadow) == 3,
           "shadow reset: rows of the new soak survive re-reading the overlay and a restart")
+    # check-ins recorded before an allow-list update (restored state) are dropped, never reported
+    bdx = dw.BeaconDetector()
+    reg = [int(NOW - 40000 + k * 300) for k in range(130)]
+    pair = [ids["esp-a1a1a1"], "x1.app.govee.com", reg[0], [t - reg[0] for t in reg], [400] * 130, "198.51.100.141", 443,
+            "tcp", 0]
+    bdx.state_from_json({"v": 1, "pairs": [pair, [ids["esp-a1a1a1"], "cloud.rare-iot.example"] + pair[2:]]}, NOW)
+    bdy = dw.BeaconDetector()
+    from array import array
+    bdy.pairs[(ids["esp-a1a1a1"], "x1.app.govee.com")] = [array("I", reg), array("I", [400] * 130), "198.51.100.141", 443,
+                                                          "tcp", 0, 0, 0]
+    outy = bdy.on_cycle(eng3, NOW)
+    check(list(bdx.pairs) == [(ids["esp-a1a1a1"], "cloud.rare-iot.example")] and outy == [] and not bdy.pairs,
+          "beaconing: check-ins to a now allow-listed destination (older state) are dropped, not reported")
     check(dw.shadow_resets({"resets": [{"detector": "bogus", "at": 5}, {"detector": "beaconing", "at": "x"},
                                        {"detector": "beaconing", "at": True}, {"detector": "beaconing", "at": 10},
                                        {"detector": "beaconing", "at": 20, "by": "b" * 99}]})
