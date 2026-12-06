@@ -7834,6 +7834,8 @@
       const engines = Array.isArray(d.engines) ? d.engines : ["cloudflare"];
       const engSeg = document.getElementById("sqm-engine");
       if (engSeg) engSeg.hidden = !engines.includes("ookla");
+      const engHint = document.getElementById("sqm-engine-hint");
+      if (engHint) engHint.hidden = engines.includes("ookla");
       if (!engines.includes(sqm.engine) || (sqm.engine === "ookla" && !(d.ookla && d.ookla.accepted))) { sqm.engine = "cloudflare"; sqmChrome(); }
       if (!state.sqmTestRunning) els.sqmTest.disabled = false;
       const shapedBtn = document.querySelector('#sqm-mode [data-mode="shaped"]');
@@ -8219,7 +8221,9 @@
         `<dl class="sqm-t-dl"><dt>At rest</dt><dd>${lat(lastT.idle)}</dd><dt>↓ Loaded</dt><dd>${lat(lastT.dl)}${add(lastT.dl)}</dd>` +
         `<dt>↑ Loaded</dt><dd>${lat(lastT.ul)}${add(lastT.ul)}</dd>${sqmSpeedDT(lastT.shaped)}${lastT.shaped ? `<dd title="${esc(SQM_SHAPED_TIP)}">↓ ${esc(formatNumber(Math.round(lastT.down)))} · ↑ ${esc(sqmMbps(lastT.up))} <span class="muted">(≈ your limits)</span></dd>`
           : `<dd>↓ ${esc(sqmMbps(lastT.down))} · ↑ ${esc(sqmMbps(lastT.up))}</dd>`}</dl>` +
-        (lastT.maxed ? `<p class="sqm-warn">${esc(sqmMaxedNote(lastT))}</p>` : "");
+        (lastT.maxed ? `<p class="sqm-warn">${esc(sqmMaxedNote(lastT))}</p>` : "") +
+        // why a suggested limit is kept: said once, here (not again after the test or under the suggestion)
+        ((d.suggestion && d.suggestion.notes) || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
     }
     const sg = d.suggestion;
     if (!sg) {
@@ -8229,16 +8233,16 @@
     } else {
       const held = sg.held || {};
       const near = sg.current_down && sg.current_up && Math.abs(sg.down_mbit - sg.current_down) / sg.current_down < 0.02 && Math.abs(sg.up_mbit - sg.current_up) / sg.current_up < 0.02;
-      const basis = sg.runs > 1 ? `the median of the last ${sg.runs} tests (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))}; range ↓ ${esc(formatNumber(Math.round(sg.range_down[0])))}–${esc(formatNumber(Math.round(sg.range_down[1])))})`
-        : `the latest test (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))})`;
+      const eng = sg.engine === "cloudflare" ? "built-in" : "Ookla";
+      const basis = sg.runs > 1 ? `the median of the last ${sg.runs} ${eng} tests (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))}; range ↓ ${esc(formatNumber(Math.round(sg.range_down[0])))}–${esc(formatNumber(Math.round(sg.range_down[1])))})`
+        : `the latest ${eng} test (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))})`;
       const lineOnly = tests.some((t) => t.shaped) ? " (line-speed tests only)" : "";
       const admin = isAdminUser();
-      const kept = (dir) => (held[dir] ? ` <span class="muted" title="Kept at your current limit - see below">(kept)</span>` : "");
+      const kept = (dir) => (held[dir] ? ` <span class="muted" title="Kept at your current limit - see the note above">(kept)</span>` : "");
       sugEl.innerHTML = `<div class="sqm-t-sugh"><span>Suggested limits ↓ <b>${esc(formatNumber(sg.down_mbit))}</b>${kept("down")} ↑ <b>${esc(formatNumber(sg.up_mbit))}</b>${kept("up")} Mbps</span>` +
         (admin && !near ? `<button type="button" class="btn btn-sm btn-primary" id="sqm-sug-apply">Apply</button>` : "") + `</div>` +
         `<p class="muted">${Math.round(sg.factor * 100)} % of ${basis}${lineOnly}: CAKE has to be the slowest link to keep the queue in the router, 5–10 % under the line speed. ` +
-        `${near ? (held.down || held.up ? "" : "Your limits already match.") : `Now ↓ ${esc(formatNumber(sg.current_down || 0))} ↑ ${esc(formatNumber(sg.current_up || 0))} Mbps.`}${admin ? "" : " Administrators can apply them."}</p>` +
-        (sg.notes || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
+        `${near ? (held.down || held.up ? "" : "Your limits already match.") : `Now ↓ ${esc(formatNumber(sg.current_down || 0))} ↑ ${esc(formatNumber(sg.current_up || 0))} Mbps.`}${admin ? "" : " Administrators can apply them."}</p>`;
       const btn = document.getElementById("sqm-sug-apply");
       if (btn) btn.addEventListener("click", () => sqmApplySuggestion(sg));
     }
@@ -8345,6 +8349,12 @@
     if (!els.sqmApply) return;
     els.sqmApply.addEventListener("click", () => {
       sqmApplyLimits(parseInt(els.sqmDownIn.value, 10), parseInt(els.sqmUpIn.value, 10));
+    });
+    const engCopy = document.getElementById("sqm-engine-copy"), engCmd = document.getElementById("sqm-engine-cmd");
+    if (engCopy && engCmd) engCopy.addEventListener("click", async () => {
+      const ok = await copyLogText(engCmd.textContent.trim());
+      engCopy.textContent = ok ? "Copied" : "Copy failed";
+      setTimeout(() => { engCopy.textContent = "Copy"; }, 1500);
     });
     let pollTimer = null;
     const pollTest = async () => {

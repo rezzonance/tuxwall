@@ -257,6 +257,13 @@ def top_checks(t, html, dash):
     check(re.search(r'e\.key === "ArrowDown"', dash) and 'aria-describedby="bw-top-tip"' in dash and "twClients.openDevice(r.dev)" in dash,
           "dashboard.js: rows keyboard-navigable, tooltip described, Enter/click opens the device")
     check('".bw-top-row"' in read(os.path.join(ROOT, "www", "scripts", "buttons.js")), "buttons.js: ranked rows are not buttons")
+    # 3.5.2: the share bar sits fully below the card-head border (it was pulled 2 px up into it and cut off)
+    enh = read(os.path.join(CSS_DIR, "enhance.css"))
+    rules = re.findall(r"(?m)^\s*\.bw-top-bar \{([^}]*)\}", enh)
+    tops = [re.search(r"margin(?:-top)?:\s*(-?\d+)px", r) for r in rules]
+    check(rules and all(not re.search(r"margin(?:-top)?:\s*-", r) for r in rules)
+          and re.search(r"margin:\s*(\d+)px 14px", rules[0]) and int(tops[0].group(1)) >= 6,
+          "Top Downloaders: the share bar keeps >= 6 px below the card head, never a negative top margin %r" % [r[:60] for r in rules])
 
 
 def shaping_checks(t, html, dash):
@@ -286,12 +293,45 @@ def shaping_checks(t, html, dash):
     check(panels == ["shaping", "queues", "tests"], "three panels, one shown at a time: %r" % panels)
     check(len(re.findall(r'class="[^"]*\bbl-note\b', pane)) == 2 and "sqm-qnote" in pane and "sqm-t-note" in pane,
           "Traffic Shaping: two bl-notes (what good looks like; where the speed test comes from)")
+    # 3.5.2: the one speed-test note sits under the card grid and says why Ookla on multi-gigabit lines
+    note = [n for n in t.root.walk() if "sqm-t-note" in n.cls()]
+    shp = note[0].parent if len(note) == 1 else None
+    sibs = [c for c in shp.children if isinstance(c, Node)] if shp else []
+    check(len(note) == 1 and shp is not None and shp.attrs.get("data-bw-pane") == "shaping" and "fw-pane" in shp.cls()
+          and len(sibs) == 2 and "card-grid" in sibs[0].cls() and sibs[1] is note[0],
+          "Traffic Shaping: the note is the pane's last element, directly under its card grid")
     m = re.search(r'class="[^"]*\bsqm-t-note\b[^"]*">([^<]*)<', pane)
-    check(bool(m) and "Cloudflare's speed test service" in m.group(1) and "installed separately under its own licence" in m.group(1),
-          "Traffic Shaping: the note says the built-in test uses Cloudflare and Ookla is optional, under its own licence")
-    check(bool(m) and "runs on the router itself" in m.group(1) and "Wi-Fi doesn't affect it" in m.group(1)
-          and "use a wired computer" in m.group(1) and "Wi-Fi is usually the bottleneck" in m.group(1),
-          "Traffic Shaping: the same (one) note says the test runs on the router - compare from a wired computer, not Wi-Fi")
+    check(bool(m) and m.group(1) == ("The built-in test uses Cloudflare's speed test service, which usually tops out around 1 Gbit/s — "
+                                     "on multi-gigabit lines use Ookla to measure your maximum speed. "
+                                     "Ookla is optional and comes under its own licence."),
+          "Traffic Shaping: the note says the built-in test tops out around 1 Gbit/s - Ookla for multi-gigabit lines, optional, own licence")
+    check("runs on the router itself" not in html and "Wi-Fi doesn't affect it" not in html and "Wi-Fi is usually the bottleneck" not in html,
+          "Traffic Shaping: the 3.5.1 router / Wi-Fi sentence is gone")
+    check(re.search(r'\.fw-pane\[data-bw-pane="shaping"\]:not\(\[hidden\]\) ~ \.bw-hint \{ display: none; \}', css),
+          "Traffic Shaping: the interface-rates hint (about the other panes) gives way to the pane's note - no extra height")
+    # 3.5.2: Ookla not installed -> one line with the install command + Copy, for everyone, worded as the API's hint
+    hint = ids.get("sqm-engine-hint")
+    form = hint.parent if hint else None
+    check(hint is not None and "hidden" in hint.attrs and form is not None and "sqm-form" in form.cls()
+          and ids.get("sqm-engine") is not None and ids["sqm-engine"].parent is form,
+          "Traffic Shaping: the Ookla hint sits in the test toolbar, next to the engine choice (hidden until needed)")
+    m = re.search(r'<p class="sqm-engine-hint" id="sqm-engine-hint" hidden>(.*?)</p>', html, re.S)
+    api = read(os.path.join(ROOT, "www", "includes", "api_server.py"))
+    am = re.search(r'SQM_SPEEDTEST_INSTALL = "([^"]+)"\nSQM_SPEEDTEST_HINT = \("([^"]+)"\n\s+"([^"]+)" % SQM_SPEEDTEST_INSTALL\)', api)
+    api_hint = (am.group(2) + am.group(3)) % ("`%s`" % am.group(1)).strip("`") if am else ""
+    ui_hint = re.sub(r"\s+", " ", re.sub(r"<button[^>]*>Copy</button>", "", re.sub(r"</?code[^>]*>", "", m.group(1)))) if m else ""
+    check(am and m and ui_hint == api_hint.replace("`", "") and am.group(1) == "sudo bash /var/www/html/scripts/install-speedtest.sh"
+          and '<code id="sqm-engine-cmd">sudo bash /var/www/html/scripts/install-speedtest.sh</code>' in m.group(1),
+          "Traffic Shaping: the hint's text == api_server.py SQM_SPEEDTEST_HINT, the command in a <code> (%r)" % ui_hint)
+    cp = ids.get("sqm-engine-copy")
+    check(cp is not None and cp.tag == "button" and cp.attrs.get("type") == "button" and "btn" in cp.cls() and "btn-sm" in cp.cls()
+          and cp.parent is hint, "Traffic Shaping: a Copy button (existing btn btn-sm) in the hint")
+    check('engHint.hidden = engines.includes("ookla");' in dash and "copyLogText(engCmd.textContent.trim())" in dash,
+          "dashboard.js: the hint shows while Ookla's CLI is missing (status refresh), Copy copies the command")
+    inst = read(os.path.join(ROOT, "www", "scripts", "install-speedtest.sh"))
+    check("[[ -t 0 ]]" in inst and "Type yes to download" in inst and "--accept-ookla-license) ACCEPT=1" in inst
+          and "install -m 0755 \"$BIN\" /usr/local/bin/speedtest" in inst,
+          "install-speedtest.sh: asks 'yes' on a terminal (scripts: --accept-ookla-license), installs to /usr/local/bin")
     # 3.5.1: "With shaping" figures are the limits, not the line; Line speed says the shaper was off
     check('const SQM_SHAPED_LABEL = "Shaped throughput (≈ your limits)";' in dash
           and 'const SQM_SHAPED_TIP = "Measured through the shaper — not your line speed; use Line speed for that";' in dash
@@ -299,8 +339,19 @@ def shaping_checks(t, html, dash):
           and '"Shaper was off during this test"' in dash and "measured without shaping" not in dash,
           "dashboard.js: With shaping speeds labelled 'Shaped throughput (≈ your limits)' + tooltip (latest run, result, history, chart); "
           "Line speed results say the shaper was off")
-    check("function sqmMaxedNote(t)" in dash and "(sg.notes || []).map(" in dash and "const held = sg.held || {};" in dash,
+    check("function sqmMaxedNote(t)" in dash and "const held = sg.held || {};" in dash,
           "dashboard.js: 'line may be faster than this test can measure' note; held limit suggestions keep the limit, with the reason")
+    # 3.5.2: each message once - the held-limit notes only in the latest-test (bufferbloat results) block
+    m = re.search(r"function sqmRenderTests\(\) \{(.*?)\n  \}", dash, re.S)
+    body = m.group(1) if m else ""
+    run_part = body.split("const sg = d.suggestion;")[0]
+    sug_part = body.split("const sg = d.suggestion;")[-1]
+    check(len(re.findall(r"\.notes\)? \|\| \[\]\)\.map\(", dash)) == 1 and "((d.suggestion && d.suggestion.notes) || []).map(" in run_part
+          and "notes" not in sug_part.split("const btn =")[0].replace("see the note above", ""),
+          "dashboard.js: held-limit notes rendered once, in the latest-test block (not under the suggestion)")
+    check(dash.count("sqmMaxedNote(lastT)") == 1, "dashboard.js: the 'may be faster' note rendered once (latest-test block)")
+    check(dash.count('class="sqm-warn"') == 3 and 'id="sqm-t-run"' in html and html.count('id="sqm-test-result"') == 1
+          and html.count('id="sqm-t-sug"') == 1, "Traffic Shaping: one container per message kind (no duplicate warning blocks)")
     for hid in ("sqm-test-box", "sqm-test-stage", "sqm-test-result", "sqm-t-list", "sqm-opts"):
         check(hid in ids, "index.html: #%s" % hid)
     check(dash.count("TWChart.create(host, o)") == 1 and 'mk("sqm-graph", {\n        kind: "mirror"' in dash

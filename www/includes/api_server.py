@@ -16004,9 +16004,8 @@ def _sqm_wan():
 # hand; the package never downloads it). Offered only when the binary is
 # present.
 SQM_SPEEDTEST_INSTALL = "sudo bash /var/www/html/scripts/install-speedtest.sh"
-SQM_SPEEDTEST_HINT = ("Ookla's speedtest CLI is not installed (optional - the built-in test needs nothing). "
-                      "It is not shipped with TuxWall and comes under Ookla's own licence; to use it: `%s`"
-                      % SQM_SPEEDTEST_INSTALL)
+SQM_SPEEDTEST_HINT = ("Ookla (optional — best for multi-gigabit lines) isn't installed. TuxWall doesn't ship it; "
+                      "to add it, run on the router: `%s` — it shows Ookla's licence first." % SQM_SPEEDTEST_INSTALL)
 # Ookla's CLI asks whoever runs it to accept Ookla's licence (EULA) and
 # privacy policy (GDPR). TuxWall never accepts them on anyone's behalf: an
 # administrator accepts them once in Bandwidth > Traffic Shaping (the Ookla
@@ -16226,13 +16225,23 @@ def _sqm_run_maxed(t, d):
     return bool(t.get("maxed")) and d in (t.get("maxed_dirs") or SQM_DIRS)
 
 
-def sqm_cut_check(runs, d, proposed, cur):
-    """A proposed limit in direction d from these line-speed runs: None = fine
-    to suggest; "maxed" / "unconfirmed" = it would lower the current limit by
-    more than SQM_SUGGEST_CUT on the word of a run that could not fill the
-    line, or of fewer than 2 agreeing runs - don't suggest it."""
-    if not cur or not proposed or proposed >= cur * (1 - SQM_SUGGEST_CUT):
+def sqm_cut_check(runs, d, proposed, cur, engine=None):
+    """A proposed limit in direction d from these line-speed runs (one engine,
+    the newest last): None = fine to suggest; otherwise why not:
+    "ceiling" = a built-in run would lower a download limit above
+    SQM_CF_CEILING (Cloudflare's service tops out around there - only Ookla
+    may); "unconfirmed" / "maxed" = it would lower the limit by more than
+    SQM_SUGGEST_CUT although the newest run doesn't measure that low, on the
+    word of fewer than 2 agreeing runs, or of a run that could not fill the
+    line."""
+    if not cur or not proposed:
         return None
+    if engine == "cloudflare" and d == "down" and cur > SQM_CF_CEILING and proposed < cur:
+        return "ceiling"
+    if proposed >= cur * (1 - SQM_SUGGEST_CUT):
+        return None
+    if runs and (runs[-1].get(d) or 0) >= cur * (1 - SQM_SUGGEST_CUT):
+        return "unconfirmed"
     if any(_sqm_run_maxed(t, d) for t in runs):
         return "maxed"
     if not _sqm_runs_agree([t.get(d) for t in runs]):
@@ -16240,35 +16249,61 @@ def sqm_cut_check(runs, d, proposed, cur):
     return None
 
 
+def _sqm_mbps(x):
+    return "{:,}".format(int(round(x)))
+
+
 def sqm_hold_note(d, why, vals, cur):
-    """Why a lower limit is not suggested; vals = the speeds of the runs
-    looked at (the newest last)."""
+    """Why a lower limit is not suggested (one short line); vals = the speeds
+    of the runs looked at (the newest last)."""
     what = "download" if d == "down" else "upload"
     vals = [v for v in vals if v]
+    if why == "ceiling":
+        return ("Download limit kept: the built-in test tops out around 1 Gbit/s — use Ookla to measure a faster line.")
     if why == "maxed":
-        return ("Measured %s (%d Mbps) is far below your current limit (%d Mbps), but %s may not have filled the "
-                "line - no lower limit suggested." % (what, int(vals[-1]), int(cur),
-                                                      "the test" if len(vals) < 2 else "a recent test"))
+        return ("%s limit kept: the test may not have filled the line (%s Mbps measured)."
+                % (what.capitalize(), _sqm_mbps(vals[-1])))
     if len(vals) < 2:
-        return ("This test measured far less than your current %s limit (%d vs %d Mbps). Run it again (or compare "
-                "with Ookla / a wired PC) before lowering it." % (what, int(vals[-1]), int(cur)))
-    return ("The last tests disagree (%s %d-%d Mbps) and measured far less than your current limit (%d Mbps) on the "
-            "whole. Run it again (or compare with Ookla / a wired PC) before lowering it."
-            % (what, int(min(vals)), int(max(vals)), int(cur)))
+        return ("This test measured far less than your %s limit (%s vs %s Mbps) — run it again before lowering."
+                % (what, _sqm_mbps(vals[-1]), _sqm_mbps(cur)))
+    return ("Last %s tests disagree (%s–%s Mbps) — run again before lowering."
+            % (what, _sqm_mbps(min(vals)), _sqm_mbps(max(vals))))
+
+
+def _sqm_engine(t):
+    e = t.get("engine", "ookla")
+    return e if e in SQM_ENGINES else "ookla"
 
 
 def sqm_line_runs(tests, now=None):
-    """Line-speed runs (shaping off) of the last SQM_SUGGEST_DAYS days, oldest first."""
+    """Line-speed runs (shaping off) of the last SQM_SUGGEST_DAYS days, oldest
+    first. Built-in runs without "streams" came from the 3.5.0 engine (at most
+    ~8 connections: far too low on fast lines) and don't count."""
     now = time.time() if now is None else now
     return [t for t in tests or [] if t.get("down") and t.get("up") and not t.get("shaped")
-            and isinstance(t.get("t"), (int, float)) and t["t"] >= now - SQM_SUGGEST_DAYS * 86400]
+            and isinstance(t.get("t"), (int, float)) and t["t"] >= now - SQM_SUGGEST_DAYS * 86400
+            and not (_sqm_engine(t) == "cloudflare" and not isinstance(t.get("streams"), dict))]
 
 
-def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None, history=None, maxed_dirs=(), now=None):
+def sqm_engine_runs(runs, engine=None):
+    """(engine, runs of that engine): the given engine or the newest run's -
+    a median never mixes the built-in test with Ookla."""
+    if not engine:
+        if not runs:
+            return None, []
+        engine = _sqm_engine(runs[-1])
+    return engine, [t for t in runs if _sqm_engine(t) == engine]
+
+
+def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None, history=None, maxed_dirs=(), now=None,
+                engine="ookla"):
     """Suggested shaping rates (~93% of measured) + mismatch warnings for the
-    run just finished. A big cut needs the earlier line-speed runs in
-    `history` to agree (sqm_cut_check); a raise is suggested from one run."""
+    run just finished. A big cut needs the earlier line-speed runs of the same
+    engine in `history` to agree (sqm_cut_check); a raise is suggested from
+    one run. Why a cut is held is said once, by the suggestion
+    (sqm_limit_suggestion notes), not here."""
     now = time.time() if now is None else now
+    engine = engine if engine in SQM_ENGINES else "ookla"
     out = {}
     for label, meas in (("down", measured_down), ("up", measured_up)):
         if meas and meas > 0:
@@ -16277,26 +16312,25 @@ def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None, history=
             out[label + "_suggested"] = None
     warnings = []
     held = {}
-    earlier = sqm_line_runs(history, now)
+    earlier = sqm_engine_runs(sqm_line_runs(history, now), engine)[1]
     try:
         for d, meas, cfg in (("down", measured_down, cfg_down), ("up", measured_up, cfg_up)):
             if not (meas and cfg):
                 continue
             what = "download" if d == "down" else "upload"
-            this = {"t": now, d: meas, "maxed": d in (maxed_dirs or ()), "maxed_dirs": list(maxed_dirs or ())}
+            this = {"t": now, d: meas, "maxed": d in (maxed_dirs or ()), "maxed_dirs": list(maxed_dirs or ()), "engine": engine}
             runs = [t for t in earlier if t.get(d)][-(SQM_SUGGEST_RUNS - 1):] + [this]
             proposed = max(1, int(_sqm_median([t[d] for t in runs]) * SQM_SUGGEST_FACTOR))
-            why = sqm_cut_check(runs, d, proposed, cfg)
+            why = sqm_cut_check(runs, d, proposed, cfg, engine)
             if why:
                 held[d] = why
                 out[d + "_suggested"] = None
-                warnings.append(sqm_hold_note(d, why, [t[d] for t in runs], cfg))
             elif proposed < cfg * (1 - SQM_SUGGEST_CUT):
                 out[d + "_suggested"] = proposed
                 warnings.append(
                     "Measured %s (%d Mbps) is far below your current limit (%d Mbps), and the last %d tests agree. "
                     "Suggested limit: ~%d Mbps." % (what, int(meas), int(cfg), len(runs), proposed))
-            elif meas > cfg * 1.05:
+            elif meas > cfg * 1.05 and (out[d + "_suggested"] or 0) > cfg:   # never "raise" to less than the cap
                 warnings.append(
                     "Measured download (%d Mbps) exceeds the configured cap (%d Mbps) — "
                     "shaping is throttling you. Raise the cap to ~%d Mbps." % (int(meas), int(cfg), out["down_suggested"] or 0)
@@ -16423,7 +16457,8 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
             "result_url": (data.get("result") or {}).get("url"),
             # shaped runs measure the limits themselves: no limit advice from them
             "suggestion": None if shaped else sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"],
-                                                          history=get_sqm_tests().list(), maxed_dirs=maxed_dirs),
+                                                          history=get_sqm_tests().list(), maxed_dirs=maxed_dirs,
+                                                          engine=engine),
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "shaped": shaped, "engine": engine, "warnings": warnings,
         }
@@ -16444,8 +16479,11 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
                 result["idle_ms"] = bloat["idle"]["median"]
             result["bufferbloat"] = bloat
             if down_mbps and up_mbps:
-                get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data, shaped=shaped,
-                                                    engine=engine))
+                if get_sqm_tests().add(sqm_test_record(time.time(), down_mbps, up_mbps, bloat, conf, data, shaped=shaped,
+                                                       engine=engine)):
+                    # stored: the latest-test block shows the "may be faster" note - not twice
+                    maxed_notes = {sqm_maxed_note(d, (result.get("streams") or {}).get(d)) for d in maxed_dirs}
+                    result["warnings"] = [w for w in warnings if w not in maxed_notes]
         except Exception as exc:     # the grade is extra: never fail the speed test for it
             print("[sqm-tests] bufferbloat summary failed: %r" % (exc,), flush=True)
         with _sqm_test_lock:
@@ -17081,6 +17119,8 @@ SQM_SUGGEST_RUNS = 3
 SQM_SUGGEST_DAYS = 30              # older runs don't count for suggestions
 SQM_SUGGEST_CUT = 0.25             # lowering a limit by more than this needs ...
 SQM_SUGGEST_AGREE = 0.15           # ... 2 line-speed runs within 15 % of each other, none that could not fill the line
+SQM_CF_CEILING = 1000              # Mbit/s: Cloudflare's service tops out around here for one client - built-in runs
+                                   # never lower a download limit above it (they may raise it); only Ookla may
 _SQM_WINDOW_FRACTIONS = {"down": (0.15, 0.55), "up": (0.6, 1.0)}
 
 
@@ -17823,8 +17863,11 @@ def sqm_limit_suggestion(tests, conf=None, now=None):
     SQM_SUGGEST_DAYS days (fewer runs: what there is). Runs with shaping on
     measured the limits themselves: ignored. A limit that would drop by more
     than SQM_SUGGEST_CUT without 2 agreeing runs, or after a run that could
-    not fill the line, stays as it is ("held", with a note why)."""
-    runs = sqm_line_runs(tests, now)[-SQM_SUGGEST_RUNS:]
+    not fill the line, stays as it is ("held", with a note why). Only runs of
+    the newest run's engine count (sqm_engine_runs); a built-in run never
+    lowers a download limit above SQM_CF_CEILING."""
+    engine, runs = sqm_engine_runs(sqm_line_runs(tests, now))
+    runs = runs[-SQM_SUGGEST_RUNS:]
     if not runs:
         return None
     md, mu = _sqm_median([t["down"] for t in runs]), _sqm_median([t["up"] for t in runs])
@@ -17836,11 +17879,11 @@ def sqm_limit_suggestion(tests, conf=None, now=None):
            "down_mbit": max(1, min(10000, int(md * SQM_SUGGEST_FACTOR))),
            "up_mbit": max(1, min(10000, int(mu * SQM_SUGGEST_FACTOR))),
            "current_down": conf.get("down_mbit"), "current_up": conf.get("up_mbit"),
-           "days": SQM_SUGGEST_DAYS, "held": {}, "notes": [],
+           "days": SQM_SUGGEST_DAYS, "held": {}, "notes": [], "engine": engine,
            "maxed": any(t.get("maxed") for t in runs)}
     for d in SQM_DIRS:
         cur = conf.get(d + "_mbit")
-        why = sqm_cut_check(runs, d, out[d + "_mbit"], cur)
+        why = sqm_cut_check(runs, d, out[d + "_mbit"], cur, engine)
         if why:
             out["held"][d] = why
             out[d + "_mbit"] = int(cur)

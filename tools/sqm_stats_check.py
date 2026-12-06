@@ -22,7 +22,9 @@ bounded 0600 history); the test with shaping on ({"shaped": true}: no tc
 del / replace / add and no SQM script, refused while shaping is off, stored
 with shaped: true). Suggested limits (line-speed runs of the last 30 days
 only; no big cut from a single run, disagreeing runs or a run that could not
-fill the line; raising as before). Endpoints: 401
+fill the line; raising as before; 3.5.2: only runs of the newest run's
+engine, no 3.5.0 built-in runs, built-in runs never lower a download limit
+above 1 Gbit/s, notes follow the newest run and are said once). Endpoints: 401
 without a session, viewer-readable, range validated; the start body strictly
 validated (admin + CSRF as before, one test at a time); route_policy.
 """
@@ -373,10 +375,11 @@ check(M.sqm_limit_suggestion(sh) is None, "suggestion: only shaped runs -> none"
 check(M.SQM_SUGGEST_CUT == 0.25 and M.SQM_SUGGEST_AGREE == 0.15 and M.SQM_SUGGEST_DAYS == 30, "cut rules: > 25 %% needs 2 runs within 15 %%; 30 days")
 sg = M.sqm_limit_suggestion([rec(1, 436.9, 290.9)], CONF)        # the owner's first built-in run (8 streams)
 check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155 and sg["up_mbit"] == 270 and len(sg["notes"]) == 1
-      and "This test measured far less than your current download limit (436 vs 2155 Mbps). Run it again (or compare with Ookla / a wired PC) before lowering it." == sg["notes"][0],
+      and "This test measured far less than your download limit (437 vs 2,155 Mbps) — run it again before lowering." == sg["notes"][0],
       "cut: one low run -> the download limit is kept + 'run it again' %s" % sg)
 sg = M.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(1, 436.9, 290.9)], CONF)
-check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155 and "disagree" in sg["notes"][0] and "436-2310" in sg["notes"][0],
+check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155
+      and sg["notes"] == ["Last download tests disagree (437–2,310 Mbps) — run again before lowering."],
       "cut: two runs that disagree -> kept %s" % sg["notes"])
 sg = M.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
 check(sg["held"] == {} and sg["down_mbit"] == int(452.0 * 0.93) and sg["notes"] == [],
@@ -409,8 +412,9 @@ check(M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF,
 # the message after a run (sqm_suggest): the same rules, with the stored history
 out = M.sqm_suggest(436.9, 290.9, 2155, 271, history=[])
 w = " ".join(out["warnings"])
-check(out["held"] == {"down": "unconfirmed"} and out["down_suggested"] is None and "Run it again (or compare with Ookla / a wired PC) before lowering it" in w
-      and "slower tier" not in w and "ISP" not in w and "Consider shaping" not in w, "after a run: one low run -> no cut, run it again %s" % out)
+check(out["held"] == {"down": "unconfirmed"} and out["down_suggested"] is None and "lowering" not in w and "disagree" not in w
+      and "slower tier" not in w and "ISP" not in w and "Consider shaping" not in w,
+      "after a run: one low run -> no cut; why is said once, by the suggestion (not in the run's warnings) %s" % out)
 out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9), dict(rec(1, 400.0, 30.0), shaped=True)])
 check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93) and "the last 2 tests agree" in out["warnings"][0]
       and "Suggested limit: ~%d Mbps" % out["down_suggested"] in out["warnings"][0], "after a run: agreeing with the previous run -> cut suggested %s" % out["warnings"])
@@ -427,6 +431,86 @@ out = M.sqm_suggest(2000.0, 260.0, 2155, 271, history=[])
 check(out["warnings"] == [] and out["held"] == {}, "after a run: close to the limits -> nothing to say")
 out = M.sqm_suggest(436.9, None, 2155, 271, history=[])
 check(out["held"] == {"down": "unconfirmed"} and out["up_suggested"] is None, "after a run: upload failed -> download rules still apply")
+
+# 3.5.2: one engine per suggestion, no 3.5.0 built-in runs, built-in never lowers a download limit above ~1 Gbit/s,
+# messages follow the newest run, each said once
+def cf(t, d, u, **kw):
+    """A built-in (Cloudflare) run of the 3.5.1+ engine (has "streams")."""
+    return rec(t, d, u, engine="cloudflare", streams={"down": 24, "up": 16}, per_stream_mbps={"down": 44.7, "up": 18.2},
+               maxed=False, **kw)
+
+
+def cf_old(t, d, u):
+    """A 3.5.0 built-in run: no "streams" (the old 8-connection ramp)."""
+    return rec(t, d, u, engine="cloudflare")
+
+
+def ook(t, d, u, **kw):
+    return rec(t, d, u, engine="ookla", **kw)
+
+
+check(M.SQM_CF_CEILING == 1000, "ceiling: built-in runs never lower a download limit above 1000 Mbit/s")
+owner = [cf_old(14, 436.9, 290.9), cf(12, 1073.1, 290.8), ook(1, 2217.6, 293.7)]   # the owner's Dec 5/6 history
+check(all(M._sqm_test_valid(t) for t in owner), "fixtures: valid test records")
+sg = M.sqm_limit_suggestion(owner, CONF)
+check(sg["engine"] == "ookla" and sg["runs"] == 1 and sg["measured_down"] == 2217.6 and sg["held"] == {} and sg["notes"] == []
+      and sg["down_mbit"] == int(2217.6 * 0.93) and sg["up_mbit"] == int(293.7 * 0.93),
+      "engines: the owner's history -> only the newest (Ookla) run counts, no mixed median, no 'far less' note %s" % sg)
+check(M.sqm_line_runs(owner) == owner[1:], "old runs: a 3.5.0 built-in run (no streams) is not a line run for suggestions")
+check(M.sqm_limit_suggestion([cf_old(2, 436.9, 290.9), cf_old(1, 452.0, 288.0)], CONF) is None,
+      "old runs: only 3.5.0 built-in runs -> no suggestion")
+check(M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)["held"] == {},
+      "old runs: Ookla runs without an engine field (before 3.5.0) still count")
+sg = M.sqm_limit_suggestion(owner[:2], CONF)
+check(sg["engine"] == "cloudflare" and sg["runs"] == 1 and sg["held"] == {"down": "ceiling"} and sg["down_mbit"] == 2155
+      and sg["notes"] == ["Download limit kept: the built-in test tops out around 1 Gbit/s — use Ookla to measure a faster line."],
+      "ceiling: a built-in run at the ~1 Gbit/s plateau keeps a 2155 limit, one short note %s" % sg)
+sg = M.sqm_limit_suggestion([cf(3, 1071.0, 290.0), cf(2, 1069.0, 291.0), cf(1, 1073.1, 290.8)], CONF)
+check(sg["held"] == {"down": "ceiling"} and sg["down_mbit"] == 2155 and len(sg["notes"]) == 1,
+      "ceiling: even three agreeing built-in runs never lower a limit above 1 Gbit/s")
+sg = M.sqm_limit_suggestion([cf(1, 2300.0, 300.0)], {"down_mbit": 1500, "up_mbit": 271})
+check(sg["held"] == {} and sg["down_mbit"] == 2139, "ceiling: a built-in run may still raise a limit above 1 Gbit/s")
+sg = M.sqm_limit_suggestion([cf(2, 480.0, 40.0), cf(1, 470.0, 41.0)], {"down_mbit": 900, "up_mbit": 40})
+check(sg["held"] == {} and sg["down_mbit"] == int(475.0 * 0.93), "ceiling: limits up to 1 Gbit/s follow the usual rules (agreeing runs cut)")
+sg = M.sqm_limit_suggestion([cf(1, 470.0, 41.0)], {"down_mbit": 900, "up_mbit": 40})
+check(sg["held"] == {"down": "unconfirmed"}, "ceiling: <= 1 Gbit/s, one low built-in run -> held as before")
+sg = M.sqm_limit_suggestion([cf(1, 1073.1, 150.0)], CONF)
+check(sg["held"] == {"down": "ceiling", "up": "unconfirmed"} and len(sg["notes"]) == 2 and "upload limit (150 vs 271" in sg["notes"][1],
+      "ceiling: download only - upload follows the usual rules %s" % sg["notes"])
+sg = M.sqm_limit_suggestion([ook(4, 1100.0, 290.0), ook(3, 1050.0, 291.0), cf(2, 1073.0, 290.0), ook(1, 1080.0, 292.0)], CONF)
+check(sg["engine"] == "ookla" and sg["runs"] == 3 and sg["held"] == {} and sg["down_mbit"] == int(1080.0 * 0.93),
+      "engines: Ookla runs agree on a big cut -> suggested (the built-in run in between is skipped) %s" % sg["held"])
+sg = M.sqm_limit_suggestion([ook(3, 1000.0, 290.0), ook(2, 1010.0, 291.0), ook(1, 2217.6, 293.7)], CONF)
+check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155
+      and sg["notes"] == ["Last download tests disagree (1,000–2,218 Mbps) — run again before lowering."],
+      "latest: two low runs + a newest run above the limit -> no cut, never 'measured far less' %s" % sg["notes"])
+check(not any("far less" in n or "far below" in n for n in sg["notes"]), "latest: no 'far less than your limit' when the newest run is above it")
+sg = M.sqm_limit_suggestion([ook(30 * 24 + 2, 400.0, 290.0), ook(30 * 24 + 1, 410.0, 290.0), ook(1, 420.0, 291.0)], CONF)
+check(sg["runs"] == 1 and sg["held"] == {"down": "unconfirmed"}, "30 days: older Ookla runs don't confirm a cut")
+for vals, want in (([436.9, 2217.6], "Last download tests disagree (437–2,218 Mbps) — run again before lowering."),
+                   ([452.0], "This test measured far less than your download limit (452 vs 2,155 Mbps) — run it again before lowering.")):
+    n = M.sqm_hold_note("down", "unconfirmed", vals, 2155)
+    check(n == want and len(n) <= 110, "notes: short %r" % n)
+check(M.sqm_hold_note("up", "maxed", [100.0], 271) == "Upload limit kept: the test may not have filled the line (100 Mbps measured).",
+      "notes: maxed, short")
+# after a run (sqm_suggest): the run's own engine only; never the hold note (said once, by the suggestion)
+out = M.sqm_suggest(1073.1, 290.8, 2155, 271, history=owner[:1], engine="cloudflare")
+check(out["held"] == {"down": "ceiling"} and out["down_suggested"] is None and out["warnings"] == [],
+      "after a run: built-in at the plateau -> kept, nothing said twice %s" % out)
+out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[cf(1, 436.9, 290.9)], engine="ookla")
+check(out["held"] == {"down": "unconfirmed"}, "after a run: a built-in run does not confirm an Ookla cut")
+out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[ook(1, 436.9, 290.9)], engine="ookla")
+check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93), "after a run: an earlier Ookla run confirms an Ookla cut")
+out = M.sqm_suggest(452.0, 288.0, 900, 271, history=[cf(1, 436.9, 290.9), cf_old(1, 440.0, 290.0)], engine="cloudflare")
+check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93) and "the last 2 tests agree" in out["warnings"][0],
+      "after a run: built-in <= 1 Gbit/s, agreeing built-in runs (3.5.0 run ignored) -> cut suggested %s" % out["warnings"])
+out = M.sqm_suggest(2400.0, 300.0, 2155, 271, history=[cf(2, 2350.0, 300.0), ook(1, 900.0, 100.0)], engine="cloudflare")
+check(out["down_suggested"] == 2232 and out["held"] == {} and len(out["warnings"]) == 2 and "Raise the cap" in out["warnings"][0],
+      "after a run: the raise path unchanged for built-in runs (the Ookla run is not mixed in) %s" % out)
+out = M.sqm_suggest(1073.1, 290.8, 2155, 271, history=[], engine="cloudflare")
+check(not any("raise it to ~270" in w for w in out["warnings"]) and out["warnings"] == [],
+      "after a run: no 'raise it' to a value below the cap (290.8 x 0.93 = 270 < 271) %s" % out["warnings"])
+
 src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
 check("slower tier" not in src and "Consider shaping" not in src, "no 'the ISP may have provisioned a slower tier' advice anywhere")
 

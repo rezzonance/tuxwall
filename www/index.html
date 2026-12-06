@@ -2722,6 +2722,8 @@
               <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-engine="ookla" title="Ookla's speedtest CLI - installed separately on this router, under Ookla's own licence; an administrator accepts its licence and privacy terms once before the first test">Ookla</button>
             </div>
             <button id="sqm-test" class="btn" type="button" title="Measures idle latency for 5 s, then runs a speed test (built-in: Cloudflare's speed test service) while pinging (bufferbloat grade). Line speed lifts shaping for the test and restores it; With shaping keeps CAKE in place"><span class="sqm-long">Run speedtest</span><span class="sqm-short">Run test</span></button>
+            <!-- Ookla's CLI not installed: how to add it (shown for everyone; same wording as api_server.py SQM_SPEEDTEST_HINT) -->
+            <p class="sqm-engine-hint" id="sqm-engine-hint" hidden>Ookla (optional — best for multi-gigabit lines) isn't installed. TuxWall doesn't ship it; to add it, run on the router: <code id="sqm-engine-cmd">sudo bash /var/www/html/scripts/install-speedtest.sh</code> <button type="button" class="btn btn-sm" id="sqm-engine-copy" title="Copy the command">Copy</button> — it shows Ookla's licence first.</p>
           </div>
           <div class="sqm-bar">
             <div class="seg-btns twc-range sqm-view" id="sqm-view" role="radiogroup" aria-label="Show">
@@ -2776,7 +2778,6 @@
               </div>
               <div class="sqm-t-run" id="sqm-t-run"></div>
               <div class="sqm-t-sug" id="sqm-t-sug"></div>
-              <p class="muted bl-note bl-note-sm sqm-t-note">This test runs on the router itself — your laptop's or phone's Wi-Fi doesn't affect it. To compare from a device (e.g. a browser speed test), use a wired computer: Wi-Fi is usually the bottleneck and shows less than your line can do. Built-in test: Cloudflare's speed test service; Ookla is optional and installed separately under its own licence.</p>
             </div>
             <div class="sqm-t-chart">
               <div class="sqm-mini-h">Added latency per run <span class="muted" id="sqm-t-sub"></span></div>
@@ -2786,6 +2787,7 @@
           </div>
         </div>
       </div>
+      <p class="muted bl-note bl-note-sm sqm-t-note">The built-in test uses Cloudflare's speed test service, which usually tops out around 1 Gbit/s — on multi-gigabit lines use Ookla to measure your maximum speed. Ookla is optional and comes under its own licence.</p>
       </div>
 
       <p class="muted bl-note bl-note-sm bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>

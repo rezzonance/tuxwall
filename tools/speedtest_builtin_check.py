@@ -451,7 +451,9 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
                   "start: Ookla absent -> refused with the install hint (%s)" % exc)
         r = H.request("GET", "/api/sqm", role="viewer")
         check(r.status == 200 and r.json["engines"] == ["cloudflare"] and r.json["engine_default"] == "cloudflare"
-              and "not shipped with TuxWall" in r.json["speedtest_hint"] and "licence" in r.json["speedtest_hint"],
+              and r.json["speedtest_hint"] == M.SQM_SPEEDTEST_HINT and "doesn't ship it" in r.json["speedtest_hint"]
+              and "`sudo bash /var/www/html/scripts/install-speedtest.sh`" in r.json["speedtest_hint"]
+              and "shows Ookla's licence first" in r.json["speedtest_hint"],
               "GET /api/sqm: engines + an accurate hint about Ookla (%s)" % (r.json or {}).get("engines"))
         with open(os.path.join(OOKLA, "speedtest"), "w") as f:
             f.write(PY + "import sys\nsys.exit(1)\n")
@@ -479,10 +481,14 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
               and tests[0]["server"] == "Cloudflare TST", "e2e line: stored with engine cloudflare, shaped false")
         check(took < M.SQM_BLOAT_IDLE + 2 * M.SQM_CF_PHASE + 8, "e2e line: %.1f s (idle + 2 phases + overhead)" % took)
         sug = res.get("suggestion") or {}
-        check(sug.get("held", {}).get("down") == "unconfirmed" and sug.get("down_suggested") is None
-              and any("Run it again (or compare with Ookla / a wired PC) before lowering it" in w for w in sug.get("warnings", []))
-              and not any("slower tier" in w or "Consider shaping" in w for w in sug.get("warnings", [])),
-              "e2e line: ~400 of a 2155 limit, one run -> no cut, run it again %s" % sug.get("warnings"))
+        # 3.5.2: a built-in run never lowers a limit above 1 Gbit/s; why is said once, by the suggestion (not the run's warnings)
+        sg_ = M.sqm_limit_suggestion(tests, M.load_sqm_conf()) or {}
+        check(sug.get("held", {}).get("down") == "ceiling" and sug.get("down_suggested") is None
+              and not any("lowering" in w or "tops out" in w for w in sug.get("warnings", []))
+              and not any("slower tier" in w or "Consider shaping" in w for w in sug.get("warnings", []))
+              and sg_.get("held") == {"down": "ceiling"} and sg_.get("engine") == "cloudflare"
+              and [n for n in sg_.get("notes", []) if "tops out around 1 Gbit/s" in n] == sg_.get("notes"),
+              "e2e line: ~400 of a 2155 limit, built-in -> kept, the note once (suggestion) %s / %s" % (sug.get("warnings"), sg_.get("notes")))
         check(tests[0].get("streams", {}).get("down") == 16 and tests[0].get("maxed") is False and tests[0].get("per_stream_mbps", {}).get("down"),
               "e2e line: stored streams / per_stream_mbps / maxed false %s" % {k: tests[0].get(k) for k in ("streams", "per_stream_mbps", "maxed")})
         st = ctl(PORT, "/__stats")
@@ -525,16 +531,18 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         check(not st_["error"] and res.get("maxed") is True and "down" in res.get("maxed_dirs", []) and res["streams"]["down"] == 16
               and 20 <= (res.get("per_stream_mbps") or {}).get("down", 0) <= 30,
               "e2e maxed: result says so %s" % {k: res.get(k) for k in ("maxed", "maxed_dirs", "streams", "per_stream_mbps")})
-        check(any("may be faster than this test can measure (all 16 connections busy)" in w for w in res.get("warnings", [])),
-              "e2e maxed: the note %s" % res.get("warnings"))
-        check(sug.get("held", {}).get("down") == "maxed" and sug.get("down_suggested") is None
+        check(not any("may be faster than this test can measure" in w for w in res.get("warnings", [])),
+              "e2e maxed: the note is not in the result's warnings - the stored run shows it in the latest-test block (once) %s"
+              % res.get("warnings"))
+        # a 2155 limit is above what the built-in test can confirm: kept ("ceiling", 3.5.2) before the maxed rule
+        check(sug.get("held", {}).get("down") == "ceiling" and sug.get("down_suggested") is None
               and not any("slower tier" in w for w in sug.get("warnings", [])),
               "e2e maxed: no lower download limit suggested (cap 2155) %s" % sug)
         check(rec_.get("maxed") is True and rec_.get("maxed_dirs") and rec_["streams"]["down"] == 16 and rec_["per_stream_mbps"]["down"]
               and M._sqm_test_valid(rec_), "e2e maxed: stored with streams / per_stream_mbps / maxed %s"
               % {k: rec_.get(k) for k in ("streams", "per_stream_mbps", "maxed", "maxed_dirs")})
         sg_ = M.sqm_limit_suggestion(tests, M.load_sqm_conf())
-        check(sg_ and sg_["held"].get("down") == "maxed" and sg_["down_mbit"] == 2155, "e2e maxed: the suggestion box keeps 2155 too %s"
+        check(sg_ and sg_["held"].get("down") == "ceiling" and sg_["down_mbit"] == 2155 and sg_["engine"] == "cloudflare", "e2e maxed: the suggestion box keeps 2155 too %s"
               % (sg_ or {}).get("held"))
         alive = []
         for pid in children:

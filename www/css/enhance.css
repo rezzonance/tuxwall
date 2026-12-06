@@ -692,7 +692,8 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
 .bw-top-foot[hidden] { display: none; }
 .bw-top-foot .twc-strip { margin: 0; flex: 1 1 auto; min-width: 0; }
 .bw-top-foot .tw-more-btn { flex: none; margin-left: auto; justify-content: center; }
-.bw-top-bar { display: flex; gap: 2px; height: 8px; margin: -2px 14px 6px; border-radius: 999px; overflow: hidden;
+/* the share bar sits fully below the card-head border (3.5.2: was pulled 2 px up into it and cut off) */
+.bw-top-bar { display: flex; gap: 2px; height: 8px; margin: 8px 14px 6px; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--text) 6%, transparent); }
 .bw-top-seg { flex: 1 1 0; min-width: 3px; background: var(--c); }
 .bw-top-seg-o { background: color-mix(in srgb, var(--muted) 45%, transparent); }
@@ -851,7 +852,15 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   #sqm-mode .sqm-short { display: inline; }
   #sqm-card .sqm-form input[type="number"] { flex-basis: 90px; }
 }
-.bl-note.sqm-t-note { margin: 8px 0 0; font-size: 10.5px; line-height: 1.45; }
+/* the pane's one note sits under the card grid, where the interface-rates hint (about the other panes) would be */
+.bl-note.sqm-t-note { margin: 18px 0 0; font-size: 11px; line-height: 1.5; }
+#view-bandwidth .fw-pane[data-bw-pane="shaping"]:not([hidden]) ~ .bw-hint { display: none; }
+/* Ookla's CLI not installed: one compact line under the toolbar, with the command + Copy */
+#sqm-card .sqm-form .sqm-engine-hint { flex: 1 1 100%; order: 9; margin: -2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+#sqm-card .sqm-form .sqm-engine-hint[hidden] { display: none; }
+.sqm-engine-hint code { padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-elev);
+  color: var(--text); font-size: 10.5px; overflow-wrap: anywhere; }
+#sqm-card .sqm-form .sqm-engine-hint .btn { min-height: 0; padding: 0 8px; font-size: 10.5px; line-height: 17px; vertical-align: 0; }
 
 @media (max-width: 760px) {
   .bw-graph { height: 240px; }
