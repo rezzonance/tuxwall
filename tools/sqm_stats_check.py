@@ -20,7 +20,9 @@ ping / speedtest / tc / bash binaries in a temp dir (never the real ones:
 the start + lock are unchanged, shaping is restored, each run is stored in a
 bounded 0600 history); the test with shaping on ({"shaped": true}: no tc
 del / replace / add and no SQM script, refused while shaping is off, stored
-with shaped: true). Suggested limits (line-speed runs only). Endpoints: 401
+with shaped: true). Suggested limits (line-speed runs of the last 30 days
+only; no big cut from a single run, disagreeing runs or a run that could not
+fill the line; raising as before). Endpoints: 401
 without a session, viewer-readable, range validated; the start body strictly
 validated (admin + CSRF as before, one test at a time); route_policy.
 """
@@ -335,37 +337,105 @@ bb = M.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), {})
 check(bb["grade"] is None and bb["added_ms"] is None, "bufferbloat: nothing measured -> no grade")
 
 # ── suggestion ─────────────────────────────────────────────────────────────
+NOW = time.time()                       # run times are relative to the real clock (no date bombs)
+HOUR, DAY = 3600, 86400
 
 
-def rec(t, d, u, grade="B"):
-    return {"t": t, "down": d, "up": u, "idle": {"median": 10.0, "p95": 12.0}, "dl": {"median": 50.0, "p95": 80.0},
-            "ul": {"median": 30.0, "p95": 40.0}, "added": 40.0, "grade": grade, "method": "progress", "shaped": False,
-            "limits": {"down": 2000, "up": 270}, "server": "Example ISP - Example City"}
+def rec(t, d, u, grade="B", **kw):
+    """t: hours ago (small numbers) or an absolute time."""
+    r = {"t": int(NOW - t * HOUR) if t < 10 ** 6 else int(t), "down": d, "up": u, "idle": {"median": 10.0, "p95": 12.0},
+         "dl": {"median": 50.0, "p95": 80.0}, "ul": {"median": 30.0, "p95": 40.0}, "added": 40.0, "grade": grade, "method": "progress",
+         "shaped": False, "limits": {"down": 2000, "up": 270}, "server": "Example ISP - Example City"}
+    r.update(kw)
+    return r
 
 
+CONF = {"down_mbit": 2155, "up_mbit": 271}
 check(M.sqm_limit_suggestion([]) is None, "suggestion: no runs -> none")
-sg = M.sqm_limit_suggestion([rec(1, 2300.0, 300.0)], {"down_mbit": 2155, "up_mbit": 271})
-check(sg["runs"] == 1 and sg["down_mbit"] == 2139 and sg["up_mbit"] == 279 and sg["current_down"] == 2155,
-      "suggestion: one run -> 93 %% of it %s" % sg)
-sg = M.sqm_limit_suggestion([rec(1, 100.0, 10.0), rec(2, 2300.0, 300.0), rec(3, 2100.0, 290.0), rec(4, 2500.0, 310.0)])
+sg = M.sqm_limit_suggestion([rec(1, 2300.0, 300.0)], CONF)
+check(sg["runs"] == 1 and sg["down_mbit"] == 2139 and sg["up_mbit"] == 279 and sg["current_down"] == 2155 and sg["held"] == {}
+      and sg["notes"] == [] and sg["days"] == 30, "suggestion: one run -> 93 %% of it (raising: from one run, as before) %s" % sg)
+sg = M.sqm_limit_suggestion([rec(9, 100.0, 10.0), rec(8, 2300.0, 300.0), rec(7, 2100.0, 290.0), rec(6, 2500.0, 310.0)])
 check(sg["runs"] == 3 and sg["measured_down"] == 2300.0 and sg["measured_up"] == 300.0 and sg["down_mbit"] == 2139
-      and sg["range_down"] == [2100.0, 2500.0] and sg["times"] == [2, 3, 4], "suggestion: median of the last 3 %s" % sg)
-sg = M.sqm_limit_suggestion([rec(1, 2000.0, 200.0), rec(2, 2200.0, 300.0)])
+      and sg["range_down"] == [2100.0, 2500.0] and sg["times"] == [rec(t, 0, 0)["t"] for t in (8, 7, 6)], "suggestion: median of the last 3 %s" % sg)
+sg = M.sqm_limit_suggestion([rec(2, 2000.0, 200.0), rec(1, 2200.0, 300.0)])
 check(sg["measured_down"] == 2100.0 and sg["up_mbit"] == 232, "suggestion: two runs -> their mean (median of 2)")
 sg = M.sqm_limit_suggestion([rec(1, 50000.0, 0.5)])
 check(sg["down_mbit"] == 10000 and sg["up_mbit"] == 1, "suggestion: clamped to what POST /api/sqm accepts (1..10000)")
 check(M.SQM_SUGGEST_FACTOR == 0.93 and 0.9 <= M.SQM_SUGGEST_FACTOR <= 0.95, "suggestion: factor in the 90-95 % band")
-sh = [dict(rec(i, 400.0 + i, 40.0), shaped=True) for i in (5, 6, 7)]
-sg = M.sqm_limit_suggestion([rec(1, 2300.0, 300.0), rec(2, 2100.0, 290.0)] + sh)
-check(sg["runs"] == 2 and sg["times"] == [1, 2] and sg["measured_down"] == 2200.0, "suggestion: runs with shaping on are ignored %s" % sg)
+sh = [dict(rec(i, 400.0 + i, 40.0), shaped=True) for i in (3, 2, 1)]
+sg = M.sqm_limit_suggestion([rec(5, 2300.0, 300.0), rec(4, 2100.0, 290.0)] + sh)
+check(sg["runs"] == 2 and sg["times"] == [rec(5, 0, 0)["t"], rec(4, 0, 0)["t"]] and sg["measured_down"] == 2200.0,
+      "suggestion: runs with shaping on are ignored %s" % sg)
 check(M.sqm_limit_suggestion(sh) is None, "suggestion: only shaped runs -> none")
+
+# 3.5.1: never a big cut from one run, a run that could not fill the line, or old runs
+check(M.SQM_SUGGEST_CUT == 0.25 and M.SQM_SUGGEST_AGREE == 0.15 and M.SQM_SUGGEST_DAYS == 30, "cut rules: > 25 %% needs 2 runs within 15 %%; 30 days")
+sg = M.sqm_limit_suggestion([rec(1, 436.9, 290.9)], CONF)        # the owner's first built-in run (8 streams)
+check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155 and sg["up_mbit"] == 270 and len(sg["notes"]) == 1
+      and "This test measured far less than your current download limit (436 vs 2155 Mbps). Run it again (or compare with Ookla / a wired PC) before lowering it." == sg["notes"][0],
+      "cut: one low run -> the download limit is kept + 'run it again' %s" % sg)
+sg = M.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(1, 436.9, 290.9)], CONF)
+check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155 and "disagree" in sg["notes"][0] and "436-2310" in sg["notes"][0],
+      "cut: two runs that disagree -> kept %s" % sg["notes"])
+sg = M.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
+check(sg["held"] == {} and sg["down_mbit"] == int(452.0 * 0.93) and sg["notes"] == [],
+      "cut: two agreeing low runs (436 / 452, within 15 %%) -> the cut is suggested (%s)" % sg["down_mbit"])
+sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
+check(sg["held"] == {} and sg["down_mbit"] == int((436.9 + 452.0) / 2 * 0.93), "cut: just the two agreeing runs -> suggested (%s)" % sg["down_mbit"])
+sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 380.0, 288.0)], CONF)
+check(sg["held"] == {}, "cut: 437 / 380 are 13 %% apart -> agree (%s)" % sg["held"])
+sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 360.0, 288.0)], CONF)
+check(sg["held"] == {"down": "unconfirmed"}, "cut: 437 / 360 are 18 %% apart -> no agreement, kept (%s)" % sg["held"])
+sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True, maxed_dirs=["down"])], CONF)
+check(sg["held"] == {"down": "maxed"} and sg["down_mbit"] == 2155 and sg["maxed"] is True and "may not have filled the line" in sg["notes"][0],
+      "cut: a run with every connection busy -> no cut %s" % sg["notes"])
+sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True, maxed_dirs=["up"])], CONF)
+check(sg["held"] == {} and sg["down_mbit"] < 500, "cut: upload maxed does not block a download cut (%s)" % sg["held"])
+sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True)], CONF)
+check(sg["held"] == {"down": "maxed"}, "cut: maxed without directions -> both directions held")
+sg = M.sqm_limit_suggestion([rec(1, 1900.0, 100.0)], CONF)
+check(sg["held"] == {"up": "unconfirmed"} and sg["up_mbit"] == 271 and sg["down_mbit"] == 1767 and "upload limit (100 vs 271" in sg["notes"][0],
+      "cut: a small down cut (-18 %%) is fine from one run; a big upload cut is held %s" % sg)
+sg = M.sqm_limit_suggestion([rec(1, 2400.0, 300.0)], CONF)
+check(sg["held"] == {} and sg["down_mbit"] == 2232 and sg["up_mbit"] == 279, "raise: one run above the limits -> suggested as before")
+# 30 days
+sg = M.sqm_limit_suggestion([rec(31 * 24, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
+check(sg["runs"] == 1 and sg["held"] == {"down": "unconfirmed"}, "30 days: a 31-day-old run does not count (nor agree) %s" % sg["runs"])
+check(M.sqm_limit_suggestion([rec(31 * 24, 2400.0, 300.0), rec(40 * 24, 2300.0, 300.0)], CONF) is None, "30 days: only old runs -> no suggestion")
+check(M.sqm_limit_suggestion([rec(29 * 24, 2400.0, 300.0)], CONF)["runs"] == 1, "30 days: a 29-day-old run counts")
+check(M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF, now=NOW + 31 * DAY) is None, "30 days: relative to now")
+
+# the message after a run (sqm_suggest): the same rules, with the stored history
+out = M.sqm_suggest(436.9, 290.9, 2155, 271, history=[])
+w = " ".join(out["warnings"])
+check(out["held"] == {"down": "unconfirmed"} and out["down_suggested"] is None and "Run it again (or compare with Ookla / a wired PC) before lowering it" in w
+      and "slower tier" not in w and "ISP" not in w and "Consider shaping" not in w, "after a run: one low run -> no cut, run it again %s" % out)
+out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9), dict(rec(1, 400.0, 30.0), shaped=True)])
+check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93) and "the last 2 tests agree" in out["warnings"][0]
+      and "Suggested limit: ~%d Mbps" % out["down_suggested"] in out["warnings"][0], "after a run: agreeing with the previous run -> cut suggested %s" % out["warnings"])
+out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9)], maxed_dirs=["down"])
+check(out["held"] == {"down": "maxed"} and out["down_suggested"] is None, "after a run: maxed -> no cut")
+out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(31 * 24, 436.9, 290.9)])
+check(out["held"] == {"down": "unconfirmed"}, "after a run: a 31-day-old run does not confirm")
+out = M.sqm_suggest(2400.0, 300.0, 2155, 271, history=[])
+check(out["down_suggested"] == 2232 and out["up_suggested"] == 279 and out["held"] == {}
+      and out["warnings"] == ["Measured download (2400 Mbps) exceeds the configured cap (2155 Mbps) — shaping is throttling you. Raise the cap to ~2232 Mbps.",
+                              "Measured upload (300 Mbps) exceeds the configured cap (271 Mbps) — raise it to ~279 Mbps."],
+      "after a run: the raise path unchanged %s" % out["warnings"])
+out = M.sqm_suggest(2000.0, 260.0, 2155, 271, history=[])
+check(out["warnings"] == [] and out["held"] == {}, "after a run: close to the limits -> nothing to say")
+out = M.sqm_suggest(436.9, None, 2155, 271, history=[])
+check(out["held"] == {"down": "unconfirmed"} and out["up_suggested"] is None, "after a run: upload failed -> download rules still apply")
+src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
+check("slower tier" not in src and "Consider shaping" not in src, "no 'the ISP may have provisioned a slower tier' advice anywhere")
 
 # ── test history store ─────────────────────────────────────────────────────
 TP = M.SQM_TESTS_FILE
 store = M.SqmTests(path=TP)
 for i in range(55):
     store.add(rec(1000 + i, 2000.0 + i, 280.0))
-check(len(store.list()) == 50 and store.list()[0]["t"] == 1005, "tests: bounded to the last 50")
+check(len(store.list()) == 50 and store.list()[0]["t"] == rec(1005, 0, 0)["t"], "tests: bounded to the last 50")
 check(stat.S_IMODE(os.stat(TP).st_mode) == 0o600 and os.path.getsize(TP) < M.SQM_TESTS_READ_MAX, "tests: 0600, small")
 check(len(M.SqmTests(path=TP).list()) == 50, "tests: reload")
 bad = rec(1, 2000.0, 280.0)
@@ -386,6 +456,21 @@ r1 = M.sqm_test_record(5000.4, 2310.55, 291.04, M.sqm_bufferbloat(samples, (90, 
                        {"down_mbit": 2155, "up_mbit": 271}, {"server": {"name": "Example - City"}})
 check(M._sqm_test_valid(r1) and r1["t"] == 5000 and r1["down"] == 2310.6 and r1["grade"] == "C" and r1["limits"] == {"down": 2155, "up": 271}
       and r1["idle"] == {"median": 10.5, "p95": 11.0} and r1["server"] == "Example - City", "tests: record from a run %s" % r1)
+res_cf = {"server": {"name": "Cloudflare EWR"}, "download": {"bandwidth": 237_500_000, "streams": 32, "maxed": True, "per_stream": 7_421_875},
+          "upload": {"bandwidth": 36_000_000, "streams": 16, "maxed": False, "per_stream": 2_250_000}}
+r2 = M.sqm_test_record(NOW, 1900.0, 288.0, M.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125)), CONF, res_cf, engine="cloudflare")
+check(M._sqm_test_valid(r2) and r2["streams"] == {"down": 32, "up": 16} and r2["per_stream_mbps"] == {"down": 59.4, "up": 18.0}
+      and r2["maxed"] is True and r2["maxed_dirs"] == ["down"], "tests: built-in run stores streams / per_stream_mbps / maxed %s"
+      % {k: r2.get(k) for k in ("streams", "per_stream_mbps", "maxed", "maxed_dirs")})
+r3 = M.sqm_test_record(NOW, 900.0, 88.0, None, CONF, dict(res_cf, download=dict(res_cf["download"], maxed=False)), engine="cloudflare")
+check(r3["maxed"] is False and "maxed_dirs" not in r3 and M._sqm_test_valid(r3), "tests: not maxed -> maxed false, no directions")
+check("streams" not in r1 and "maxed" not in r1, "tests: Ookla runs carry no stream fields")
+for k_, v_ in (("maxed", "yes"), ("streams", {"down": -1}), ("streams", {"side": 4}), ("streams", [32]), ("per_stream_mbps", {"down": "x"}),
+               ("maxed_dirs", ["sideways"]), ("maxed_dirs", "down")):
+    check(not M._sqm_test_valid(dict(r2, **{k_: v_})), "tests: bad %s %r rejected" % (k_, v_))
+store = M.SqmTests(path=TP)
+store.add(r2)
+check(M.SqmTests(path=TP).list()[-1]["maxed_dirs"] == ["down"], "tests: the new fields survive a reload")
 os.unlink(TP)
 
 # ── guided test end to end (FAKE binaries only) ────────────────────────────
@@ -648,7 +733,7 @@ r = H.request("GET", "/api/sqm/history?range=%3Bid", role="admin")
 check(r.status == 200 and r.json["range"] == "live", "endpoint history: range validated")
 M._SQM_TESTS = None
 r = H.request("GET", "/api/sqm/tests", role="viewer")
-check(r.status == 200 and r.json["ok"] and "suggestion" in r.json and r.json["max"] == 50
+check(r.status == 200 and r.json["ok"] and "suggestion" in r.json and r.json["max"] == 50 and r.json["suggest_days"] == 30
       and r.json["grades"][0] == [5, "A+"] and r.json["grades"][-1] == [None, "F"], "endpoint tests: viewer 200 + grade table")
 r = H.request("POST", "/api/sqm/tests", role="admin", origin=H.SAME, body={})
 check(r.status in (404, 405), "endpoint tests: read-only (%s)" % r.status)

@@ -16196,41 +16196,117 @@ def sqm_apply(up_mbit, down_mbit, wan=None):
     return {"ok": True, **sqm_status(), "applied_output": (proc.stdout or "").strip()[-500:]}
 
 
-def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None):
-    """Suggested shaping rates (~93% of measured) + mismatch warnings."""
+def sqm_maxed_note(d, streams):
+    return ("Your line%s may be faster than this test can measure (all %d connections busy). "
+            "Compare with Ookla or a wired PC." % ("" if d == "down" else "'s upload", int(streams or 0)))
+
+
+def _sqm_median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2.0
+
+
+def _sqm_runs_agree(vals):
+    """Do the speeds a suggestion's median comes from agree - the median run
+    and another within SQM_SUGGEST_AGREE of each other? (One run: no.)"""
+    s = sorted(v for v in vals if v)
+
+    def close(a, b):
+        return abs(a - b) <= SQM_SUGGEST_AGREE * max(a, b)
+    if len(s) < 2:
+        return False
+    k = len(s) // 2
+    if len(s) % 2 == 0:
+        return close(s[k - 1], s[k])
+    return close(s[k - 1], s[k]) or close(s[k], s[k + 1])
+
+
+def _sqm_run_maxed(t, d):
+    return bool(t.get("maxed")) and d in (t.get("maxed_dirs") or SQM_DIRS)
+
+
+def sqm_cut_check(runs, d, proposed, cur):
+    """A proposed limit in direction d from these line-speed runs: None = fine
+    to suggest; "maxed" / "unconfirmed" = it would lower the current limit by
+    more than SQM_SUGGEST_CUT on the word of a run that could not fill the
+    line, or of fewer than 2 agreeing runs - don't suggest it."""
+    if not cur or not proposed or proposed >= cur * (1 - SQM_SUGGEST_CUT):
+        return None
+    if any(_sqm_run_maxed(t, d) for t in runs):
+        return "maxed"
+    if not _sqm_runs_agree([t.get(d) for t in runs]):
+        return "unconfirmed"
+    return None
+
+
+def sqm_hold_note(d, why, vals, cur):
+    """Why a lower limit is not suggested; vals = the speeds of the runs
+    looked at (the newest last)."""
+    what = "download" if d == "down" else "upload"
+    vals = [v for v in vals if v]
+    if why == "maxed":
+        return ("Measured %s (%d Mbps) is far below your current limit (%d Mbps), but %s may not have filled the "
+                "line - no lower limit suggested." % (what, int(vals[-1]), int(cur),
+                                                      "the test" if len(vals) < 2 else "a recent test"))
+    if len(vals) < 2:
+        return ("This test measured far less than your current %s limit (%d vs %d Mbps). Run it again (or compare "
+                "with Ookla / a wired PC) before lowering it." % (what, int(vals[-1]), int(cur)))
+    return ("The last tests disagree (%s %d-%d Mbps) and measured far less than your current limit (%d Mbps) on the "
+            "whole. Run it again (or compare with Ookla / a wired PC) before lowering it."
+            % (what, int(min(vals)), int(max(vals)), int(cur)))
+
+
+def sqm_line_runs(tests, now=None):
+    """Line-speed runs (shaping off) of the last SQM_SUGGEST_DAYS days, oldest first."""
+    now = time.time() if now is None else now
+    return [t for t in tests or [] if t.get("down") and t.get("up") and not t.get("shaped")
+            and isinstance(t.get("t"), (int, float)) and t["t"] >= now - SQM_SUGGEST_DAYS * 86400]
+
+
+def sqm_suggest(measured_down, measured_up, cfg_down=None, cfg_up=None, history=None, maxed_dirs=(), now=None):
+    """Suggested shaping rates (~93% of measured) + mismatch warnings for the
+    run just finished. A big cut needs the earlier line-speed runs in
+    `history` to agree (sqm_cut_check); a raise is suggested from one run."""
+    now = time.time() if now is None else now
     out = {}
     for label, meas in (("down", measured_down), ("up", measured_up)):
         if meas and meas > 0:
-            out[label + "_suggested"] = max(1, int(meas * 0.93))
+            out[label + "_suggested"] = max(1, int(meas * SQM_SUGGEST_FACTOR))
         else:
             out[label + "_suggested"] = None
     warnings = []
+    held = {}
+    earlier = sqm_line_runs(history, now)
     try:
-        if measured_down and cfg_down:
-            if measured_down < 0.7 * cfg_down:
+        for d, meas, cfg in (("down", measured_down, cfg_down), ("up", measured_up, cfg_up)):
+            if not (meas and cfg):
+                continue
+            what = "download" if d == "down" else "upload"
+            this = {"t": now, d: meas, "maxed": d in (maxed_dirs or ()), "maxed_dirs": list(maxed_dirs or ())}
+            runs = [t for t in earlier if t.get(d)][-(SQM_SUGGEST_RUNS - 1):] + [this]
+            proposed = max(1, int(_sqm_median([t[d] for t in runs]) * SQM_SUGGEST_FACTOR))
+            why = sqm_cut_check(runs, d, proposed, cfg)
+            if why:
+                held[d] = why
+                out[d + "_suggested"] = None
+                warnings.append(sqm_hold_note(d, why, [t[d] for t in runs], cfg))
+            elif proposed < cfg * (1 - SQM_SUGGEST_CUT):
+                out[d + "_suggested"] = proposed
                 warnings.append(
-                    "Measured download (%d Mbps) is far below the configured cap (%d Mbps) — "
-                    "the ISP may have provisioned a slower tier (or the line is congested). "
-                    "Consider shaping to ~%d Mbps."
-                    % (int(measured_down), int(cfg_down), out["down_suggested"] or 0))
-            elif measured_down > cfg_down * 1.05:
+                    "Measured %s (%d Mbps) is far below your current limit (%d Mbps), and the last %d tests agree. "
+                    "Suggested limit: ~%d Mbps." % (what, int(meas), int(cfg), len(runs), proposed))
+            elif meas > cfg * 1.05:
                 warnings.append(
                     "Measured download (%d Mbps) exceeds the configured cap (%d Mbps) — "
-                    "shaping is throttling you. Raise the cap to ~%d Mbps."
-                    % (int(measured_down), int(cfg_down), out["down_suggested"] or 0))
-        if measured_up and cfg_up:
-            if measured_up < 0.7 * cfg_up:
-                warnings.append(
-                    "Measured upload (%d Mbps) is far below the configured cap (%d Mbps)."
-                    % (int(measured_up), int(cfg_up)))
-            elif measured_up > cfg_up * 1.05:
-                warnings.append(
+                    "shaping is throttling you. Raise the cap to ~%d Mbps." % (int(meas), int(cfg), out["down_suggested"] or 0)
+                    if d == "down" else
                     "Measured upload (%d Mbps) exceeds the configured cap (%d Mbps) — "
-                    "raise it to ~%d Mbps."
-                    % (int(measured_up), int(cfg_up), out["up_suggested"] or 0))
+                    "raise it to ~%d Mbps." % (int(meas), int(cfg), out["up_suggested"] or 0))
     except (TypeError, ValueError):
         pass
     out["warnings"] = warnings
+    out["held"] = held
     return out
 
 
@@ -16336,6 +16412,8 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
         down_mbps = round(dl * 8 / 1e6, 1) if dl else None
         up_mbps = round(ul * 8 / 1e6, 1) if ul else None
         ping = data.get("ping") or {}
+        maxed_dirs = [d for d, k in (("down", "download"), ("up", "upload"))
+                      if engine == "cloudflare" and (data.get(k) or {}).get("maxed") is True]
         result = {
             "down_mbps": down_mbps, "up_mbps": up_mbps,
             "idle_ms": ping.get("latency"), "jitter_ms": ping.get("jitter"),
@@ -16344,12 +16422,17 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
             "isp": (data.get("isp") or {}),
             "result_url": (data.get("result") or {}).get("url"),
             # shaped runs measure the limits themselves: no limit advice from them
-            "suggestion": None if shaped else sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"]),
+            "suggestion": None if shaped else sqm_suggest(down_mbps, up_mbps, conf["down_mbit"], conf["up_mbit"],
+                                                          history=get_sqm_tests().list(), maxed_dirs=maxed_dirs),
             "measured_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "shaped": shaped, "engine": engine, "warnings": warnings,
         }
         if engine == "cloudflare":
             result["streams"] = {d: (data.get(k) or {}).get("streams") for d, k in (("down", "download"), ("up", "upload"))}
+            result["per_stream_mbps"] = {d: round((data.get(k) or {})["per_stream"] * 8 / 1e6, 1) if (data.get(k) or {}).get("per_stream") else None
+                                         for d, k in (("down", "download"), ("up", "upload"))}
+            result["maxed"] = bool(maxed_dirs)
+            result["maxed_dirs"] = maxed_dirs
         try:
             bloat = sqm_bufferbloat(samples, (idle0, idle1), marks, rates, (st0, st1),
                                     data if engine == "ookla" else None, shaped=shaped)
@@ -16995,6 +17078,9 @@ SQM_BLOAT_MIN_SAMPLES = 3
 SQM_GRADES = ((5, "A+"), (30, "A"), (60, "B"), (200, "C"), (400, "D"))
 SQM_SUGGEST_FACTOR = 0.93          # shaping limit = 93 % of the measured speed (the 90-95 % band)
 SQM_SUGGEST_RUNS = 3
+SQM_SUGGEST_DAYS = 30              # older runs don't count for suggestions
+SQM_SUGGEST_CUT = 0.25             # lowering a limit by more than this needs ...
+SQM_SUGGEST_AGREE = 0.15           # ... 2 line-speed runs within 15 % of each other, none that could not fill the line
 _SQM_WINDOW_FRACTIONS = {"down": (0.15, 0.55), "up": (0.6, 1.0)}
 
 
@@ -17155,26 +17241,40 @@ def sqm_run_speedtest(env, timeout=180, cmd=None):
 # "TuxWall/<version>". Per direction SQM_CF_PHASE s with parallel HTTP/1.1
 # keep-alive streams (one thread each, 1 MiB reads / 256 KiB writes, so the
 # GIL is released in the TLS / socket calls and a multi-Gbit line does not pin
-# a core): SQM_CF_STREAMS[0] streams first, SQM_CF_STREAM_STEP more every
-# SQM_CF_RAMP_EVERY s while that still raised the rate by > 10 % (not
-# saturated), up to SQM_CF_STREAMS[1]. Throughput = steady state: the bytes
-# after the ramp-up (the first SQM_CF_RAMP s, or 1 s after the last added
-# streams when that still leaves >= 5 s) over that time, in Mbit/s. Each
-# request is SQM_CF_DOWN_BYTES / SQM_CF_UP_BYTES (sizes Cloudflare's own
-# test uses), so a 2.5 Gbit line makes ~12 download requests/s, a 300 Mbit
-# one ~1.5, and a phase stops at its deadline mid-request. Latency: the ping sampler of the
+# a core). One connection to Cloudflare carries only so much (a few dozen
+# Mbit/s over a long path), so a multi-gigabit line needs many: the phase starts
+# SQM_CF_STREAMS[0] streams and adds SQM_CF_STREAM_STEP more at a time, up to
+# SQM_CF_STREAMS[1]. After each addition it waits SQM_CF_SETTLE s (the new
+# connections' TLS handshake + TCP slow start) and then measures the total
+# rate over SQM_CF_MEASURE s; it adds more while that rose by >= SQM_CF_GAIN
+# over the previous step. When it did not and the newest streams carry less
+# than SQM_CF_NEW_SHARE of the average stream (still starting up), it
+# measures once more before judging - so a saturated line stops early and
+# a line limited per connection fills all of them. Still rising with all
+# streams busy, each still at >= SQM_CF_MAXED_SHARE of its rate a step
+# before = "maxed": the line may be faster than the test can measure.
+# Throughput = steady state: the bytes from SQM_CF_SETTLE s after the last
+# added streams to the end of the phase (at least SQM_CF_STEADY_MIN s: no
+# streams are added later than that), in Mbit/s. Download requests are the
+# largest size Cloudflare serves (SQM_CF_DOWN_BYTES[0]: it answers 403 from
+# 100 MB on), the next smaller size after a 400 / 403 / 413; uploads are
+# SQM_CF_UP_BYTES. A phase stops at its deadline mid-request. Latency: the ping sampler of the
 # Ookla flow (4/s), plus an HTTP probe (GET /__down?bytes=0, 4/s on its own
 # connection) that stands in when ICMP gets no replies. The base URL is a
 # module constant (the test harness points it at a loopback server).
 SQM_CF_BASE = "https://speed.cloudflare.com"
-SQM_CF_PHASE = 20
-SQM_CF_RAMP = 3.0
-SQM_CF_RAMP_EVERY = 2.0
-SQM_CF_STREAMS = (4, 16)
-SQM_CF_STREAM_STEP = 4
-SQM_CF_DOWN_BYTES = 25_000_000
+SQM_CF_PHASE = 24
+SQM_CF_STREAMS = (8, 32)           # streams at the start, the most
+SQM_CF_STREAM_STEP = 8
+SQM_CF_SETTLE = 2.0                # s after adding streams before measuring
+SQM_CF_MEASURE = 1.5               # s measured per step
+SQM_CF_GAIN = 0.05                 # adding paid off: the total rose by >= 5 %
+SQM_CF_NEW_SHARE = 0.5             # newest streams below half the average stream: still starting, measure again
+SQM_CF_STEADY_MIN = 5.0            # s of steady state at least
+SQM_CF_MAXED_SHARE = 0.9           # "maxed": still rising with each stream at >= 90 % of its rate a step before
+SQM_CF_DOWN_BYTES = (99_000_000, 50_000_000, 25_000_000)
 SQM_CF_UP_BYTES = 10_000_000
-SQM_CF_TIMEOUT = 75                # the whole built-in test, idle latency included
+SQM_CF_TIMEOUT = 85                # the whole built-in test, idle latency included
 SQM_CF_IO_TIMEOUT = 6
 SQM_CF_PROBE_EVERY = 0.25
 _SQM_CF_SSL = None                 # ssl context; None = the system CAs (tests inject their own)
@@ -17298,7 +17398,20 @@ class SqmCfPhase:
         self.counts, self.conns, self.threads = [], [], []
         self.errors, self.statuses = [], []
         self.ok = 0                        # requests answered 200 (an upload counts what it handed to the socket)
+        self.size_i = 0                    # index into SQM_CF_DOWN_BYTES
         self.lock = threading.Lock()
+
+    def _smaller(self, size):
+        """A download of `size` bytes was refused as too large: use the next
+        smaller size (False when there is none)."""
+        with self.lock:
+            sizes = SQM_CF_DOWN_BYTES
+            if sizes[self.size_i] < size:
+                return True                # another stream stepped down already
+            if self.size_i + 1 < len(sizes):
+                self.size_i += 1
+                return True
+            return False
 
     def _add_stream(self):
         with self.lock:
@@ -17330,11 +17443,17 @@ class SqmCfPhase:
                     with self.lock:
                         self.conns[k] = conn
                 if self.dir == "down":
-                    conn.request("GET", "%s/__down?bytes=%d" % (path, SQM_CF_DOWN_BYTES), headers=_sqm_cf_headers())
+                    size = SQM_CF_DOWN_BYTES[self.size_i]
+                    conn.request("GET", "%s/__down?bytes=%d" % (path, size), headers=_sqm_cf_headers())
                     resp = conn.getresponse()
                     if resp.status != 200:
-                        self.statuses.append(resp.status)
                         resp.read(65536)
+                        if resp.status in (400, 403, 413) and self._smaller(size):
+                            if resp.will_close or not resp.isclosed():
+                                conn.close()
+                                conn = None
+                            continue
+                        self.statuses.append(resp.status)
                         raise SqmCfError("HTTP %d" % resp.status)
                     self.ok += 1
                     while not self.stop.is_set():
@@ -17399,13 +17518,23 @@ class SqmCfPhase:
         for t in self.threads:
             t.join(timeout=3)
 
+    def _add(self, n):
+        k0 = len(self.counts)
+        for _ in range(max(0, min(n, SQM_CF_STREAMS[1] - k0))):
+            self._add_stream()
+        return k0, len(self.counts)
+
     def run(self):
         t0 = time.time()
         end = t0 + self.duration
         samples = [(t0, 0)]
-        for _ in range(SQM_CF_STREAMS[0]):
-            self._add_stream()
-        next_ramp, ramp_rate, last_add, saturated = t0 + SQM_CF_RAMP_EVERY, None, t0, False
+        newest = self._add(SQM_CF_STREAMS[0])        # [first, last) index of the newest streams
+        last_add = t0
+        snap = None                                  # (t, per-stream byte counts) when the step's window opened
+        prev, prev_n = None, 1                       # total rate (bits/s) + streams of the previous step
+        again = ramping = True
+        maxed = False
+        steps = []                                   # [streams, Mbit/s] per judged step
         try:
             while True:
                 now = time.time()
@@ -17413,17 +17542,30 @@ class SqmCfPhase:
                     break
                 time.sleep(min(0.25, end - now))
                 now = time.time()
-                samples.append((now, sum(self.counts)))
-                if now >= next_ramp and not saturated and len(self.counts) < SQM_CF_STREAMS[1]:
-                    rate = _sqm_cf_rate(samples, now - 0.75 * SQM_CF_RAMP_EVERY, now)
-                    if ramp_rate is None or (rate or 0) > ramp_rate * 1.1:
-                        for _ in range(min(SQM_CF_STREAM_STEP, SQM_CF_STREAMS[1] - len(self.counts))):
-                            self._add_stream()
-                        last_add = now
+                counts = list(self.counts)
+                samples.append((now, sum(counts)))
+                if ramping and snap is None and now >= last_add + SQM_CF_SETTLE:
+                    snap = (now, counts)
+                elif ramping and snap is not None and now - snap[0] >= SQM_CF_MEASURE:
+                    dt, old = now - snap[0], snap[1]
+                    n = len(old)
+                    rate = (sum(counts[:n]) - sum(old)) * 8.0 / dt
+                    gained = prev is None or rate >= prev * (1 + SQM_CF_GAIN)
+                    fresh = (sum(counts[i] - old[i] for i in range(*newest)) * 8.0 / dt / max(1, newest[1] - newest[0])
+                             if newest[1] <= n else 0.0)
+                    if not gained and again and n and fresh < SQM_CF_NEW_SHARE * rate / n:
+                        again = False                # the newest streams are still starting: once more
+                        snap = (now, counts)
                     else:
-                        saturated = True
-                    ramp_rate = rate
-                    next_ramp = now + SQM_CF_RAMP_EVERY
+                        steps.append([n, round(rate / 1e6, 1)])
+                        if gained and n < SQM_CF_STREAMS[1] and end - now >= SQM_CF_SETTLE + SQM_CF_STEADY_MIN:
+                            newest = self._add(SQM_CF_STREAM_STEP)
+                            last_add, snap, prev, prev_n, again = now, None, rate, n, True
+                        else:
+                            ramping = False
+                            # still rising and each connection still carries what it did a step ago
+                            # (no shared bottleneck in sight): more connections would likely measure more
+                            maxed = bool(gained and prev and rate / n >= SQM_CF_MAXED_SHARE * prev / prev_n)
                 if self.on_progress is not None and len(samples) % 4 == 0:
                     self.on_progress(self.dir, _sqm_cf_rate(samples, now - 1.0, now), len(self.counts))
                 if not any(t.is_alive() for t in self.threads):
@@ -17431,16 +17573,21 @@ class SqmCfPhase:
         finally:
             self._abort()
         t1 = samples[-1][0]
-        a = t0 + SQM_CF_RAMP
-        if t1 - (last_add + 1.0) >= 5.0:
-            a = max(a, last_add + 1.0)
+        if ramping and snap is None:
+            maxed = False                            # ran out of time while streams were starting
+        a = last_add + SQM_CF_SETTLE
+        if t1 - a < SQM_CF_STEADY_MIN:
+            a = max(t0 + SQM_CF_SETTLE, t1 - SQM_CF_STEADY_MIN)
         rate = _sqm_cf_rate(samples, a, t1) if t1 - a >= 1.0 else None
         if not self.ok and self.errors:
             rate = None                    # nothing was accepted (an upload's bytes only reached socket buffers)
         total = samples[-1][1]
+        n = len(self.counts)
         return {"dir": self.dir, "t0": t0, "t1": t1, "steady": [a, t1], "bps": rate if rate else None,
-                "bytes": total, "streams": len(self.counts), "errors": list(self.errors), "statuses": list(self.statuses),
-                "ok": self.ok,
+                "bytes": total, "streams": n, "maxed": bool(maxed and rate),
+                "per_stream_bps": rate / n if rate and n else None, "steps": steps,
+                "errors": list(self.errors), "statuses": list(self.statuses), "ok": self.ok,
+                "down_bytes": SQM_CF_DOWN_BYTES[self.size_i] if self.dir == "down" else None,
                 "samples": samples}
 
 
@@ -17457,14 +17604,14 @@ def sqm_run_cloudflare(colo="", base=None, on_stage=None, deadline=None):
     warnings). Marks = the steady-state windows (loaded latency)."""
     def stage(d, bps, n):
         if on_stage is not None:
-            on_stage("%s through Cloudflare - %d streams, %s" % ("Download" if d == "down" else "Upload", n,
-                                                                  ("%.0f Mbps" % (bps / 1e6)) if bps else "starting"))
+            on_stage("%s through Cloudflare - %d connections, %s" % ("Download" if d == "down" else "Upload", n,
+                                                                      ("%.0f Mbps" % (bps / 1e6)) if bps else "starting"))
     out, marks, warnings = {}, {}, []
     phases = {}
     for d in ("down", "up"):
         left = (deadline - time.time() - 3) if deadline else SQM_CF_PHASE
         dur = min(SQM_CF_PHASE, left)
-        if dur < SQM_CF_RAMP + 2:
+        if dur < SQM_CF_SETTLE + 3:
             warnings.append("%s skipped: the test ran out of time" % ("Download" if d == "down" else "Upload"))
             continue
         ph = SqmCfPhase(d, dur, base=base, on_progress=stage).run()
@@ -17482,7 +17629,10 @@ def sqm_run_cloudflare(colo="", base=None, on_stage=None, deadline=None):
         raise SqmCfError("The built-in speed test got no data from Cloudflare: %s" % why)
     for d, key in (("down", "download"), ("up", "upload")):
         p = phases.get(d) or {}
-        out[key] = {"bandwidth": int(p["bps"] / 8), "bytes": p["bytes"], "streams": p["streams"]} if p.get("bps") else None
+        out[key] = ({"bandwidth": int(p["bps"] / 8), "bytes": p["bytes"], "streams": p["streams"], "maxed": p["maxed"],
+                     "per_stream": int(p["per_stream_bps"] / 8)} if p.get("bps") else None)
+        if p.get("bps") and p["maxed"]:
+            warnings.append(sqm_maxed_note(d, p["streams"]))
     out["server"] = {"name": "Cloudflare" + (" " + colo if colo else "")}
     out["engine"] = "cloudflare"
     return out, marks, warnings
@@ -17568,12 +17718,23 @@ def sqm_test_record(now, down_mbps, up_mbps, bloat, conf, result=None, shaped=Fa
         x = b.get(k) or {}
         return {"median": x.get("median"), "p95": x.get("p95")}
     server = ((result or {}).get("server") or {}).get("name") if isinstance((result or {}).get("server"), dict) else None
-    return {"t": int(now), "down": round(float(down_mbps), 1), "up": round(float(up_mbps), 1),
-            "idle": lat("idle"), "dl": lat("down"), "ul": lat("up"), "added": b.get("added_ms"),
-            "grade": b.get("grade"), "method": b.get("method"), "shaped": bool(shaped),
-            "engine": engine if engine in SQM_ENGINES else "ookla",
-            "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")},
-            "server": str(server)[:60] if server else ""}
+    rec = {"t": int(now), "down": round(float(down_mbps), 1), "up": round(float(up_mbps), 1),
+           "idle": lat("idle"), "dl": lat("down"), "ul": lat("up"), "added": b.get("added_ms"),
+           "grade": b.get("grade"), "method": b.get("method"), "shaped": bool(shaped),
+           "engine": engine if engine in SQM_ENGINES else "ookla",
+           "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")},
+           "server": str(server)[:60] if server else ""}
+    if engine == "cloudflare" and isinstance(result, dict):
+        # the built-in engine: connections used, Mbit/s per connection, all busy while still rising
+        ph = {d: result.get(k) if isinstance(result.get(k), dict) else {} for d, k in (("down", "download"), ("up", "upload"))}
+        rec["streams"] = {d: ph[d].get("streams") if _bw_uint(ph[d].get("streams")) else None for d in SQM_DIRS}
+        rec["per_stream_mbps"] = {d: round(ph[d]["per_stream"] * 8 / 1e6, 1) if _sqm_num(ph[d].get("per_stream")) and ph[d].get("per_stream")
+                                  else None for d in SQM_DIRS}
+        dirs = [d for d in SQM_DIRS if ph[d].get("maxed") is True]
+        rec["maxed"] = bool(dirs)
+        if dirs:
+            rec["maxed_dirs"] = dirs
+    return rec
 
 
 def _sqm_test_valid(t):
@@ -17586,7 +17747,19 @@ def _sqm_test_valid(t):
             and t.get("grade") in (None, "A+", "A", "B", "C", "D", "F") and isinstance(t.get("method"), (str, type(None)))
             and isinstance(lim, dict) and all(v is None or _bw_uint(v) for v in lim.values())
             and isinstance(t.get("shaped", False), bool) and t.get("engine", "ookla") in SQM_ENGINES
-            and isinstance(t.get("server", ""), str) and len(t.get("server", "")) <= 60)
+            and isinstance(t.get("server", ""), str) and len(t.get("server", "")) <= 60
+            and _sqm_test_extra_valid(t))
+
+
+def _sqm_test_extra_valid(t):
+    """The built-in engine's fields (3.5.1, optional): streams, per_stream_mbps, maxed, maxed_dirs."""
+    def per_dir(v, ok):
+        return v is None or (isinstance(v, dict) and set(v) <= set(SQM_DIRS) and all(x is None or ok(x) for x in v.values()))
+    return (per_dir(t.get("streams"), lambda x: _bw_uint(x) and x <= 256)
+            and per_dir(t.get("per_stream_mbps"), lambda x: _sqm_num(x) and x <= 100000)
+            and isinstance(t.get("maxed", False), bool)
+            and (t.get("maxed_dirs") is None or (isinstance(t["maxed_dirs"], list) and len(t["maxed_dirs"]) <= 2
+                                                 and all(d in SQM_DIRS for d in t["maxed_dirs"]))))
 
 
 class SqmTests:
@@ -17644,33 +17817,42 @@ def get_sqm_tests():
         return _SQM_TESTS
 
 
-def sqm_limit_suggestion(tests, conf=None):
+def sqm_limit_suggestion(tests, conf=None, now=None):
     """Shaping limits from the measured speeds: SQM_SUGGEST_FACTOR x the
-    median of the last SQM_SUGGEST_RUNS line-speed runs (fewer runs: what
-    there is). Runs with shaping on measured the limits themselves: ignored."""
-    runs = [t for t in tests or [] if t.get("down") and t.get("up") and not t.get("shaped")][-SQM_SUGGEST_RUNS:]
+    median of the last SQM_SUGGEST_RUNS line-speed runs of the last
+    SQM_SUGGEST_DAYS days (fewer runs: what there is). Runs with shaping on
+    measured the limits themselves: ignored. A limit that would drop by more
+    than SQM_SUGGEST_CUT without 2 agreeing runs, or after a run that could
+    not fill the line, stays as it is ("held", with a note why)."""
+    runs = sqm_line_runs(tests, now)[-SQM_SUGGEST_RUNS:]
     if not runs:
         return None
-
-    def med(xs):
-        xs = sorted(xs)
-        n = len(xs)
-        return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2.0
-    md, mu = med([t["down"] for t in runs]), med([t["up"] for t in runs])
+    md, mu = _sqm_median([t["down"] for t in runs]), _sqm_median([t["up"] for t in runs])
     conf = conf or {}
-    return {"runs": len(runs), "times": [t["t"] for t in runs], "factor": SQM_SUGGEST_FACTOR,
-            "measured_down": round(md, 1), "measured_up": round(mu, 1),
-            "range_down": [min(t["down"] for t in runs), max(t["down"] for t in runs)],
-            "range_up": [min(t["up"] for t in runs), max(t["up"] for t in runs)],
-            "down_mbit": max(1, min(10000, int(md * SQM_SUGGEST_FACTOR))),
-            "up_mbit": max(1, min(10000, int(mu * SQM_SUGGEST_FACTOR))),
-            "current_down": conf.get("down_mbit"), "current_up": conf.get("up_mbit")}
+    out = {"runs": len(runs), "times": [t["t"] for t in runs], "factor": SQM_SUGGEST_FACTOR,
+           "measured_down": round(md, 1), "measured_up": round(mu, 1),
+           "range_down": [min(t["down"] for t in runs), max(t["down"] for t in runs)],
+           "range_up": [min(t["up"] for t in runs), max(t["up"] for t in runs)],
+           "down_mbit": max(1, min(10000, int(md * SQM_SUGGEST_FACTOR))),
+           "up_mbit": max(1, min(10000, int(mu * SQM_SUGGEST_FACTOR))),
+           "current_down": conf.get("down_mbit"), "current_up": conf.get("up_mbit"),
+           "days": SQM_SUGGEST_DAYS, "held": {}, "notes": [],
+           "maxed": any(t.get("maxed") for t in runs)}
+    for d in SQM_DIRS:
+        cur = conf.get(d + "_mbit")
+        why = sqm_cut_check(runs, d, out[d + "_mbit"], cur)
+        if why:
+            out["held"][d] = why
+            out[d + "_mbit"] = int(cur)
+            out["notes"].append(sqm_hold_note(d, why, [t[d] for t in runs], cur))
+    return out
 
 
 def sqm_tests_view():
     conf = load_sqm_conf()
     tests = get_sqm_tests().list()
     return {"ok": True, "tests": tests, "max": SQM_TESTS_MAX, "suggestion": sqm_limit_suggestion(tests, conf),
+            "suggest_days": SQM_SUGGEST_DAYS,
             "grades": [[lim, g] for lim, g in SQM_GRADES] + [[None, "F"]],
             "limits": {"down": conf.get("down_mbit"), "up": conf.get("up_mbit")}}
 

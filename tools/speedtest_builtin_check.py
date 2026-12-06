@@ -11,9 +11,12 @@ token-bucket line, per-connection caps, a slow start, latency that grows
 under load, 429 / dead upload modes) runs in a child process on loopback; the
 engine's base URL is pointed at it (SQM_CF_BASE, a module constant - not
 configurable at run time). Checked: preflight (+ colo, User-Agent), clean
-failure messages, adaptive streams (4 -> up to 16 while the rate still
-grows, stops when saturated), steady-state throughput (ramp-up trimmed),
-stream accounting, upload, partial results, the whole guided test with fake
+failure messages, adaptive streams (8 -> up to 32 while the rate still
+grows: a multi-gigabit line limited per connection fills all of them and is
+flagged "maxed" when still rising; a saturated line stops early), the
+request size fallback (Cloudflare's 403 for large requests), steady-state
+throughput (ramp-up + settling trimmed), stream accounting, upload, partial
+results, the whole guided test with fake
 ping / tc / bash (line speed: shaping lifted + restored; with shaping on:
 untouched; HTTP round trips stand in for ping; graded + stored with
 engine / shaped), the time limit, engine selection (Ookla only when its CLI
@@ -67,21 +70,32 @@ subprocess._USE_POSIX_SPAWN = False                    # the sandbox blocks os.p
 api_harness._allowed_dirs.append("/dev/null")         # stderr=DEVNULL for the child processes
 check(M.SQM_CF_BASE == "https://speed.cloudflare.com" and "TuxWall/" in M._sqm_cf_headers()["User-Agent"],
       "production endpoint + User-Agent TuxWall/<version>")
-check(M.SQM_CF_PHASE == 20 and M.SQM_CF_STREAMS == (4, 16) and M.SQM_CF_RAMP == 3.0 and M.SQM_CF_TIMEOUT <= 75,
-      "phases ~20 s, 4 -> 16 streams, 3 s ramp trimmed, whole test <= 75 s")
+check(M.SQM_CF_STREAMS == (8, 32) and M.SQM_CF_STREAM_STEP == 8 and M.SQM_CF_SETTLE >= 2.0 and M.SQM_CF_MEASURE >= 1.5
+      and M.SQM_CF_GAIN == 0.05 and M.SQM_CF_NEW_SHARE == 0.5,
+      "ramp: 8 streams, +8 per step up to 32, >= 2 s settle + >= 1.5 s measured per step, 5 %% gain / 50 %% share")
+# the steps 8 -> 32 (+ one re-measure each) and the steady window fit a phase; the whole test stays about a minute
+_step = M.SQM_CF_SETTLE + M.SQM_CF_MEASURE
+check(M.SQM_CF_PHASE >= 4 * _step + M.SQM_CF_STEADY_MIN and M.SQM_CF_STEADY_MIN >= 5
+      and M.SQM_BLOAT_IDLE + 2 * M.SQM_CF_PHASE + 8 <= M.SQM_CF_TIMEOUT <= 90,
+      "phase %s s: room for 4 steps + %s s steady; whole test <= %s s <= 90" % (M.SQM_CF_PHASE, M.SQM_CF_STEADY_MIN, M.SQM_CF_TIMEOUT))
+check(M.SQM_CF_DOWN_BYTES[0] < 100_000_000 and M.SQM_CF_DOWN_BYTES[0] >= 90_000_000 and list(M.SQM_CF_DOWN_BYTES) == sorted(M.SQM_CF_DOWN_BYTES, reverse=True)
+      and M.SQM_CF_DOWN_BYTES[-1] == 25_000_000, "download requests: just under Cloudflare's 100 MB limit, smaller sizes to fall back to")
 
 FAKE = r'''
 import json, socket, ssl, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlsplit, parse_qs
 CERT = sys.argv[1] if len(sys.argv) > 1 else ""
-CFG = {"mode": "ok", "cap": 0, "conn_cap": 0, "warmup": 0, "lat_idle": 0.002, "lat_load": 0.0, "t0": time.time()}
+CFG = {"mode": "ok", "cap": 0, "conn_cap": 0, "conn_ramp": 0, "max_bytes": 0, "warmup": 0, "lat_idle": 0.002, "lat_load": 0.0,
+       "t0": time.time()}
 ST = {}
 LOCK = threading.Lock()
-PAY = b"\x5a" * (64 * 1024)
+GEN = [0]
+PAY = b"\x5a" * (128 * 1024)
 
 def reset():
-    ST.clear(); ST.update({"down": 0, "up": 0, "probe": 0, "sent": 0, "recv": 0, "ua": [], "active": 0, "max_active": 0, "first": 0})
+    ST.clear(); ST.update({"down": 0, "up": 0, "probe": 0, "sent": 0, "recv": 0, "ua": [], "active": 0, "max_active": 0, "first": 0,
+                       "sizes": [], "refused": 0})
 reset()
 
 class Pace:
@@ -109,14 +123,27 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
         self.send_header("cf-ray", "8c0ffee000000000-TST"); self.end_headers()
         if body: self.wfile.write(body)
+    def _conn(self):
+        # per CONNECTION (keep-alive requests share it): a cap that ramps up like TCP slow start
+        p = getattr(self, "_cp", None)
+        if p is None:
+            p = self._cp = Pace(0)
+            p.born = time.time()
+        return p
     def _pace(self, n, mine):
         with LOCK:
             w = GLOBAL.take(n, cap_now()) if CFG["cap"] else 0.0
-        w2 = mine.take(n, CFG["conn_cap"]) if CFG["conn_cap"] else 0.0
+        cc = CFG["conn_cap"]
+        if cc and CFG["conn_ramp"]:
+            cc *= min(1.0, 0.1 + 0.9 * (time.time() - mine.born) / CFG["conn_ramp"])
+        w2 = mine.take(n, cc) if cc else 0.0
         w = max(w, w2)
         if w > 0: time.sleep(w)
     def _active(self, d):
+        # a transfer cut off by the client ends after the next /__mode reset: only count it in its own generation
         with LOCK:
+            if d > 0: self._gen = GEN[0]
+            elif getattr(self, "_gen", None) != GEN[0]: return
             ST["active"] += d; ST["max_active"] = max(ST["max_active"], ST["active"])
             if d > 0 and not ST["first"]: ST["first"] = time.time()
     def do_GET(self):
@@ -133,12 +160,17 @@ class H(BaseHTTPRequestHandler):
             time.sleep(CFG["lat_idle"] + (CFG["lat_load"] if ST["active"] > 0 else 0.0))
             return self._send(200)
         ST["down"] += 1
+        with LOCK:
+            if len(ST["sizes"]) < 400: ST["sizes"].append(n)
         if CFG["mode"] == "429":
             return self._send(429, b"rate limited")
+        if CFG["max_bytes"] and n > CFG["max_bytes"]:
+            ST["refused"] += 1
+            return self._send(403, b"x")          # what Cloudflare answers from 100 MB on
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream"); self.send_header("Content-Length", str(n))
         self.end_headers()
-        mine = Pace(0)
+        mine = self._conn()
         self._active(1)
         try:
             left = n
@@ -157,7 +189,8 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         if u.path == "/__mode":
             cfg = json.loads(self.rfile.read(n) or b"{}")
-            CFG.update(cfg); reset(); GLOBAL.t = 0.0
+            with LOCK:
+                CFG.update(cfg); reset(); GLOBAL.t = 0.0; GEN[0] += 1
             return self._send(200, b"ok")
         if u.path != "/__up":
             return self._send(404)
@@ -169,7 +202,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(429, b"rate limited")
             self.close_connection = True
             return self._send(500, b"no")
-        mine = Pace(0)
+        mine = self._conn()
         self._active(1)
         try:
             left = n
@@ -227,7 +260,7 @@ def ctl(port, path, body=None):
 
 
 def mode(port, **cfg):
-    base = {"mode": "ok", "cap": 0, "conn_cap": 0, "warmup": 0, "lat_idle": 0.002, "lat_load": 0.0}
+    base = {"mode": "ok", "cap": 0, "conn_cap": 0, "conn_ramp": 0, "max_bytes": 0, "warmup": 0, "lat_idle": 0.002, "lat_load": 0.0}
     base.update(cfg)
     ctl(port, "/__mode", base)
 
@@ -236,8 +269,8 @@ try:
     srv, PORT = start_server()
     BASE = "http://127.0.0.1:%d" % PORT
     M.SQM_CF_BASE = BASE
-    # scaled-down timings for the harness (the ratios of the real ones)
-    M.SQM_CF_PHASE, M.SQM_CF_RAMP, M.SQM_CF_RAMP_EVERY = 8, 2.0, 1.5
+    # scaled-down timings for the harness (the real ones: 2 s settle, 1.5 s measured, >= 5 s steady, 24 s phases)
+    M.SQM_CF_SETTLE, M.SQM_CF_MEASURE, M.SQM_CF_STEADY_MIN, M.SQM_CF_PHASE = 1.0, 1.0, 3.0, 8
 
     # ── preflight + failure messages ───────────────────────────────────────
     mode(PORT)
@@ -268,38 +301,70 @@ try:
     check(M._sqm_cf_rate(smp, 2.0, 4.0) == 24e6 and M._sqm_cf_rate(smp, 0, 4) == 18e6 and M._sqm_cf_rate(smp, 5, 6) is None,
           "rate: bits/s over a window of cumulative samples")
 
-    # ── adaptive streams: saturating line (400 Mbit total, 50 Mbit per connection) ──
-    mode(PORT, cap=400e6, conn_cap=50e6)
-    ph = M.SqmCfPhase("down", 8).run()
-    st = ctl(PORT, "/__stats")
-    check(ph["streams"] == 12 and st["max_active"] <= 12, "ramp: 4 -> 8 -> 12 streams, then saturated - no more (%d, server saw %d)"
+    def phase(d, dur, **cfg):
+        mode(PORT, **cfg)
+        ph = M.SqmCfPhase(d, dur).run()
+        return ph, ctl(PORT, "/__stats")
+
+    def mbit(x):
+        return round((x or 0) / 1e6)
+
+    # ── adaptive streams: a multi-gigabit line Cloudflare serves at ~60 Mbit/s per connection ──
+    # 2 Gbit/s in total, 60 Mbit/s per connection after a slow-start-like ramp (10 % -> 100 % over 0.6 s):
+    # only (nearly) all 32 connections fill it; the 3.5.0 ramp stopped at 8 (~440 Mbit/s)
+    ph, st = phase("down", 12, cap=2e9, conn_cap=60e6, conn_ramp=0.6)
+    print("multi-gig (60 Mbit/conn, 2 Gbit total): streams %d, steady %d Mbit, %s Mbit/conn, steps %s, maxed %s"
+          % (ph["streams"], mbit(ph["bps"]), mbit(ph["per_stream_bps"]), ph["steps"], ph["maxed"]))
+    check(ph["streams"] >= 28 and st["max_active"] <= 32, "multi-gig: >= 28 streams (%d, server saw %d at once)" % (ph["streams"], st["max_active"]))
+    check(abs((ph["bps"] or 0) - 2e9) / 2e9 <= 0.10, "multi-gig: steady state within 10 %% of the 2 Gbit line (%d Mbit)" % mbit(ph["bps"]))
+    check(ph["maxed"] is True and abs((ph["per_stream_bps"] or 0) - 60e6) / 60e6 < 0.15,
+          "multi-gig: still rising with all 32 busy at ~60 Mbit each -> maxed (%s, %d Mbit/conn)" % (ph["maxed"], mbit(ph["per_stream_bps"])))
+    check([n for n, _ in ph["steps"]] == [8, 16, 24, 32] and ph["steady"][0] >= ph["t0"] + 6 + M.SQM_CF_SETTLE - 0.3,
+          "multi-gig: 8 -> 16 -> 24 -> 32, the steady window starts after the last streams settled %s" % ph["steps"])
+    # 75 Mbit/s per connection: 32 streams hit the 2 Gbit total - still 32, but each connection lost a share -> not maxed
+    ph, st = phase("down", 12, cap=2e9, conn_cap=75e6, conn_ramp=0.6)
+    check(ph["streams"] == 32 and abs((ph["bps"] or 0) - 2e9) / 2e9 <= 0.10 and ph["maxed"] is False,
+          "full line at 32 streams (75 Mbit/conn): %d Mbit, not maxed (%s, %s)" % (mbit(ph["bps"]), ph["maxed"], ph["steps"]))
+    # a plain 1 Gbit line (no per-connection limit): 16 streams measure no more than 8 -> stop early
+    ph, st = phase("down", 8, cap=1e9)
+    check(ph["streams"] == 16 and abs((ph["bps"] or 0) - 1e9) / 1e9 <= 0.10 and ph["maxed"] is False,
+          "1 Gbit line: stops at 16 streams, %d Mbit, not maxed (%s)" % (mbit(ph["bps"]), ph["steps"]))
+    check(ph["down_bytes"] == M.SQM_CF_DOWN_BYTES[0] and set(st["sizes"]) == {M.SQM_CF_DOWN_BYTES[0]} and not ph["statuses"],
+          "download requests of %d bytes (%s)" % (M.SQM_CF_DOWN_BYTES[0], sorted(set(st["sizes"]))))
+    # saturating line (400 Mbit total, 50 Mbit per connection): 8 fill it, 16 add nothing
+    ph, st = phase("down", 8, cap=400e6, conn_cap=50e6)
+    check(ph["streams"] == 16 and st["max_active"] <= 16, "ramp: 8 -> 16 streams, then saturated - no more (%d, server saw %d)"
           % (ph["streams"], st["max_active"]))
     check(ph["bps"] and abs(ph["bps"] - 400e6) / 400e6 < 0.12, "ramp: steady state ~ the 400 Mbit line (%.0f Mbit)" % ((ph["bps"] or 0) / 1e6))
     check(sum(int(x) for x in [ph["samples"][-1][1]]) == ph["bytes"] and ph["bytes"] <= st["sent"]
           and st["sent"] - ph["bytes"] <= 0.1 * st["sent"],
           "accounting: bytes counted over all streams = what arrived (%d of %d sent)" % (ph["bytes"], st["sent"]))
-    check(ph["steady"][0] - ph["t0"] >= M.SQM_CF_RAMP - 0.01 and ph["t1"] - ph["t0"] <= 8.6, "ramp-up trimmed; phase ends on time")
-    # per-connection cap only: more streams keep helping -> the 16 stream ceiling
-    mode(PORT, conn_cap=25e6)
-    ph = M.SqmCfPhase("down", 12).run()
-    check(ph["streams"] == 16 and abs((ph["bps"] or 0) - 400e6) / 400e6 < 0.15,
-          "ramp: unsaturated -> up to 16 streams (%d, %.0f Mbit)" % (ph["streams"], (ph["bps"] or 0) / 1e6))
+    check(ph["steady"][0] - ph["t0"] >= M.SQM_CF_SETTLE + M.SQM_CF_MEASURE + M.SQM_CF_SETTLE - 0.01 and ph["t1"] - ph["t0"] <= 8.6
+          and ph["steady"][1] - ph["steady"][0] >= M.SQM_CF_STEADY_MIN, "ramp-up + settle trimmed; phase ends on time")
+    # per-connection cap only: more streams keep helping -> the 32 stream ceiling, flagged
+    ph, st = phase("down", 12, conn_cap=25e6, conn_ramp=0.3)
+    check(ph["streams"] == 32 and abs((ph["bps"] or 0) - 800e6) / 800e6 < 0.1 and ph["maxed"] is True,
+          "ramp: unsaturated -> up to 32 streams, maxed (%d, %.0f Mbit)" % (ph["streams"], (ph["bps"] or 0) / 1e6))
     # slow start: the first 2 s at 10 % - the trimmed steady state is the line, the naive average is not
-    mode(PORT, cap=300e6, conn_cap=0, warmup=2.0)
-    ph = M.SqmCfPhase("down", 8).run()
+    ph, st = phase("down", 8, cap=300e6, warmup=2.0)
     naive = ph["bytes"] * 8 / (ph["t1"] - ph["t0"])
-    check(abs((ph["bps"] or 0) - 300e6) / 300e6 < 0.1 and naive < 0.85 * 300e6,
+    check(abs((ph["bps"] or 0) - 300e6) / 300e6 < 0.1 and naive < 0.85 * 300e6 and not ph["maxed"],
           "trim: steady %.0f Mbit vs naive average %.0f Mbit (slow start dropped)" % ((ph["bps"] or 0) / 1e6, naive / 1e6))
+    # Cloudflare refuses large requests (403 from 100 MB on today): the next smaller size, no error
+    ph, st = phase("down", 6, cap=400e6, max_bytes=30_000_000)
+    check(ph["bps"] and ph["down_bytes"] == 25_000_000 and st["refused"] >= 2 and not ph["statuses"] and not ph["errors"]
+          and set(st["sizes"]) == {99_000_000, 50_000_000, 25_000_000} and abs(ph["bps"] - 400e6) / 400e6 < 0.15,
+          "size fallback: 403 for 99 / 50 MB -> 25 MB requests, %d Mbit (%d refused)" % (mbit(ph["bps"]), st["refused"]))
+    t0 = time.time()
+    ph, st = phase("down", 6, cap=400e6, max_bytes=1_000_000)
+    check(not ph["bps"] and 403 in ph["statuses"] and time.time() - t0 < 7, "size fallback: even 25 MB refused -> HTTP 403 error, not a loop")
 
     # ── upload ─────────────────────────────────────────────────────────────
-    mode(PORT, cap=200e6)
-    # 12 s, like the real 20 s phase long enough for the steady window to start 1 s after the last added
-    # stream: in an 8 s phase streams added at 4 s were still filling their socket buffers inside the window
-    # (upload counts what is handed to the socket) and the rate came out ~16 % high now and then
-    ph = M.SqmCfPhase("up", 12).run()
-    st = ctl(PORT, "/__stats")
-    check(ph["bps"] and abs(ph["bps"] - 200e6) / 200e6 < 0.15 and st["up"] >= ph["streams"] and st["recv"] > 0,
-          "upload: POST /__up streams, steady %.0f Mbit of 200, %d requests" % ((ph["bps"] or 0) / 1e6, st["up"]))
+    # 12 s, long enough for the steady window to start well after the last added streams (upload counts
+    # what is handed to the socket: new streams first fill their socket buffers)
+    ph, st = phase("up", 12, cap=200e6)
+    check(ph["bps"] and abs(ph["bps"] - 200e6) / 200e6 < 0.15 and st["up"] >= ph["streams"] and st["recv"] > 0 and ph["streams"] == 16,
+          "upload: POST /__up streams, steady %.0f Mbit of 200, %d requests, %d streams" % ((ph["bps"] or 0) / 1e6, st["up"], ph["streams"]))
     check(st["recv"] <= ph["bytes"] and ph["bytes"] - st["recv"] <= ph["streams"] * (8 << 20),
           "upload: counted bytes - received <= what socket buffers hold (%d / %d, %d streams)" % (ph["bytes"], st["recv"], ph["streams"]))
 
@@ -374,7 +439,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         subprocess.Popen, subprocess.run, os.kill = StubPopen, real_run, stub_kill
         os.environ["PATH"] = STUB
         M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
-        M.SQM_CF_PHASE = 6
+        M.SQM_CF_PHASE = 7                  # room for one step (8 -> 16) and the steady window
         M._SQM_TESTS = None
         # engine selection
         check(M.sqm_engines() == ["cloudflare"], "engines: Ookla absent -> built-in only")
@@ -413,6 +478,13 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         check(len(tests) == 1 and tests[0]["engine"] == "cloudflare" and tests[0]["shaped"] is False and tests[0]["grade"] == "B"
               and tests[0]["server"] == "Cloudflare TST", "e2e line: stored with engine cloudflare, shaped false")
         check(took < M.SQM_BLOAT_IDLE + 2 * M.SQM_CF_PHASE + 8, "e2e line: %.1f s (idle + 2 phases + overhead)" % took)
+        sug = res.get("suggestion") or {}
+        check(sug.get("held", {}).get("down") == "unconfirmed" and sug.get("down_suggested") is None
+              and any("Run it again (or compare with Ookla / a wired PC) before lowering it" in w for w in sug.get("warnings", []))
+              and not any("slower tier" in w or "Consider shaping" in w for w in sug.get("warnings", [])),
+              "e2e line: ~400 of a 2155 limit, one run -> no cut, run it again %s" % sug.get("warnings"))
+        check(tests[0].get("streams", {}).get("down") == 16 and tests[0].get("maxed") is False and tests[0].get("per_stream_mbps", {}).get("down"),
+              "e2e line: stored streams / per_stream_mbps / maxed false %s" % {k: tests[0].get(k) for k in ("streams", "per_stream_mbps", "maxed")})
         st = ctl(PORT, "/__stats")
         check(set(st["ua"]) == {"TuxWall/%s" % M.TUXWALL_VERSION}, "every request carries the TuxWall User-Agent")
 
@@ -443,6 +515,27 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         res = st_["result"] or {}
         check(not st_["error"] and res.get("down_mbps") and res.get("up_mbps") is None and any("Upload failed" in w for w in res.get("warnings", []))
               and len(M.get_sqm_tests().list()) == 2, "e2e partial: download reported, upload warning %s" % res.get("warnings"))
+        # every connection busy and still rising (25 Mbit/s each, no total limit): flagged, stored, no cut suggested
+        mode(PORT, conn_cap=25e6)
+        st_, log, took = run_test(engine="cloudflare")
+        res = st_["result"] or {}
+        sug = res.get("suggestion") or {}
+        tests = M.get_sqm_tests().list()
+        rec_ = tests[-1] if len(tests) == 3 else {}
+        check(not st_["error"] and res.get("maxed") is True and "down" in res.get("maxed_dirs", []) and res["streams"]["down"] == 16
+              and 20 <= (res.get("per_stream_mbps") or {}).get("down", 0) <= 30,
+              "e2e maxed: result says so %s" % {k: res.get(k) for k in ("maxed", "maxed_dirs", "streams", "per_stream_mbps")})
+        check(any("may be faster than this test can measure (all 16 connections busy)" in w for w in res.get("warnings", [])),
+              "e2e maxed: the note %s" % res.get("warnings"))
+        check(sug.get("held", {}).get("down") == "maxed" and sug.get("down_suggested") is None
+              and not any("slower tier" in w for w in sug.get("warnings", [])),
+              "e2e maxed: no lower download limit suggested (cap 2155) %s" % sug)
+        check(rec_.get("maxed") is True and rec_.get("maxed_dirs") and rec_["streams"]["down"] == 16 and rec_["per_stream_mbps"]["down"]
+              and M._sqm_test_valid(rec_), "e2e maxed: stored with streams / per_stream_mbps / maxed %s"
+              % {k: rec_.get(k) for k in ("streams", "per_stream_mbps", "maxed", "maxed_dirs")})
+        sg_ = M.sqm_limit_suggestion(tests, M.load_sqm_conf())
+        check(sg_ and sg_["held"].get("down") == "maxed" and sg_["down_mbit"] == 2155, "e2e maxed: the suggestion box keeps 2155 too %s"
+              % (sg_ or {}).get("held"))
         alive = []
         for pid in children:
             try:
@@ -528,6 +621,20 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         M.SQM_CF_BASE = "https://127.0.0.1:%d" % TPORT
         M._SQM_CF_SSL = TLS[TPORT] = ssl.create_default_context(cafile=cert + ".crt")
         out = {}
+        # 1) a 2.5 Gbit line at 80 Mbit/s per connection (all 32 streams busy) - the CPU of a real multi-gig run
+        mode(TPORT, cap=2.5e9, conn_cap=80e6, conn_ramp=0.6)
+        r0 = resource.getrusage(resource.RUSAGE_SELF)
+        w0 = time.time()
+        ph = M.SqmCfPhase("down", 12).run()
+        r1 = resource.getrusage(resource.RUSAGE_SELF)
+        cpu = (r1.ru_utime - r0.ru_utime) + (r1.ru_stime - r0.ru_stime)
+        gb = ph["bytes"] / 1e9
+        print("cpu at 2.5 Gbit (client, TLS loopback, 80 Mbit/conn): %s" % json.dumps(
+            {"Mbit": round((ph["bps"] or 0) / 1e6), "streams": ph["streams"], "GB": round(gb, 2), "cpu_s": round(cpu, 2),
+             "cpu_s_per_GB": round(cpu / gb, 2) if gb else None, "cores_busy": round(cpu / (time.time() - w0), 2)}))
+        check(ph["streams"] == 32 and gb and cpu / (time.time() - w0) < 1.5,
+              "CPU: 32 TLS streams near 2.5 Gbit/s keep < 1.5 cores busy (%.2f, %d Mbit)" % (cpu / (time.time() - w0), (ph["bps"] or 0) / 1e6))
+        # 2) unlimited: CPU per GB, scaled to 2.5 Gbit/s
         for d in ("down", "up"):
             mode(TPORT)
             r0 = resource.getrusage(resource.RUSAGE_SELF)

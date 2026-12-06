@@ -914,6 +914,7 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   .sqm-tests { grid-template-columns: 1fr 1fr; grid-template-rows: auto 112px; height: auto; margin: 0 10px 10px; }
   .sqm-tests .sqm-t-latest { grid-column: 1 / -1; max-height: 200px; }
   .sqm-t-dl { grid-template-columns: auto 1fr auto 1fr; }
+  .sqm-t-dl dt.sqm-t-shl { width: min-content; }     /* "Shaped throughput" on two lines, like the values next to it */
 }
 @media (prefers-reduced-motion: reduce) { .twc-chip { transition: none; } }
 

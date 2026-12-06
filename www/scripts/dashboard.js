@@ -8214,33 +8214,39 @@
       const lat = (x) => (x && x.median != null ? `${esc(sqmMs(x.median))}${x.p95 != null ? ` <span class="muted">p95 ${esc(sqmMs(x.p95))}</span>` : ""}` : "—");
       const add = (x) => (x && x.median != null && lastT.idle && lastT.idle.median != null ? ` <span class="muted">(+${esc(sqmMs(Math.max(0, x.median - lastT.idle.median)))})</span>` : "");
       run.innerHTML = `<div class="sqm-t-grade">${sqmGradeHTML(lastT.grade, true)}<div><b>Bufferbloat ${esc(lastT.grade || "—")}</b>` +
-        `${lastT.added != null ? ` · +${esc(sqmMs(lastT.added))} under load` : ""}<br><span class="muted" title="${lastT.shaped ? "Measured with CAKE in place: this grades what shaping achieves" : "The line-speed test lifts shaping for a clean speed reading, so this grades the line itself; run it With shaping to grade what CAKE achieves"}">${esc(sqmWhen(lastT.t))} · ${lastT.shaped ? "with shaping on" : "measured without shaping"}</span></div></div>` +
+        `${lastT.added != null ? ` · +${esc(sqmMs(lastT.added))} under load` : ""}<br><span class="muted" title="${lastT.shaped ? "Measured with CAKE in place: this grades what shaping achieves" : "The line-speed test lifts shaping for a clean speed reading, so this grades the line itself; run it With shaping to grade what CAKE achieves"}">${esc(sqmWhen(lastT.t))} · ${lastT.shaped ? "with shaping on" : "Shaper was off during this test"}</span></div></div>` +
         sqmCompareHTML(tests) +
         `<dl class="sqm-t-dl"><dt>At rest</dt><dd>${lat(lastT.idle)}</dd><dt>↓ Loaded</dt><dd>${lat(lastT.dl)}${add(lastT.dl)}</dd>` +
-        `<dt>↑ Loaded</dt><dd>${lat(lastT.ul)}${add(lastT.ul)}</dd><dt>Speed</dt><dd>↓ ${esc(sqmMbps(lastT.down))} · ↑ ${esc(sqmMbps(lastT.up))}</dd></dl>`;
+        `<dt>↑ Loaded</dt><dd>${lat(lastT.ul)}${add(lastT.ul)}</dd>${sqmSpeedDT(lastT.shaped)}${lastT.shaped ? `<dd title="${esc(SQM_SHAPED_TIP)}">↓ ${esc(formatNumber(Math.round(lastT.down)))} · ↑ ${esc(sqmMbps(lastT.up))} <span class="muted">(≈ your limits)</span></dd>`
+          : `<dd>↓ ${esc(sqmMbps(lastT.down))} · ↑ ${esc(sqmMbps(lastT.up))}</dd>`}</dl>` +
+        (lastT.maxed ? `<p class="sqm-warn">${esc(sqmMaxedNote(lastT))}</p>` : "");
     }
     const sg = d.suggestion;
     if (!sg) {
       sugEl.innerHTML = tests.length && tests.every((t) => t.shaped)
-        ? '<p class="muted">Suggested limits come from <b>Line speed</b> tests only - a test with shaping on measures the limits themselves.</p>' : "";
+        ? '<p class="muted">Suggested limits come from <b>Line speed</b> tests only - a test with shaping on measures the limits themselves.</p>'
+        : tests.length ? `<p class="muted">Suggested limits come from <b>Line speed</b> tests of the last ${esc(String(d.suggest_days || 30))} days - run one for a suggestion.</p>` : "";
     } else {
+      const held = sg.held || {};
       const near = sg.current_down && sg.current_up && Math.abs(sg.down_mbit - sg.current_down) / sg.current_down < 0.02 && Math.abs(sg.up_mbit - sg.current_up) / sg.current_up < 0.02;
       const basis = sg.runs > 1 ? `the median of the last ${sg.runs} tests (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))}; range ↓ ${esc(formatNumber(Math.round(sg.range_down[0])))}–${esc(formatNumber(Math.round(sg.range_down[1])))})`
         : `the latest test (↓ ${esc(sqmMbps(sg.measured_down))}, ↑ ${esc(sqmMbps(sg.measured_up))})`;
       const lineOnly = tests.some((t) => t.shaped) ? " (line-speed tests only)" : "";
       const admin = isAdminUser();
-      sugEl.innerHTML = `<div class="sqm-t-sugh"><span>Suggested limits ↓ <b>${esc(formatNumber(sg.down_mbit))}</b> ↑ <b>${esc(formatNumber(sg.up_mbit))}</b> Mbps</span>` +
+      const kept = (dir) => (held[dir] ? ` <span class="muted" title="Kept at your current limit - see below">(kept)</span>` : "");
+      sugEl.innerHTML = `<div class="sqm-t-sugh"><span>Suggested limits ↓ <b>${esc(formatNumber(sg.down_mbit))}</b>${kept("down")} ↑ <b>${esc(formatNumber(sg.up_mbit))}</b>${kept("up")} Mbps</span>` +
         (admin && !near ? `<button type="button" class="btn btn-sm btn-primary" id="sqm-sug-apply">Apply</button>` : "") + `</div>` +
         `<p class="muted">${Math.round(sg.factor * 100)} % of ${basis}${lineOnly}: CAKE has to be the slowest link to keep the queue in the router, 5–10 % under the line speed. ` +
-        `${near ? "Your limits already match." : `Now ↓ ${esc(formatNumber(sg.current_down || 0))} ↑ ${esc(formatNumber(sg.current_up || 0))} Mbps.`}${admin ? "" : " Administrators can apply them."}</p>`;
+        `${near ? (held.down || held.up ? "" : "Your limits already match.") : `Now ↓ ${esc(formatNumber(sg.current_down || 0))} ↑ ${esc(formatNumber(sg.current_up || 0))} Mbps.`}${admin ? "" : " Administrators can apply them."}</p>` +
+        (sg.notes || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
       const btn = document.getElementById("sqm-sug-apply");
       if (btn) btn.addEventListener("click", () => sqmApplySuggestion(sg));
     }
     if (sub) sub.textContent = tests.length ? `last ${tests.length} of ${d.max}${tests.some((t) => t.shaped) ? " · ○ with shaping on" : ""}` : "";
     const rev = tests.slice().reverse();
-    list.innerHTML = rev.map((t) => `<li class="sqm-t-row${t.shaped ? " sqm-t-shaped" : ""}" title="${esc(`${sqmWhen(t.t)} · ${t.shaped ? "with shaping on" : "line speed (shaping off)"} · ${sqmEngineName(t)} · grade ${t.grade || "—"} · ${t.server || "speedtest"} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
+    list.innerHTML = rev.map((t) => `<li class="sqm-t-row${t.shaped ? " sqm-t-shaped" : ""}" title="${esc(`${sqmWhen(t.t)} · ${t.shaped ? "with shaping on" : "line speed (shaping off)"} · ${sqmEngineName(t)} · grade ${t.grade || "—"} · ${t.server || "speedtest"}${sqmConnText(t)} · limits then ↓ ${t.limits && t.limits.down} ↑ ${t.limits && t.limits.up} Mbps`)}">` +
       `${sqmGradeHTML(t.grade)}<span class="muted">${sqmKindHTML(t)}${esc(sqmWhen(t.t))}</span><b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b>` +
-      `<span class="sqm-t-speed">↓ ${esc(formatNumber(Math.round(t.down)))} ↑ ${esc(formatNumber(Math.round(t.up)))}</span></li>`).join("") ||
+      `<span class="sqm-t-speed"${t.shaped ? ` title="${esc(`${SQM_SHAPED_LABEL}: ${SQM_SHAPED_TIP}`)}"` : ""}>↓ ${esc(formatNumber(Math.round(t.down)))}${t.maxed && (t.maxed_dirs || ["down"]).includes("down") ? "+" : ""} ↑ ${esc(formatNumber(Math.round(t.up)))}${t.maxed && (t.maxed_dirs || []).includes("up") ? "+" : ""}</span></li>`).join("") ||
       `<li class="sqm-t-row muted">The history fills as tests run.</li>`;
     const n = tests.length;
     const view = {
@@ -8254,7 +8260,24 @@
   }
 
   const SQM_LINE_CONFIRM = "Uses the full internet connection for about a minute with traffic shaping off — others on the network may notice lag (video calls, games). Nobody is disconnected. Tip: \"With shaping\" is gentler and fine any time.";
+  // "With shaping" runs measure the limits, not the line (Line speed lifts the shaper for that)
+  const SQM_SHAPED_LABEL = "Shaped throughput (≈ your limits)";
+  const SQM_SHAPED_TIP = "Measured through the shaper — not your line speed; use Line speed for that";
+  function sqmSpeedDT(shaped) {
+    return shaped ? `<dt class="sqm-t-shl" title="${esc(SQM_SHAPED_TIP)}">Shaped throughput</dt>` : "<dt>Speed</dt>";
+  }
   function sqmEngineName(t) { return t && t.engine === "cloudflare" ? "built-in (Cloudflare)" : "Ookla"; }
+  // the built-in test had every connection busy and the speed was still rising (as api_server.py sqm_maxed_note)
+  function sqmMaxedNote(t) {
+    const dirs = t.maxed_dirs || ["down"], d = dirs.includes("down") ? "down" : "up";
+    const n = (t.streams && t.streams[d]) || 32;
+    return `Your line${d === "down" ? "" : "'s upload"} may be faster than this test can measure (all ${n} connections busy). Compare with Ookla or a wired PC.`;
+  }
+  function sqmConnText(t) {
+    if (!t || !t.streams || t.streams.down == null) return "";
+    const ps = t.per_stream_mbps || {};
+    return ` · ${t.streams.down} connections down${ps.down != null ? ` (~${formatNumber(Math.round(ps.down))} Mbps each)` : ""}, ${t.streams.up != null ? t.streams.up : "—"} up${t.maxed ? " · may be faster than measured" : ""}`;
+  }
 
   // "Line: D → With shaping: A+" from the newest run of each kind
   function sqmCompareHTML(tests) {
@@ -8269,10 +8292,10 @@
     if (!t) return "";
     const lat = (x) => (x && x.median != null ? sqmMs(x.median) : "—");
     const kind = (t.shaped ? "with shaping on" : "line speed, shaping off") + " · " + sqmEngineName(t);
-    if (plain) return `${sqmWhen(t.t)}, ${kind}: grade ${t.grade || "none"}, ${t.added != null ? "+" + sqmMs(t.added) : "no latency figure"}, download ${sqmMbps(t.down)}, upload ${sqmMbps(t.up)}`;
+    if (plain) return `${sqmWhen(t.t)}, ${kind}: grade ${t.grade || "none"}, ${t.added != null ? "+" + sqmMs(t.added) : "no latency figure"}, ${t.shaped ? SQM_SHAPED_LABEL.toLowerCase() + ": " : ""}download ${sqmMbps(t.down)}, upload ${sqmMbps(t.up)}`;
     return `<div class="twc-tip-h">${esc(sqmWhen(t.t))} · ${esc(kind)}</div><div class="twc-tip-total">${sqmGradeHTML(t.grade)} <b>${t.added != null ? "+" + esc(sqmMs(t.added)) : "—"}</b></div>` +
       `<div class="twc-tip-row"><i></i>at rest<b>${esc(lat(t.idle))}</b></div><div class="twc-tip-row"><i></i>↓ loaded<b>${esc(lat(t.dl))}</b></div>` +
-      `<div class="twc-tip-row"><i></i>↑ loaded<b>${esc(lat(t.ul))}</b></div><div class="twc-tip-row"><i></i>speed<b>↓ ${esc(sqmMbps(t.down))}</b><b>↑ ${esc(sqmMbps(t.up))}</b></div>`;
+      `<div class="twc-tip-row"><i></i>↑ loaded<b>${esc(lat(t.ul))}</b></div><div class="twc-tip-row"><i></i>${t.shaped ? "shaped throughput" : "speed"}<b>↓ ${esc(sqmMbps(t.down))}</b><b>↑ ${esc(sqmMbps(t.up))}</b></div>`;
   }
 
   async function sqmApplyLimits(down, up) {
@@ -8346,15 +8369,17 @@
           els.sqmTestStage.textContent = "No result.";
           return;
         }
-        els.sqmTestStage.textContent = `Done${r.shaped ? " (with shaping on)" : ""} — via ${r.server || "speedtest"} at ${r.measured_at || ""}`;
+        // the line above the figures labels them: through the shaper (≈ the limits) or the line itself
+        els.sqmTestStage.textContent = `Done — ${r.shaped ? SQM_SHAPED_LABEL : "Shaper was off during this test"} · ${r.server || "speedtest"}`;
+        els.sqmTestStage.title = r.shaped ? SQM_SHAPED_TIP : "";
         const sug = r.suggestion || {};
         const bb = r.bufferbloat || {};
         const warns = (r.warnings || []).concat(sug.warnings || []).map((w) => `<p class="sqm-warn">${esc(w)}</p>`).join("");
         els.sqmTestResult.innerHTML = `
           <div class="sqm-t-res">
-            <span>↓ <b>${r.down_mbps != null ? esc(String(r.down_mbps)) + " Mbps" : "—"}</b></span>
-            <span>↑ <b>${r.up_mbps != null ? esc(String(r.up_mbps)) + " Mbps" : "—"}</b></span>
-            <span>loss <b>${r.packet_loss != null ? esc(String(r.packet_loss)) + "%" : "—"}</b></span>
+            <span${r.shaped ? ` title="${esc(SQM_SHAPED_TIP)}"` : ""}>↓ <b>${r.down_mbps != null ? esc(String(r.down_mbps)) + " Mbps" : "—"}</b></span>
+            <span${r.shaped ? ` title="${esc(SQM_SHAPED_TIP)}"` : ""}>↑ <b>${r.up_mbps != null ? esc(String(r.up_mbps)) + " Mbps" : "—"}</b></span>
+            ${r.packet_loss != null || !r.shaped ? `<span>loss <b>${r.packet_loss != null ? esc(String(r.packet_loss)) + "%" : "—"}</b></span>` : ""}
             ${bb.grade ? `<span>bufferbloat ${sqmGradeHTML(bb.grade)} <b>+${esc(sqmMs(bb.added_ms || 0))}</b></span>` : ""}
             ${r.result_url ? `<a class="muted" href="${esc(r.result_url)}" target="_blank" rel="noopener">speedtest result</a>` : ""}
           </div>
@@ -8377,6 +8402,7 @@
       els.sqmTestBox.hidden = false;
       els.sqmTestResult.innerHTML = "";
       els.sqmTestStage.textContent = "Starting…";
+      els.sqmTestStage.title = "";
       try {
         await postJSON("/api/sqm/speedtest/start", shaped ? { engine, shaped: true } : { engine });
         state.sqmTestRunning = true;

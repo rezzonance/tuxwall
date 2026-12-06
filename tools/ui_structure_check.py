@@ -289,6 +289,18 @@ def shaping_checks(t, html, dash):
     m = re.search(r'class="[^"]*\bsqm-t-note\b[^"]*">([^<]*)<', pane)
     check(bool(m) and "Cloudflare's speed test service" in m.group(1) and "installed separately under its own licence" in m.group(1),
           "Traffic Shaping: the note says the built-in test uses Cloudflare and Ookla is optional, under its own licence")
+    check(bool(m) and "runs on the router itself" in m.group(1) and "Wi-Fi doesn't affect it" in m.group(1)
+          and "use a wired computer" in m.group(1) and "Wi-Fi is usually the bottleneck" in m.group(1),
+          "Traffic Shaping: the same (one) note says the test runs on the router - compare from a wired computer, not Wi-Fi")
+    # 3.5.1: "With shaping" figures are the limits, not the line; Line speed says the shaper was off
+    check('const SQM_SHAPED_LABEL = "Shaped throughput (≈ your limits)";' in dash
+          and 'const SQM_SHAPED_TIP = "Measured through the shaper — not your line speed; use Line speed for that";' in dash
+          and dash.count("SQM_SHAPED_TIP") >= 5 and "${sqmSpeedDT(lastT.shaped)}" in dash
+          and '"Shaper was off during this test"' in dash and "measured without shaping" not in dash,
+          "dashboard.js: With shaping speeds labelled 'Shaped throughput (≈ your limits)' + tooltip (latest run, result, history, chart); "
+          "Line speed results say the shaper was off")
+    check("function sqmMaxedNote(t)" in dash and "(sg.notes || []).map(" in dash and "const held = sg.held || {};" in dash,
+          "dashboard.js: 'line may be faster than this test can measure' note; held limit suggestions keep the limit, with the reason")
     for hid in ("sqm-test-box", "sqm-test-stage", "sqm-test-result", "sqm-t-list", "sqm-opts"):
         check(hid in ids, "index.html: #%s" % hid)
     check(dash.count("TWChart.create(host, o)") == 1 and 'mk("sqm-graph", {\n        kind: "mirror"' in dash
