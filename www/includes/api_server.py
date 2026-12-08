@@ -3732,8 +3732,11 @@ def _community_reporters():
 
 
 def _fetch_community_bans_page(offset):
+    # severity=medium explicitly (2026-12-08, audit F2): the tier Automatic
+    # mode enforces, filtered collector-side before its row cap; the
+    # collector's own default is medium too since then
     url = "%s?%s" % (COMMUNITY_BANS_URL, urllib.parse.urlencode(
-        {"limit": COMMUNITY_BANS_PAGE, "offset": offset}))
+        {"severity": "medium", "limit": COMMUNITY_BANS_PAGE, "offset": offset}))
     req = urllib.request.Request(url, headers={
         "User-Agent": "tuxwall-community-bans/1.0",
     })
@@ -3798,6 +3801,10 @@ def build_community_bans():
             # consulted by CommunityAutoWorker so adding protection upstream
             # never requires a client release. Old collectors omit it -> [].
             "protected": payload.get("protected") or [],
+            # the collector cut the list at its row cap (list_cap): some
+            # published IPs are missing - shown as a warning in the status
+            "truncated": bool(payload.get("truncated")),
+            "list_cap": payload.get("list_cap"),
             "bans": bans,
         }
     except Exception as exc:
@@ -3913,7 +3920,7 @@ COMMUNITY_AUTO_LOCK = threading.Lock()
 
 def _load_community_auto():
     state = {"enabled": False, "last_sync": 0, "last_pass_added": 0,
-             "added_total": 0, "pending": 0}
+             "added_total": 0, "pending": 0, "list_truncated": False, "list_size": 0}
     try:
         with open(COMMUNITY_AUTO_STATE, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -4104,6 +4111,10 @@ class CommunityAutoWorker(threading.Thread):
                 published.append(ipaddress.ip_network(str(r)))
             except ValueError:
                 continue
+        # paging stopped at COMMUNITY_BANS_MAX_PAGES while the collector
+        # had more rows, or the collector itself cut the list
+        truncated = bool(data.get("truncated")) or (
+            len(data.get("bans") or []) >= COMMUNITY_BANS_PAGE * COMMUNITY_BANS_MAX_PAGES)
         missing = []
         skipped_cf = 0
         skipped_low = 0
@@ -4160,6 +4171,8 @@ class CommunityAutoWorker(threading.Thread):
             state["skipped_infra"] = skipped_infra
             state["skipped_allowlist"] = skipped_allowlist
             state["pending"] = max(0, len(missing) - added)
+            state["list_truncated"] = truncated
+            state["list_size"] = len(data.get("bans") or [])
             _save_community_auto(state)
 
 
@@ -5811,6 +5824,8 @@ def community_settings_view(force_status=False):
             "added_total": int(auto.get("added_total") or 0),
             "last_pass_added": int(auto.get("last_pass_added") or 0),
             "pending": int(auto.get("pending") or 0),
+            "list_size": int(auto.get("list_size") or 0),
+            "list_truncated": bool(auto.get("list_truncated")),
         },
     }
 

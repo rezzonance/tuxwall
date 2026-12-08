@@ -52,6 +52,8 @@
         last_sync: a.last_sync || 0,
         added_total: a.added_total || 0,
         pending: a.pending || 0,
+        list_size: a.list_size || 0,
+        list_truncated: !!a.list_truncated,
         ts: Date.now(),
       }));
     } catch (_) { /* ignore */ }
@@ -108,6 +110,13 @@
     }
     const parts = [`last sync ${ago(a.last_sync)}`, `${num(a.added_total)} bans added in total`];
     if (a.pending) parts.push(`${num(a.pending)} waiting for the next pass`);
+    if (a.list_truncated) {
+      return {
+        badge: "warn", label: "Partial",
+        line: `On — ${parts.join(" · ")}. The community list was cut at ${num(a.list_size)} IPs` +
+          " (tuxwall.org's list limit): the least severe entries are not banned here.",
+      };
+    }
     return { badge: "on", label: "On", line: `On — ${parts.join(" · ")}.` };
   }
 

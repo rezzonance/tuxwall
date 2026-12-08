@@ -60,6 +60,22 @@ therefore medium or above, and the lists default to `severity=medium`
 for the admin (`/api/admin/bans` shows them at low) and count the moment
 the key is approved. Checked by `tools/collector_severity_check.py`.
 
+## List cap (2026-12-08 audit, F2)
+
+The public views were cut at 20,000 rows ordered by hits *before* the
+severity filter, so rows outside the requested tier could push real bans
+out (reproduced: 1,500 flood reports removed 122 medium bans from the feed
+Automatic-mode installs enforce), and natural growth (18,615 published,
+about +315/day) would have reached the cap within a week. Now severity is
+filtered in SQL before the limit, the most severe rows come first, and the
+cap is 50,000 (`INTERNAL_BANS_MAX`: about 30k expected at steady state; a
+full JSON pull is about 16 MB at the cap, paged 5,000 rows per request;
+installs page up to 10 x 5,000). A view that reaches the cap is flagged:
+JSON `truncated: true` + `list_cap`, header `X-Tuxwall-List-Truncated: 1`
+(every list also carries `X-Tuxwall-List-Rows`), `/api/public/stats`
+`truncated`. Installs request `severity=medium` and show "Partial" in
+Security -> Deception -> Community when the list they got was cut.
+
 `top_bans(tier=...)` uses the same rule in SQL (`_severity_rank_sql`), so the
 public tier filters always agree with the feed (checked by
 `tools/collector_severity_check.py`, also against a copy of the live DB).

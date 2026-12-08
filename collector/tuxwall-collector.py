@@ -73,7 +73,21 @@ MAX_HITS = 1000000
 # per request and page with offset/next_offset; direct loopback callers (the
 # PHP /bans page) may take the whole list in one go.
 PUBLIC_BANS_MAX = 5000
-INTERNAL_BANS_MAX = 20000
+# Ceiling of one published view (2026-12-08 audit, F2; was 20000, applied
+# BEFORE the severity filter and ordered by hits, so a flood of rows outside
+# the requested tier pushed real bans out - reproduced: 1,500 flood reports
+# removed 122 medium bans from the feed Automatic-mode installs enforce).
+# Severity is now filtered in SQL before this limit, the most severe rows
+# are kept first, and a view that reaches it is flagged (JSON "truncated",
+# X-Tuxwall-List-Truncated: 1, /api/public/stats "truncated").
+# Sizing: 18,615 published IPs on 2026-12-08, about +315/day with one busy
+# reporter and a 90-day retention -> roughly 30k at steady state. 50k leaves
+# headroom while bounding the cost: ~330 B/row of JSON (about 16 MB at the
+# cap, paged 5000 rows per request; installs in Automatic mode pull it every
+# 10 minutes, the plain-text list is ~15 B/row), and each cached view holds
+# its rows in memory (~30 MB at the cap; MemoryMax is 512M). Installs page
+# through up to 10 x 5000 = 50k rows - keep the two in step.
+INTERNAL_BANS_MAX = 50000
 PUBLIC_CACHE_SECONDS = 60
 WHITELIST_HITS_RETENTION_DAYS = 90
 
@@ -866,7 +880,8 @@ class Store:
 
     def top_bans(self, min_severity=0, tier=None, limit=500, before=None,
                  order="hits", public=True):
-        """Aggregate ban rows ordered by hit count (default) or newest first.
+        """Aggregate ban rows, most severe then most hits first (default), or
+        newest first.
 
         public:       True (every public list, page and card) = the
                       publication rule above: approved deception evidence
@@ -875,12 +890,12 @@ class Store:
                       with deception evidence from any key (pending keys'
                       reports show at low), raw totals.
         min_severity: keep rows at rank >= this (a "at least this bad"
-                      filter).
+                      filter), applied in SQL before the limit.
         tier:         keep only rows whose severity is EXACTLY this tier.
         before:       keyset cursor (last_seen, ip) - return only rows older
                       than it. Stable under inserts: browsing page 2 never
                       re-shows or skips rows when new bans arrive mid-browse.
-        order:        "hits" (default) or "recent"
+        order:        "hits" (default: severity, then hits) or "recent"
                       (last_seen DESC, ip DESC).
         """
         # Severity inputs from APPROVED keys only (pending keys never lift an
@@ -905,6 +920,10 @@ class Store:
                      + _DECEPTION_IN + ")) anyd ON anyd.ip = r.ip")
         where = [last_col + " > ?"]
         args = [time.time() - RETENTION_DAYS * 86400]
+        if min_severity:
+            # in SQL, BEFORE the limit (F2): rows outside the requested
+            # range can never take the place of rows inside it
+            where.append("%s >= %d" % (sev_sql, int(min_severity)))
         if tier in SEVERITY_ORDER:
             where.append("%s = %d" % (sev_sql, SEVERITY_ORDER.index(tier)))
         if before is not None:
@@ -924,7 +943,7 @@ class Store:
                 " WHERE " + " AND ".join(where)
                 + (" ORDER BY " + last_col + " DESC, r.ip DESC LIMIT ?"
                    if order == "recent" else
-                   " ORDER BY " + hits_col + " DESC, r.ip ASC LIMIT ?"),
+                   " ORDER BY " + sev_sql + " DESC, " + hits_col + " DESC, r.ip ASC LIMIT ?"),
                 tuple(args) + (limit,))
             rows = cur.fetchall()
         bans = []
@@ -933,8 +952,6 @@ class Store:
              trusted_deception) in rows:
             sev = severity_for(trusted_hits, trusted,
                                deception=bool(trusted_deception), trusted=trusted)
-            if severity_rank(sev) < min_severity:
-                continue
             bans.append({
                 "ip": ip,
                 "hits": hits,
@@ -1128,7 +1145,10 @@ class Store:
             ips, hits, countries, last_seen, reporters = self._published_totals(cutoff)
         return {"ips": ips, "hits": hits, "countries": countries,
                 "reporters": reporters, "last_seen": last_seen,
-                "retention_days": RETENTION_DAYS}
+                "retention_days": RETENTION_DAYS,
+                # lists are cut at list_cap rows (least severe dropped first)
+                "list_cap": INTERNAL_BANS_MAX,
+                "truncated": ips > INTERNAL_BANS_MAX}
 
 
 # --- Per-key rate limiting (in-memory, resets on restart) ------------------
@@ -1180,6 +1200,13 @@ class PublicCache:
 
     def view(self, min_rank=0, tier=None, order="hits", now=None):
         """-> (generated_iso, bans) for the whole published view."""
+        generated, bans, _truncated = self.view_full(min_rank, tier, order, now)
+        return generated, bans
+
+    def view_full(self, min_rank=0, tier=None, order="hits", now=None):
+        """-> (generated_iso, bans, truncated): truncated = the view has
+        more than INTERNAL_BANS_MAX rows and was cut (least severe, fewest
+        hits - or oldest for order=recent - dropped)."""
         # every published IP is medium+ (see is_published), so "all"/"low"
         # and "medium" are the same rows: one cached view for them
         min_rank = max(1, min_rank)
@@ -1188,19 +1215,22 @@ class PublicCache:
         with self._lock:
             hit = self._views.get(key)
             if hit and now - hit[0] < self.ttl:
-                return hit[1], hit[2]
+                return hit[1], hit[2], hit[3]
             build_lock = self._build_locks[key]
         with build_lock:   # one builder per view; others wait for its result
             with self._lock:
                 hit = self._views.get(key)
                 if hit and time.time() - hit[0] < self.ttl:
-                    return hit[1], hit[2]
+                    return hit[1], hit[2], hit[3]
             bans = _store().top_bans(min_severity=min_rank, tier=tier,
-                                     limit=INTERNAL_BANS_MAX, order=order)
+                                     limit=INTERNAL_BANS_MAX + 1, order=order)
+            truncated = len(bans) > INTERNAL_BANS_MAX
+            if truncated:
+                del bans[INTERNAL_BANS_MAX:]
             generated = datetime.now(timezone.utc).isoformat()
             with self._lock:
-                self._views[key] = (time.time(), generated, bans)
-            return generated, bans
+                self._views[key] = (time.time(), generated, bans, truncated)
+            return generated, bans, truncated
 
     def body(self, key, build, now=None):
         now = now or time.time()
@@ -1257,10 +1287,12 @@ class Handler(BaseHTTPRequestHandler):
         self._send_body(code, json.dumps(payload).encode("utf-8"),
                         "application/json; charset=utf-8", cache, cors=True)
 
-    def _send_body(self, code, body, ctype, cache=None, cors=False):
+    def _send_body(self, code, body, ctype, cache=None, cors=False, extra=None):
         """cache: None = no-store; int seconds = public, CDN-cacheable."""
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
@@ -1463,12 +1495,15 @@ class Handler(BaseHTTPRequestHandler):
             # construction; "all" and "low" still answer the same rows
             sev = (params.get("severity") or ["medium"])[0] or "medium"
             rank = _severity_param(sev)
-            generated, bans = PUBLIC_CACHE.view(min_rank=rank)
+            generated, bans, truncated = PUBLIC_CACHE.view_full(min_rank=rank)
             body = PUBLIC_CACHE.body(
                 ("list", rank, generated),
                 lambda: ("\n".join(b["ip"] for b in bans)
                          + ("\n" if bans else "")).encode("utf-8"))
-            self._send_body(200, body, "text/plain; charset=utf-8", PUBLIC_CACHE_SECONDS)
+            # truncation is a header, not a comment line: IP-list parsers
+            # of other firewalls may not accept comments
+            self._send_body(200, body, "text/plain; charset=utf-8", PUBLIC_CACHE_SECONDS,
+                            extra=_list_headers(truncated, len(bans)))
             return
         if path == "/register":
             # Legacy GET /register?key=<key> status lookup (old dashboards).
@@ -1574,7 +1609,7 @@ class Handler(BaseHTTPRequestHandler):
             offset = max(0, min(INTERNAL_BANS_MAX, int((params.get("offset") or ["0"])[0])))
         except (TypeError, ValueError):
             offset = 0
-        generated, bans = PUBLIC_CACHE.view(min_rank=rank, tier=tier, order=order)
+        generated, bans, truncated = PUBLIC_CACHE.view_full(min_rank=rank, tier=tier, order=order)
 
         def build():
             page = bans[offset:offset + limit]
@@ -1588,13 +1623,17 @@ class Handler(BaseHTTPRequestHandler):
                 "offset": offset,
                 "limit": limit,
                 "next_offset": nxt if nxt < len(bans) else None,
+                # the view reached INTERNAL_BANS_MAX and was cut
+                "truncated": truncated,
+                "list_cap": INTERNAL_BANS_MAX,
                 "protected": [str(n) for n, _ in _effective_whitelist()],
                 "bans": page,
             }).encode("utf-8")
 
         body = PUBLIC_CACHE.body(("bans", rank, tier, order, limit, offset, generated), build)
         self._send_body(200, body, "application/json; charset=utf-8",
-                        PUBLIC_CACHE_SECONDS, cors=True)
+                        PUBLIC_CACHE_SECONDS, cors=True,
+                        extra=_list_headers(truncated, len(bans)))
 
     def _public_bans_more(self, params):
         # Load-more fragment for the /bans table: keyset pagination over
@@ -1955,6 +1994,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 _QUERY_RE = re.compile(r"\?[^\s'\"]*")
+
+
+def _list_headers(truncated, rows):
+    """Published-list headers: row count, and the truncation flag when the
+    view reached INTERNAL_BANS_MAX."""
+    out = {"X-Tuxwall-List-Rows": str(rows)}
+    if truncated:
+        out["X-Tuxwall-List-Truncated"] = "1"
+    return out
 
 
 def _strip_query(path):

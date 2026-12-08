@@ -203,6 +203,46 @@ pub.ingest(APPROVED, "198.51.100.2", 1, "probe", "manual", "manual", now)
 check(sev_of("198.51.100.2", pub) is None and pub.get_ip_report("198.51.100.2") is None,
       "approved manual-only report: not published, no card (F8)")
 
+print("List cap: severity filtered before the limit (audit 2026-12-08, F2)")
+cp = col.Store(os.path.join(tmp, "cap-list.db"))
+KA, KB, KF = "cap-approved-a-000000", "cap-approved-b-111111", "cap-flood-key-2222222"
+for k in (KA, KB):
+    cp.register_key(k, now)
+    cp.approve_key(k, now)
+for i in range(40):        # high: two approved installs, 1 hit each
+    for k in (KA, KB):
+        cp.ingest(k, "198.18.1.%d" % (i + 1), 1, "x", "canary", "ssh", now)
+for i in range(60):        # medium: one approved install, many hits
+    cp.ingest(KA, "198.18.2.%d" % (i + 1), 400, "x", "honeypot", "scan", now)
+for i in range(300):       # the reproduced flood: pending key, max hits, canary claims
+    cp.ingest(KF, "198.18.3.%d" % (i % 250 + 1) if i < 250 else "198.18.4.%d" % (i - 249),
+              col.MAX_HITS, "flood", "canary", "ssh", now)
+high = cp.top_bans(min_severity=2, limit=50)
+check(len(high) == 40 and all(b["severity"] == HIGH for b in high),
+      "severity=high with a 50-row limit: all 40 high rows (60 mediums with more hits can't push them out)")
+top = cp.top_bans(limit=50)
+check([b["severity"] for b in top[:40]] == [HIGH] * 40,
+      "a cut list keeps the most severe rows first")
+med = cp.top_bans(min_severity=1, limit=100)
+check(len(med) == 100 and not any(b["ip"].startswith(("198.18.3.", "198.18.4.")) for b in med),
+      "the flood (300 pending rows at 1,000,000 hits) displaces none of the 100 real bans")
+STORE_SAVED, CAP_SAVED = getattr(col, "STORE", None), col.INTERNAL_BANS_MAX
+col.STORE = cp
+col.INTERNAL_BANS_MAX = 70
+try:
+    col.PUBLIC_CACHE.clear()
+    gen, rows, trunc = col.PUBLIC_CACHE.view_full(min_rank=1)
+    check(trunc and len(rows) == 70 and sum(b["severity"] == HIGH for b in rows) == 40,
+          "view over the cap: truncated flag set, high rows kept")
+    gen, rows, trunc = col.PUBLIC_CACHE.view_full(min_rank=2)
+    check(not trunc and len(rows) == 40, "high view under the cap: complete, not truncated")
+    ps = cp.public_stats()
+    check(ps["truncated"] is True and ps["list_cap"] == 70 and ps["ips"] == 100,
+          "public_stats reports the truncation (%s of %s)" % (ps["list_cap"], ps["ips"]))
+finally:
+    col.STORE, col.INTERNAL_BANS_MAX = STORE_SAVED, CAP_SAVED
+    col.PUBLIC_CACHE.clear()
+
 print("Key rotation: revoke + transfer keeps the install's weight")
 rot = col.Store(os.path.join(tmp, "rotate.db"))
 for i in range(5):
@@ -562,6 +602,22 @@ finally:
 st, h, txt = req("GET", "/lists/community-bans.txt", None, PROXY)
 check(st == 200 and len(txt.split()) == 31 and h.get("Cache-Control") == "public, max-age=60",
       "/lists/community-bans.txt served from cache with max-age 60")
+check(h.get("X-Tuxwall-List-Rows") == "31" and "X-Tuxwall-List-Truncated" not in h,
+      "complete list: row count header, no truncation header")
+col.INTERNAL_BANS_MAX = 20
+try:
+    col.PUBLIC_CACHE.clear()
+    st, h, txt = req("GET", "/lists/community-bans.txt", None, PROXY)
+    check(len(txt.split()) == 20 and h.get("X-Tuxwall-List-Truncated") == "1",
+          "list over the cap: X-Tuxwall-List-Truncated: 1")
+    st, h, d = req("GET", "/api/public/bans", None, PROXY)
+    check(d.get("truncated") is True and d.get("list_cap") == 20 and h.get("X-Tuxwall-List-Truncated") == "1",
+          "JSON over the cap: truncated true + header")
+    st, h, d = req("GET", "/api/public/stats", None, PROXY)
+    check(d.get("truncated") is True, "stats: truncated true")
+finally:
+    col.INTERNAL_BANS_MAX = CAP_SAVED
+    col.PUBLIC_CACHE.clear()
 
 # abuse limits through HTTP
 saved = (col.REGISTER_IP_RATE, col.REPORT_IP_RATE)

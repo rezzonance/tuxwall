@@ -993,6 +993,57 @@ def t_community_pages():
     finally:
         A._fetch_community_bans_page = real
 
+    # 2026-12-08 (audit F2): the pull asks for severity=medium; a cut list
+    # is recorded and surfaced in the community settings view
+    seen_urls = []
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, n=-1):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    real_open = A.urllib.request.urlopen
+
+    def fake_open(req, timeout=None):
+        seen_urls.append(req.full_url)
+        return Resp(json.dumps({"ok": True, "generated": "g", "bans": rows[:2], "next_offset": None,
+                                "truncated": True, "list_cap": 2}).encode())
+    A.urllib.request.urlopen = fake_open
+    try:
+        payload = A._fetch_community_bans_page(0)
+    finally:
+        A.urllib.request.urlopen = real_open
+    check(seen_urls and "severity=medium" in seen_urls[0] and payload.get("truncated") is True,
+          "community pull requests severity=medium (%s)" % (seen_urls[:1],))
+    saved = (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips)
+    with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+        json.dump({"enabled": True}, f)
+    try:
+        A.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": True, "protected": []}
+        A.build_crowdsec = lambda: {"ok": True, "decisions": []}
+        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False: {"ok": True}
+        A._community_never_ban_ips = lambda: set()
+        A.CommunityAutoWorker()._pass()
+        st = A._load_community_auto()
+        view = A.community_settings_view()["auto_ban"]
+        check(st["list_truncated"] is True and st["list_size"] == 2 and view["list_truncated"] is True
+              and view["list_size"] == 2, "auto pass records a cut list; settings view shows it")
+        A.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": False, "protected": []}
+        A.CommunityAutoWorker()._pass()
+        check(A.community_settings_view()["auto_ban"]["list_truncated"] is False, "complete list: no warning")
+    finally:
+        (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips) = saved
+        with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+            json.dump({"enabled": False}, f)
+
 
 class doc_global:
     """Treat the documentation ranges as public IPv4 inside the block, so
