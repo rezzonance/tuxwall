@@ -72,3 +72,16 @@ curl -s http://127.0.0.1:8009/health
 
 Reports accepted since the copy are lost. Installs keep their own local bans, and new
 catches arrive with the next reports.
+
+## Deploy
+
+`sudo bash scripts/deploy-collector.sh` installs the collector side only:
+
+- the collector and the admin CLI;
+- the service unit and the backup timer;
+- the tuxwall.org nginx vhost and its limits.
+
+It takes a consistent DB backup before the restart. Before 2026-12-08 the script also always overwrote the router
+dashboard (`api_server.py`, `index.html`, scripts) and restarted
+`tuxwall.service`. A collector deploy from an older checkout therefore downgraded
+the router (audit F11). That now needs an explicit `--dashboard`.
