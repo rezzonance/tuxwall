@@ -74,7 +74,10 @@ def read(p):
 PATH_RE = re.compile(r"/(?:usr/local/share/tuxwall|usr/local/sbin|usr/local/lib/tuxwall|usr/share/tuxwall"
                      r"|var/www/html/scripts)/[A-Za-z0-9_./-]*")
 # Named but deliberately not in the .deb (each with the reason):
-NOT_SHIPPED = set()   # 3.5.0: the postinst no longer names install-speedtest.sh's fallback path
+NOT_SHIPPED = {   # 3.5.0: the postinst no longer names install-speedtest.sh's fallback path
+    # 3.5.3: a hand-made prefix-delegation helper the installer only looks for (never TuxWall's)
+    "/usr/local/sbin/sync-ipv6-pd.sh",
+}
 EXEC_DIRS = ("/usr/local/sbin/", "/usr/local/lib/tuxwall/")
 
 

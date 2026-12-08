@@ -33,6 +33,10 @@ case "$1" in
       systemctl stop tuxwall-quarantine.service 2>/dev/null || true
       systemctl disable tuxwall-quarantine.service 2>/dev/null || true
       nft delete table inet tuxwall_quarantine 2>/dev/null || true
+      # IPv6 prefix delegation bookkeeping (3.5.3): its helper goes with the
+      # package; networkd's delegation and the drop-ins stay as they are
+      systemctl stop tuxwall-ipv6-pd.timer tuxwall-ipv6-pd.service 2>/dev/null || true
+      systemctl disable tuxwall-ipv6-pd.timer 2>/dev/null || true
     fi
     ;;
 esac

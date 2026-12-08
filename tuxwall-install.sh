@@ -89,6 +89,7 @@ SSH_EXTRA_IFACE=""   # gateway: the non-LAN, non-WAN interface of the installer'
 NET_CIDR="" NET_GW="" NET_MASK="" NET_PREFIX="" NET_POOL_LO="" NET_POOL_HI=""
 ULA=""
 KEA_ACTION="" RADVD_ACTION="" UNBOUND_ACTION=""
+IPV6_PD=0
 NET_APPLY_DECISION="" NET_APPLY_REASON=""
 PKG_VERSION=""
 CRIT_FAIL=0
@@ -790,6 +791,12 @@ gather_config() {
         elif (( FORCE_NET )); then RADVD_ACTION=replace
         else RADVD_ACTION=keep; fi
 
+        # Global IPv6 from the ISP (DHCPv6 prefix delegation) for the LAN:
+        # only with TuxWall's own WAN stanza and radvd config, and never over
+        # a delegation set up by hand (Interfaces page: "Delegated + ULA").
+        IPV6_PD=0
+        [[ $WAN_MODE == dhcp && $RADVD_ACTION != keep ]] && ! ipv6_pd_foreign && IPV6_PD=1
+
         if unbound_is_replaceable; then UNBOUND_ACTION="write"
         elif (( FORCE_NET )); then UNBOUND_ACTION=replace
         else UNBOUND_ACTION=keep; fi
@@ -865,7 +872,11 @@ review() {
         fi
         kv "LAN"         "$LAN  $NET_GW/$NET_PREFIX  (network $NET_CIDR, mask $NET_MASK)"
         kv "DHCP pool"   "$NET_POOL_LO – $NET_POOL_HI   [Kea: $KEA_ACTION]"
-        kv "IPv6 (ULA)"  "$ULA::/64 on $LAN, advertised by radvd   [radvd: $RADVD_ACTION]"
+        if (( IPV6_PD )); then
+            kv "IPv6"    "$ULA::/64 + a /64 of the ISP's prefix (DHCPv6-PD, asks for a /60) on $LAN, via radvd   [radvd: $RADVD_ACTION]"
+        else
+            kv "IPv6 (ULA)" "$ULA::/64 on $LAN, advertised by radvd   [radvd: $RADVD_ACTION]"
+        fi
         kv "DNS"         "Unbound for the LAN, gateway.$DOMAIN → $NET_GW   [resolver: $UNBOUND_ACTION]"
         kv "Firewall"    "default deny in, LAN → gateway allowed, LAN → WAN routed + NAT"
         if [[ $SSH_SCOPE == wan ]]; then
@@ -1315,6 +1326,8 @@ write_kea() {
 }
 
 radvd_conf() {
+    local auto=""
+    (( IPV6_PD )) && auto="$(ipv6_pd_radvd_auto)"$'\n'
     cat <<RADVD
 # $INSTALLER_MARK on $(date '+%F %T').
 interface $LAN
@@ -1330,10 +1343,53 @@ interface $LAN
         AdvAutonomous on;
         AdvRouterAddr on;
     };
-    RDNSS $ULA::1 { };
+${auto}    RDNSS $ULA::1 { };
     DNSSL $DOMAIN { };
 };
 RADVD
+}
+
+# IPv6 prefix delegation (3.5.3). Same bytes as www/includes/ipv6_pd.py
+# (render_wan_dropin / render_net_dropin / _auto_text; tools/ipv6_pd_check.py
+# compares them). networkd asks the ISP for a /60 and puts <prefix>:0::1/64
+# on the LAN; radvd announces it with "prefix ::/64" (the ULA keeps its own
+# fixed block and is in autoignoreprefixes, so it is not announced twice).
+IPV6_PD_DROPIN=60-tuxwall-ipv6.conf
+ipv6_pd_foreign() {   # a hand-made delegation (helper script/timer, other networkd files) -> 0
+    local f
+    for f in /usr/local/sbin/sync-ipv6-pd.sh /usr/local/bin/sync-ipv6-pd.sh \
+             /etc/systemd/system/sync-ipv6-pd.service /etc/systemd/system/sync-ipv6-pd.timer; do
+        [[ -e $f ]] && return 0
+    done
+    grep -rlsiE '^[[:space:]]*(DHCPPrefixDelegation[[:space:]]*=[[:space:]]*(yes|true|on|1)|\[DHCPPrefixDelegation\]|PrefixDelegationHint[[:space:]]*=)' \
+        /etc/systemd/network 2>/dev/null | grep -qv tuxwall && return 0
+    return 1
+}
+ipv6_pd_radvd_auto() {
+    printf '%s\n' "    prefix ::/64 {" "        AdvOnLink on;" "        AdvAutonomous on;" \
+        "        AdvValidLifetime 5400;" "        AdvPreferredLifetime 2700;" "    };" \
+        "    autoignoreprefixes {" "        $ULA::/64;" "    };"
+}
+ipv6_pd_wan_dropin() {
+    printf '%s\n' "# Written by TuxWall (Interfaces > IPv6): ask the ISP for an IPv6 prefix (DHCPv6-PD)." \
+        "# Managed on the Interfaces page; removed when no network uses a delegated prefix." \
+        "[Network]" "IPv6AcceptRA=yes" "" "[IPv6AcceptRA]" "DHCPv6Client=always" "" \
+        "[DHCPv6]" "UseDelegatedPrefix=yes" "WithoutRA=solicit" "PrefixDelegationHint=::/60"
+}
+ipv6_pd_lan_dropin() {   # ipv6_pd_lan_dropin WAN
+    printf '%s\n' "# Written by TuxWall (Interfaces > IPv6): Delegated + ULA, subnet ID 0." \
+        "# radvd announces the prefixes (IPv6SendRA=no). Managed on the Interfaces page." \
+        "[Network]" "IPv6SendRA=no" "DHCPPrefixDelegation=yes" "" "[DHCPPrefixDelegation]" \
+        "UplinkInterface=$1" "SubnetId=0x0" "Assign=yes" "Token=static:::1" "ManageTemporaryAddress=no" "Announce=no"
+}
+write_ipv6_pd_dropins() {
+    (( IPV6_PD )) || return 0
+    local w="/etc/systemd/network/10-netplan-$WAN.network.d" l="/etc/systemd/network/10-netplan-$LAN.network.d"
+    mkdir -p "$w" "$l"
+    ipv6_pd_wan_dropin >"$w/$IPV6_PD_DROPIN"
+    ipv6_pd_lan_dropin "$WAN" >"$l/$IPV6_PD_DROPIN"
+    chmod 644 "$w/$IPV6_PD_DROPIN" "$l/$IPV6_PD_DROPIN"
+    ok "IPv6: $WAN asks the ISP for a /60 prefix; $LAN gets <prefix>:0::1/64 (Interfaces page: Delegated + ULA)"
 }
 
 # Same bytes as pkg/usr/share/tuxwall/radvd/10-tuxwall.conf (the package may
@@ -1475,6 +1531,7 @@ step_gateway_config() {
 
     write_netplan
     write_wan_carrier_dropin
+    write_ipv6_pd_dropins
     if [[ $KEA_ACTION == keep ]]; then info "Kea: keeping your existing config"; else write_kea; fi
     if [[ $RADVD_ACTION == keep ]]; then info "radvd: keeping your existing config"; else write_radvd; fi
     write_unbound
@@ -1867,6 +1924,10 @@ step_services() {
                 q systemctl restart "$svc" || warn "$svc did not start (systemctl status $svc)"
             fi
         done
+        if (( ${IPV6_PD:-0} )); then
+            q systemctl enable tuxwall-ipv6-pd.timer || true
+            [[ $NET_APPLY_DECISION == now ]] && { q systemctl start tuxwall-ipv6-pd.timer || true; }
+        fi
     fi
     # The LAN has its address and role now (the package's postinst may have
     # run before the network was applied): make Suricata capture it too, so

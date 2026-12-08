@@ -45,6 +45,48 @@
     return m >= 1000 ? (m / 1000).toFixed(m % 1000 ? 1 : 0) + " Gb/s" : m + " Mb/s";
   }
 
+  /* IPv6 per network (3.5.3): Delegated + ULA / ULA only / Off; state from /api/interfaces "ipv6" */
+  var V6_LABEL = { pd: "Delegated + ULA", ula: "ULA only", off: "Off" };
+  var V6_SHORT = { pd: "IPv6 PD + ULA", ula: "IPv6 ULA only", off: "IPv6 off" };
+  var V6_HELP = "Delegated + ULA: a /64 of the prefix your ISP delegates (DHCPv6-PD) plus the fixed local ULA; " +
+    "devices get global IPv6 by SLAAC and keep using the router's ULA for DNS. The prefix follows the ISP's changes by itself. " +
+    "ULA only: local IPv6 addresses, no internet over IPv6 (IPv4 still works). Off: no IPv6 router advertisements. " +
+    "Subnet ID (hex) picks which /64 of the delegation the network gets; 0 is the LAN's, and a /64-only delegation " +
+    "covers just that one. Changes go through Review plan + Apply (60 s roll back).";
+  function v6() { return (state.data && state.data.ipv6) || {}; }
+  function v6net(id) { return (v6().nets || {})[id] || null; }
+  function v6Manual() { return v6().managed === "outside"; }
+  function v6Tip(x) {
+    if (!x) return "";
+    var pf = (x.prefixes || []).join(", ");
+    if (x.mode === "manual") return "IPv6 managed outside TuxWall" + (pf ? " · " + pf : " · no global prefix");
+    var t = V6_LABEL[x.mode] || x.mode;
+    if (x.mode !== "off") t += " · subnet ID " + x.subnet_id + (x.ula ? " · ULA " + x.ula : "");
+    if (x.mode === "pd") {
+      t += x.state === "ok" ? " · " + (x.expected || pf) :
+        x.state === "waiting" ? " · waiting for " + (x.expected || "the delegated /64") :
+        x.state === "no-room" ? " · no room in the delegated prefix: ULA only for now" :
+        " · no prefix from the ISP yet: ULA only for now";
+    }
+    return t;
+  }
+  function v6Flag(n) {
+    var x = v6net(n.id);
+    if (!x) return " IPv6 RA " + yesno(n.ra);
+    var txt = x.mode === "manual" ? "manual" : x.mode === "pd" ? "PD" : x.mode === "ula" ? "ULA" : "off";
+    var on = x.mode === "manual" ? (x.prefixes || []).length > 0 : x.mode === "pd" ? x.state === "ok" : x.mode === "ula";
+    return ' IPv6 <span class="if-flag ' + (on ? "on" : "off") + '" title="' + esc(v6Tip(x)) + '">' + esc(txt) + "</span>";
+  }
+  function v6Wan() {
+    var s = v6();
+    if (!s.managed || s.managed === "off") return "";
+    var d = s.delegated || [];
+    var tip = (s.notices || []).join(" ");
+    var txt = s.managed === "outside" ? "IPv6 manual" + (d.length ? " /" + d[0].length : "") :
+      d.length ? "IPv6 PD /" + d[0].length : "no IPv6 prefix";
+    return ' · <span title="' + esc(tip || (d.length ? d.map(function (p) { return p.prefix; }).join(", ") : "")) + '">' + esc(txt) + "</span>";
+  }
+
   /* ------------------------------------------------------------ render */
   function networksById() {
     var map = {};
@@ -122,7 +164,7 @@
     var w = t.wan || {};
     cards.push('<div class="if-role-card">' + roleChip("wan", "WAN") +
       '<div class="if-role-dev">' + esc(w.device || "unassigned") + "</div>" +
-      '<div class="if-role-meta">' + esc(w.mode === "static" ? "Static " + (w.address || "") : "DHCP client") + "</div></div>");
+      '<div class="if-role-meta">' + esc(w.mode === "static" ? "Static " + (w.address || "") : "DHCP client") + v6Wan() + "</div></div>");
     nets.forEach(function (n) {
       var lab = n.role === "lan" ? "LAN" : n.role === "vpn" ? "VPN" : (n.id || "opt").toUpperCase();
       var meta = [];
@@ -132,7 +174,7 @@
         (n.name && n.name !== lab ? ' <span class="if-role-name">' + esc(n.name) + "</span>" : "") +
         '<div class="if-role-dev">' + esc(n.device) + "</div>" +
         '<div class="if-role-meta">' + meta.join(" · ") + "</div>" +
-        (n.role !== "vpn" ? '<div class="if-role-flags">DHCP ' + yesno(n.dhcp) + " IPv6 RA " + yesno(n.ra) + "</div>" : "") +
+        (n.role !== "vpn" ? '<div class="if-role-flags">DHCP ' + yesno(n.dhcp) + v6Flag(n) + "</div>" : "") +
         "</div>");
     });
     $("#if-roles").innerHTML = cards.join("");
@@ -145,8 +187,8 @@
     return '<ul class="if-list">' + li(items.slice(0, 5)) + '</ul><details class="if-more"><summary>' +
       (items.length - 5) + ' more</summary><ul class="if-list">' + li(items.slice(5)) + "</ul></details>";
   }
-  function svcRow(name, ok, body) {
-    return '<div class="if-svc"><div class="if-svc-name"><span class="if-dot ' + (ok ? "on" : "off") + '"></span>' + esc(name) + '</div><div class="if-svc-body">' + body + "</div></div>";
+  function svcRow(name, ok, body, tip) {
+    return '<div class="if-svc"' + (tip ? ' title="' + esc(tip) + '"' : "") + '><div class="if-svc-name"><span class="if-dot ' + (ok ? "on" : "off") + '"></span>' + esc(name) + '</div><div class="if-svc-body">' + body + "</div></div>";
   }
 
   function renderServices() {
@@ -164,8 +206,10 @@
           })) : '<span class="muted">no subnet</span>'));
       }
       if (n.role !== "wan" && n.role !== "vpn") {
-        var ra = x.radvd || {};
-        rows.push(svcRow("IPv6 RA (radvd)", ra.enabled, ra.enabled ? list(ra.prefixes.map(function (p) { return "<code>" + esc(p) + "</code>"; })) : '<span class="muted">off</span>'));
+        var ra = x.radvd || {}, x6 = v6net(n.id), g6 = (x6 && x6.prefixes) || [];
+        rows.push(svcRow("IPv6 RA (radvd)", ra.enabled, (ra.enabled ? list(ra.prefixes.map(function (p) {
+          return "<code>" + esc(p) + "</code>" + (p === "::/64" ? " → " + (g6.length ? g6.map(function (q) { return "<code>" + esc(q) + "</code>"; }).join(" ") : '<span class="muted">no delegated /64 yet</span>') : "");
+        })) : '<span class="muted">off</span>'), x6 ? v6Tip(x6) : ""));
       }
       if (n.role !== "wan") {
         var ub = x.unbound || {};
@@ -260,7 +304,7 @@
     guest: { wan: "allow", gw: "dns_dhcp", out: "block", "in": "block", in_lan: "block" },
     management: { wan: "block", gw: "allow", out: "allow", "in": "block", in_lan: "block" }
   };
-  var STEP_ICON = { netplan: "1", kea: "2", radvd: "3", unbound: "4", ufw: "5", nat: "6", avahi: "7", suricata: "8", sqm: "9", honeypot: "10", record: "11" };
+  var STEP_ICON = { netplan: "1", ipv6: "2", kea: "3", radvd: "4", unbound: "5", ufw: "6", nat: "7", avahi: "8", suricata: "9", sqm: "10", honeypot: "11", record: "12" };
 
   function postJSON(url, body) {
     return fetch(url, { method: "POST", credentials: "same-origin",
@@ -337,6 +381,13 @@
       var pool = function (id) { var k = (b[id] || {}).kea || {}; return (((k.subnets || [])[0] || {}).pools || [])[0] || ""; };
       if (t.lan && t.lan.dhcp && !t.lan.pool) t.lan.pool = pool("lan");
       (t.opt || []).forEach(function (o) { if (o.dhcp && !o.pool) o.pool = pool(o.id); });
+      if (!v6Manual() && v6().nets) {
+        [["lan", t.lan]].concat((t.opt || []).map(function (o) { return [o.id, o]; })).forEach(function (p) {
+          var x = v6net(p[0]);
+          if (p[1] && x && !p[1].ipv6 && V6_LABEL[x.mode]) p[1].ipv6 = { mode: x.mode, subnet_id: x.subnet_id };
+        });
+        if (t.wan && t.wan.ipv6_pd_hint == null && v6().hint != null) t.wan.ipv6_pd_hint = v6().hint;
+      }
       state.draft = { wan: t.wan || {}, lan: t.lan || {}, opt: t.opt || [], vpn: t.vpn || [] };
       state.draftBase = JSON.stringify(state.draft);
     }
@@ -370,10 +421,62 @@
     } else {
       h += field("Port", '<select class="tw-select if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>");
     }
-    h += field("Address / prefix", inp(prefix + ".address", n.address, "192.168.20.1/24"));
-    h += '<div class="if-f if-f-row">' + chk(prefix + ".dhcp", n.dhcp, "DHCP server") + chk(prefix + ".ra", n.ra, "IPv6 RA") + "</div>";
+    var sid = v6Sid(prefix, n);
+    h += sid ? field("Address / prefix · IPv6 subnet ID", '<span class="if-v6-addr">' + inp(prefix + ".address", n.address, "192.168.20.1/24") + sid + "</span>")
+      : field("Address / prefix", inp(prefix + ".address", n.address, "192.168.20.1/24"));
+    h += '<div class="if-f if-f-row">' + chk(prefix + ".dhcp", n.dhcp, state.data.ipv6 ? "DHCP" : "DHCP server") + v6Field(prefix, n) + "</div>";
     if (n.dhcp) h += field("DHCP pool", inp(prefix + ".pool", n.pool, "first-last (blank = automatic)"));
     return h;
+  }
+
+  function v6Field(prefix, n) {
+    if (!state.data.ipv6) return chk(prefix + ".ra", n.ra, "IPv6 RA");
+    if (v6Manual()) {
+      return '<select class="tw-select if-in if-v6" disabled aria-label="IPv6" title="' + esc(v6Tip(v6net(n.id)) || "IPv6 managed outside TuxWall") +
+        '"><option>IPv6 manual</option></select>';
+    }
+    var m = (n.ipv6 && n.ipv6.mode) || (n.ra ? "ula" : "off");
+    return '<select class="tw-select if-in if-v6" data-k="' + prefix + '.ipv6.mode" aria-label="IPv6" title="' + esc(V6_HELP) + '">' +
+      ["pd", "ula", "off"].map(function (k) { return '<option value="' + k + '"' + (k === m ? " selected" : "") + ">" + esc(V6_SHORT[k]) + "</option>"; }).join("") + "</select>";
+  }
+  // the subnet ID sits next to the address (no extra row): only for "Delegated + ULA"
+  function v6Sid(prefix, n) {
+    if (!state.data.ipv6 || v6Manual() || !n.ipv6 || n.ipv6.mode !== "pd") return "";
+    return inp(prefix + ".ipv6.subnet_id", n.ipv6.subnet_id, "ID", ' aria-label="IPv6 subnet ID (hex)" title="' + esc(V6_HELP) + '"')
+      .replace('class="if-in"', 'class="if-in if-v6-sid"');
+  }
+  // WAN: the prefix size to ask the ISP for, next to the mode (no extra row)
+  function v6WanField(w) {
+    var s = v6();
+    if (!state.data.ipv6 || !s.managed) return "";
+    if (s.managed === "outside") {
+      var d = (s.delegated || []).map(function (p) { return p.prefix; }).join(", ");
+      return '<select class="tw-select if-in if-v6-hint" disabled aria-label="IPv6 prefix" title="IPv6 managed outside TuxWall' + esc(d ? " · " + d : "") + '"><option>manual</option></select>';
+    }
+    var h = w.ipv6_pd_hint == null ? s.hint : +w.ipv6_pd_hint;
+    return '<select class="tw-select if-in if-v6-hint" data-k="wan.ipv6_pd_hint" aria-label="IPv6 prefix size to ask the ISP for" title="' +
+      esc("IPv6 prefix size to ask the ISP for (DHCPv6-PD): /60 = 16 networks, /56 = 256, or let the ISP decide. " + V6_HELP) + '">' +
+      [[60, "/60"], [56, "/56"], [0, "any"]].map(function (o) {
+        return '<option value="' + o[0] + '"' + (o[0] === h ? " selected" : "") + ">" + o[1] + "</option>";
+      }).join("") + "</select>";
+  }
+  function v6WanNotes() {
+    var s = v6();
+    return state.data.ipv6 && s.managed === "tuxwall" && (s.notices || []).length ? '<div class="if-sub">' + esc(s.notices.join(" ")) + "</div>" : "";
+  }
+  function v6NextSid() {
+    var d = draft(), used = {};
+    [d.lan].concat(d.opt || []).forEach(function (o) { if (o && o.ipv6 && o.ipv6.subnet_id != null) used[parseInt(o.ipv6.subnet_id, 16)] = 1; });
+    var k = 1; while (used[k]) k++;
+    return k.toString(16);
+  }
+  function newOpt(o) {
+    if (state.data && state.data.ipv6 && !v6Manual()) {
+      var lan = v6net("lan");
+      o.ipv6 = { mode: lan && lan.ula ? "ula" : "off", subnet_id: v6NextSid() };
+      o.ra = o.ipv6.mode !== "off";
+    }
+    return o;
   }
 
   function renderEdit() {
@@ -384,9 +487,9 @@
     var w = d.wan || {};
     cards.push('<div class="if-ed-card"><div class="if-ed-head">' + roleChip("wan", "WAN") + ' <span class="if-sub">internet uplink</span></div>' +
       field("Port", '<select class="tw-select if-in" data-k="wan.device">' + nicOptions(w.device, false) + "</select>") +
-      field("Mode", '<select class="tw-select if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") + '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>") +
+      field(v6WanField(w) ? "Mode · IPv6 prefix" : "Mode", '<span class="if-v6-addr"><select class="tw-select if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") + '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>" + v6WanField(w) + "</span>") +
       (w.mode === "static" ? field("Address / prefix", inp("wan.address", w.address, "203.0.113.2/24")) + field("Gateway", inp("wan.gateway", w.gateway, "203.0.113.1")) : "") +
-      "</div>");
+      v6WanNotes() + "</div>");
     cards.push('<div class="if-ed-card">' + '<div class="if-ed-head">' + roleChip("lan", "LAN") + ' <span class="if-sub">main network</span></div>' + netFields("lan", d.lan || {}, "lan") + "</div>");
     (d.opt || []).forEach(function (o, k) {
       var isNew = !o.id || !(state.data.topology.opt || []).some(function (x) { return x.id === o.id; });
@@ -407,10 +510,18 @@
 
   function setPath(k, val) {
     var d = draft(), parts = k.split("."), o = d;
-    for (var i = 0; i < parts.length - 1; i++) { o = o[/^\d+$/.test(parts[i]) ? +parts[i] : parts[i]]; if (!o) return; }
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (parts[i] === "ipv6" && !o.ipv6) o.ipv6 = {};
+      o = o[/^\d+$/.test(parts[i]) ? +parts[i] : parts[i]]; if (!o) return;
+    }
     var last = parts[parts.length - 1];
     if (last === "vlan") { val = val === "" ? "" : (/^\d+$/.test(val) ? +val : val); }
+    if (last === "ipv6_pd_hint") val = +val;
     o[last] = val;
+    if (parts[parts.length - 2] === "ipv6" && last === "mode") {
+      var net = d[parts[0]]; if (parts.length > 3) net = net[+parts[1]];
+      if (net) { net.ra = val !== "off"; if (val !== "off" && o.subnet_id == null) o.subnet_id = net === d.lan ? "0" : v6NextSid(); }
+    }
     if (last === "parent" || last === "vlan") { if (o.parent && o.vlan) o.device = o.parent + "." + o.vlan; }
   }
 
@@ -708,7 +819,11 @@
     row("Subnet", v.subnet ? "<code>" + esc(v.subnet) + "</code> · gateway <code>" + esc(v.gateway) + "</code>" : '<span class="muted">no IPv4 address</span>');
     row("DHCP", v.dhcp ? yesno(true) + " pool <code>" + esc((v.pools || []).join(", ") || "—") + "</code> · <strong>" + esc(v.leases) + "</strong> active lease" + (v.leases === 1 ? "" : "s") +
       (v.reservations ? " · " + esc(v.reservations) + " reserved" : "") + (v.dhcp_listening === false ? ' <span class="if-warn">Kea not listening</span>' : "") : yesno(false));
-    row("IPv6 RA", v.ra ? yesno(true) + " " + (v.ra_prefixes || []).map(function (p) { return "<code>" + esc(p) + "</code>"; }).join(" ") : yesno(false));
+    var x6 = v.id ? v6net(v.id) : null;
+    if (x6) row("IPv6", '<span title="' + esc(v6Tip(x6)) + '">' + esc(x6.mode === "manual" ? "manual" : V6_LABEL[x6.mode] || x6.mode) + "</span>" +
+      ((x6.prefixes || []).length ? " " + x6.prefixes.map(function (p) { return "<code>" + esc(p) + "</code>"; }).join(" ") :
+        x6.mode === "pd" ? ' <span class="muted">no /64 yet</span>' : ""));
+    else row("IPv6 RA", v.ra ? yesno(true) + " " + (v.ra_prefixes || []).map(function (p) { return "<code>" + esc(p) + "</code>"; }).join(" ") : yesno(false));
     var p = v.policy;
     if (p) {
       var chips = p.out.map(function (c) {
@@ -782,7 +897,7 @@
   function vlanAdd(meta) {
     withData(function () {
       var d = draft();
-      var o = meta || { name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false };
+      var o = meta || newOpt({ name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false });
       d.opt.push(o);
       state.focusOpt = o;
       showPane("edit"); renderEdit();
@@ -878,11 +993,11 @@
         [d.wan, d.lan].concat(d.opt).forEach(function (n) { if (n && n.device) used[n.device] = 1; });
         inv = (state.data.inventory || []).filter(function (i) { return i.kind === "ethernet" && !used[i.device]; });
         free = inv[0] ? inv[0].device : "";
-        d.opt.push({ name: "", device: free, address: "", dhcp: true, ra: false });
+        d.opt.push(newOpt({ name: "", device: free, address: "", dhcp: true, ra: false }));
         renderEdit(); return;
       case "if-add-vlan":
         d = draft();
-        d.opt.push({ name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false });
+        d.opt.push(newOpt({ name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false }));
         renderEdit(); return;
       case "if-vl-add": vlanAdd(); return;
       case "if-vl-aps": state.vlPolls = 0; loadVlans(true, true); return;

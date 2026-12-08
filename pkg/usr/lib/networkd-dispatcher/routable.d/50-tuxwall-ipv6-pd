@@ -1,0 +1,11 @@
+#!/bin/sh
+# TuxWall (3.5.3): a link that becomes routable may bring a new delegated
+# prefix; record it and update TuxWall's Unbound include right away instead
+# of waiting for the timer. Only where TuxWall set up prefix delegation
+# (its 60-tuxwall-ipv6.conf drop-ins). Never blocks networkd-dispatcher.
+[ -n "${IFACE:-}" ] || exit 0
+[ "$IFACE" = lo ] && exit 0
+ls /etc/systemd/network/*.network.d/60-tuxwall-ipv6.conf >/dev/null 2>&1 || exit 0
+[ -x /usr/local/sbin/tuxwall-ipv6-pd ] || exit 0
+(sleep 5; /usr/local/sbin/tuxwall-ipv6-pd sync --quiet) >/dev/null 2>&1 &
+exit 0

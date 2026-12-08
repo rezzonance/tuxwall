@@ -79,6 +79,8 @@ WRITES = [
     ("assign: kea", "topology.KEA_CONF"),
     ("assign: radvd (/etc/tuxwall/radvd.conf, read by radvd through its TuxWall drop-in)", "topology.RADVD_CONF"),
     ("assign: unbound conf.d", "dir:topology.UNBOUND_DIR"),
+    ("assign: IPv6 prefix delegation drop-ins (10-netplan-<dev>.network.d/60-tuxwall-ipv6.conf)", "dir:ipv6_pd.NETWORKD_DIR"),
+    ("assign: IPv6 Unbound include", "ipv6_pd.UNBOUND_INC"),
     ("assign: before.rules", "topology.UFW_BEFORE"),
     ("assign: user.rules/user6.rules", "topology.UFW_USER"),
     ("assign: tuxwall-nat drop-in", "dir:topology.NAT_DROPIN"),
@@ -189,6 +191,9 @@ READ_ONLY = {
     # transient unit via systemd-run, outside the sandbox (t_zeek_switch)
     "/usr/bin/systemd-run", "/usr/local/zeek/share/zeek/site", "/usr/share/zeek/site",
     "/etc",  # https_tls._path_ok: an owner-provided certificate must live under /etc (prefix test only)
+    # ipv6_pd.foreign (3.5.3): a hand-made prefix-delegation helper is only looked for, never written
+    "/usr/local/sbin/sync-ipv6-pd.sh", "/usr/local/bin/sync-ipv6-pd.sh",
+    "/usr/lib/systemd/system/sync-ipv6-pd.timer",
 }
 
 PASS = FAIL = 0

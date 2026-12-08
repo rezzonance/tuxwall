@@ -25,6 +25,7 @@ import tempfile
 import time
 
 import topology as T
+import ipv6_pd as V6
 
 NETPLAN_MANAGED = "/etc/netplan/90-tuxwall.yaml"
 NETPLAN_VLANS = "/etc/netplan/99-tuxwall-vlans.yaml"
@@ -36,6 +37,7 @@ TAG = "tuxwall-policy:"
 
 STEPS = [
     ("netplan", "Network interfaces (netplan)"),
+    ("ipv6", "IPv6 prefix delegation (systemd-networkd)"),
     ("kea", "DHCP server (Kea)"),
     ("radvd", "IPv6 router advertisements (radvd)"),
     ("unbound", "DNS resolver (Unbound)"),
@@ -53,6 +55,9 @@ STEP_INDEX = {s: i for i, (s, _) in enumerate(STEPS)}
 # service actions run by assign_apply after the files are written
 ACTIONS = {
     "netplan": [["netplan", "apply"]],
+    # networkd re-reads its drop-ins and reconfigures the links whose files changed;
+    # the helper timer keeps the delegation state and the Unbound include in step
+    "ipv6": [["networkctl", "reload"], ["systemctl", "enable", "--now", V6.TIMER]],
     "kea": [["systemctl", "restart", "kea-dhcp4-server"]],
     "radvd": [["systemctl", "restart", "radvd"]],
     "unbound": [["systemctl", "restart", "unbound"]],
@@ -78,9 +83,11 @@ PRESETS = {
 class Ctx(object):
     """Where to read the current state. root="" is the live box."""
 
-    def __init__(self, root="", raw=None, validate=True, now=None, aps=None):
+    def __init__(self, root="", raw=None, validate=True, now=None, aps=None, ipv6_live=None):
         self.root = (root or "").rstrip("/")
         self._raw = raw
+        self._v6 = ipv6_live  # tests: {"delegated", "addrs", "procs"} instead of networkctl / ip / /proc
+        self._v6_foreign = None
         self.validate = validate
         self.now = now or time.time()
         self._aps = aps  # None | dict | callable -> OpenWrt AP data (see ap_carriers)
@@ -121,6 +128,17 @@ class Ctx(object):
         if self._raw is None:
             self._raw = T._raw_forward() if not self.root else []
         return self._raw
+
+    def ipv6_live(self, wan_dev=""):
+        if self._v6 is None:
+            self._v6 = ({"delegated": V6.read_delegated(wan_dev), "addrs": V6.read_addrs()} if not self.root
+                        else {"delegated": [], "addrs": {}, "procs": []})
+        return self._v6
+
+    def ipv6_foreign(self):
+        if self._v6_foreign is None:
+            self._v6_foreign = V6.foreign(self.root, (self._v6 or {}).get("procs") if self.root or self._v6 else None)
+        return self._v6_foreign
 
 
 # ---------------------------------------------------------------- model
@@ -180,6 +198,8 @@ class Model(object):
                 if a["ip"].network != b["ip"].network:
                     self.ip_map[str(a["ip"].network)] = str(b["ip"].network)
         self.removed_devs = {self.old[i]["device"] for i in self.removed if self.old[i].get("device")}
+        self.v6_old = self.v6_new = {}
+        self.v6_lan_if = None
 
     def changed(self, i, *keys):
         a, b = self.old.get(i) or {}, self.nw.get(i) or {}
@@ -429,6 +449,161 @@ def _netplan_wan(cfg, old, new):
             cfg.pop("routes", None)
 
 
+# ---------------------------------------------------------------- ipv6 (DHCPv6-PD)
+
+def _v6_changed(m, root=""):
+    """ids whose IPv6 files must be rendered, + whether the WAN side moved.
+    Only networks whose IPv6 setting (mode, subnet ID) changes, that move to
+    another device while TuxWall's drop-in is on them, or (delegated ones)
+    whose WAN changes; everything else keeps its files byte-identical."""
+    old, new = m.v6_old, m.v6_new
+    wan_old = (m.old.get("wan") or {}).get("device") or ""
+    wan_new = (m.nw.get("wan") or {}).get("device") or ""
+    wan_moved = wan_old != wan_new or V6.hint_of(m.cur) != V6.hint_of(m.new)
+    ids = []
+    for i, e in new.items():
+        o = old.get(i)
+        if o is None:
+            if e["explicit"] and e["mode"] != "off":
+                ids.append(i)
+            continue
+        if e["explicit"] and (o["mode"] != e["mode"] or (e["mode"] != "off" and o["sid"] != e["sid"])):
+            ids.append(i)  # (a setting only derived from an older record is not a change: "ra" decides it)
+        elif o["device"] != e["device"] and e["mode"] != "off" and (
+                e["explicit"] or V6.has_dropin(root, o["device"], pd_only=False)):
+            ids.append(i)
+        elif wan_moved and e["mode"] == "pd":
+            ids.append(i)
+    gone = [i for i in old if i not in new]
+    return ids, gone, wan_moved
+
+
+def r_ipv6(ctx, m, res):
+    if ctx.ipv6_foreign():
+        return  # managed outside TuxWall: never a file (see _v6_guard)
+    ids, gone, wan_moved = _v6_changed(m, ctx.root)
+    if not ids and not gone and not wan_moved:
+        return
+    new, old = m.v6_new, m.v6_old
+    wan_new = (m.nw.get("wan") or {}).get("device") or ""
+    wan_old = (m.old.get("wan") or {}).get("device") or ""
+    addrs = ctx.ipv6_live(wan_new).get("addrs")
+    lan_if = V6.lan_ula(ctx.root, m.cur, addrs) or V6.lan_ula(ctx.root, m.new, addrs)
+    m.v6_lan_if = lan_if
+    touched = set()
+
+    def put(path, text):
+        if path in touched:
+            return
+        touched.add(path)
+        cur = ctx.read(path) if ctx.exists(path) else None
+        res.file("ipv6", path, cur, text)
+
+    for i in gone:
+        if old[i]["device"] and ctx.exists(V6.dropin_path(old[i]["device"])):
+            put(V6.dropin_path(old[i]["device"]), None)
+    for i in ids:
+        e, o = new[i], old.get(i)
+        if o and o["device"] and o["device"] != e["device"]:
+            put(V6.dropin_path(o["device"]), None)
+        if not e["device"]:
+            continue
+        un = V6.ula_net(e, lan_if) if e["mode"] != "off" else None
+        if e["mode"] == "ula" and un is None:
+            res.errors.append("%s: 'ULA only' needs the LAN's ULA (an fd00::/8 address on the LAN); none found." % e["name"])
+            continue
+        addr = None
+        if e["role"] != "lan" and un is not None:
+            addr = "%s/64" % (un.network_address + 1)
+        if e["mode"] == "pd" or (e["mode"] == "ula" and addr):
+            put(V6.dropin_path(e["device"]), V6.render_net_dropin(e["mode"], e["sid"], wan_new, addr))
+        elif ctx.exists(V6.dropin_path(e["device"])):
+            put(V6.dropin_path(e["device"]), None)
+        was = V6.MODE_LABEL.get(o["mode"], o["mode"]) if o else "new network"
+        txt = "IPv6 on %s (%s): %s -> %s" % (e["name"], e["device"], was, V6.MODE_LABEL[e["mode"]])
+        if e["mode"] != "off":
+            txt += ", subnet ID %x" % e["sid"]
+            if un is not None:
+                txt += ", ULA %s" % un
+        res.change("ipv6", txt + ".")
+    any_pd = any(e["mode"] == "pd" for e in new.values())
+    hint = V6.hint_of(m.new)
+    if wan_old and wan_old != wan_new and ctx.exists(V6.dropin_path(wan_old)):
+        put(V6.dropin_path(wan_old), None)
+    if wan_new:
+        p = V6.dropin_path(wan_new)
+        cur = ctx.read(p) if ctx.exists(p) else None
+        want = V6.render_wan_dropin(hint) if any_pd else None
+        if want != cur and (want is not None or cur is not None):
+            put(p, want)
+            if want is None:
+                res.change("ipv6", "The WAN (%s) stops asking the ISP for an IPv6 prefix." % wan_new)
+            else:
+                res.change("ipv6", "The WAN (%s) asks the ISP for %s (DHCPv6 prefix delegation)." % (
+                    wan_new, ("a /%d prefix" % hint) if hint else "a prefix (no size hint)"))
+            res.warn("The WAN's IPv6 settings change: networkd restarts its DHCP clients on %s, so the internet "
+                     "may pause for a few seconds. The ISP may hand out a different prefix." % wan_new)
+    if any_pd:
+        res.change("ipv6", "networkd puts <delegated prefix>:<subnet ID>::1/64 on each delegated network and "
+                   "follows prefix changes by itself; the tuxwall-ipv6-pd timer keeps the DNS access list in step.")
+    # Unbound: the delegated prefixes and the OPT/VLAN ULAs may use the resolver (TuxWall's own include)
+    rec = copy.deepcopy(m.new)
+    st = V6.status(rec, ctx.root, dict(ctx.ipv6_live(wan_new), procs=[]))
+    want = V6.render_unbound(rec, st, ctx.root)
+    cur = ctx.read(V6.UNBOUND_INC) if ctx.exists(V6.UNBOUND_INC) else None
+    if want != cur and (want is not None or cur is not None):
+        res.file("unbound", V6.UNBOUND_INC, cur, want)
+        res.change("unbound", "%s: IPv6 access for %s." % (V6.UNBOUND_INC, ", ".join(
+            l.split()[1] for l in (want or "").splitlines() if l.strip().startswith("access-control:")) or "nothing (removed)"))
+
+
+def _v6_guard(ctx, cur, new, res):
+    """A router whose IPv6 delegation is managed outside TuxWall: no IPv6
+    setting may change here (the record keeps what it had)."""
+    reasons = ctx.ipv6_foreign()
+    if not reasons:
+        return
+    old = V6.effective(cur, ctx.root)
+    why = "IPv6 prefix delegation is managed outside TuxWall on this router (%s)" % reasons[0]
+    cw, nw = cur.get("wan") or {}, new.get("wan") or {}
+    if "ipv6_pd_hint" in nw and V6.hint_of(new) != V6.hint_of(cur):
+        res.errors.append(why + ": the WAN's prefix request cannot be changed here.")
+    if "ipv6_pd_hint" in cw:
+        nw["ipv6_pd_hint"] = cw["ipv6_pd_hint"]
+    else:
+        nw.pop("ipv6_pd_hint", None)
+    cur_by = {"lan": cur.get("lan") or {}}
+    for o in cur.get("opt") or []:
+        cur_by[o.get("id")] = o
+    for nid, e in [("lan", new.get("lan") or {})] + [(o.get("id"), o) for o in new.get("opt") or []]:
+        if not e.get("device") and nid != "lan" and not e.get("vlan"):
+            continue
+        c = cur_by.get(nid) if nid in old else None
+        name = e.get("name") or ("LAN" if nid == "lan" else str(nid).upper())
+        if c is not None:
+            if V6.explicit(e):
+                want = e["ipv6"]
+                o = old[nid]
+                try:
+                    sid = V6.parse_sid(want.get("subnet_id", o["sid"]))
+                except ValueError:
+                    sid = None
+                if want["mode"] != o["mode"] or (want["mode"] != "off" and sid != o["sid"]):
+                    res.errors.append("%s: IPv6 cannot be changed here (%s)." % (name, why))
+            elif "ra" in e and bool(e.get("ra")) != bool(c.get("ra")):
+                res.errors.append("%s: IPv6 router advertisements cannot be changed here (%s)." % (name, why))
+            if "ipv6" in c:
+                e["ipv6"] = copy.deepcopy(c["ipv6"])
+            else:
+                e.pop("ipv6", None)
+            e["ra"] = bool(c.get("ra"))
+        else:
+            if (V6.explicit(e) and e["ipv6"]["mode"] != "off") or e.get("ra"):
+                res.errors.append("%s: a new network gets no IPv6 here (%s)." % (name, why))
+            e.pop("ipv6", None)
+            e["ra"] = False
+
+
 # ---------------------------------------------------------------- kea
 
 def default_pool(ipi):
@@ -618,14 +793,29 @@ def r_radvd(ctx, m, res):
             res.change("radvd", "IPv6 router advertisements stop on %s (%s)." % (o["name"], o["device"]))
     new = _subst(new, m.dev_map)
     have = set(re.findall(r"^\s*interface\s+(\S+)\s*\{", new, re.M))
+    v6_ids = [] if ctx.ipv6_foreign() else _v6_changed(m, ctx.root)[0]
     for i in m.net_ids():
         n = m.nw[i]
-        if n["role"] in ("wan", "vpn") or not n.get("ra") or n.get("device") in have:
+        if n["role"] in ("wan", "vpn") or not n.get("ra") or n.get("device") in have or i in v6_ids:
             continue
         new = new.rstrip("\n") + ("\n\n" if new.strip() else "") + (
             "interface %s {\n    AdvSendAdvert on;\n    MinRtrAdvInterval 30;\n    MaxRtrAdvInterval 100;\n"
             "    prefix ::/64 {\n        AdvOnLink on;\n        AdvAutonomous on;\n    };\n};\n" % n["device"])
         res.change("radvd", "IPv6 router advertisements start on %s (%s), advertising its own /64 prefixes." % (n["name"], n["device"]))
+    # IPv6 settings (3.5.3): the fixed ULA block, + "prefix ::/64" for a delegated prefix
+    lan_if = m.v6_lan_if
+    rdnss = str(lan_if.ip) if lan_if is not None else ""
+    for i in v6_ids:
+        e = m.v6_new[i]
+        if not e["device"]:
+            continue
+        before = new
+        new = V6.radvd_edit(new, e["device"], e["mode"], V6.ula_net(e, lan_if) if e["mode"] != "off" else None, rdnss)
+        if new != before and e["mode"] != "off":
+            res.change("radvd", "%s (%s) announces %s%s; DNS server %s." % (
+                e["name"], e["device"], V6.ula_net(e, lan_if) or "no ULA",
+                " and its delegated /64 (prefix ::/64, valid %d s / preferred %d s; the ULA is not announced twice)"
+                % (V6.RA_VALID, V6.RA_PREFERRED) if e["mode"] == "pd" else " only", rdnss or "none"))
     if new != text:
         if text and m.dev_map and any(re.search(r"^\s*interface\s+%s\s*\{" % re.escape(k), text, re.M) for k in m.dev_map):
             res.change("radvd", "radvd blocks follow their networks to the new devices.")
@@ -1248,6 +1438,10 @@ def run_validators(ctx, res, tmp):
             shutil.copytree(src, dst, symlinks=False, ignore=shutil.ignore_patterns("*.bak*"))
             for p, f in res.files.items():
                 if p.startswith(T.UNBOUND_DIR):
+                    if f["new"] is None:
+                        if os.path.exists(dst + p[len("/etc/unbound"):]):
+                            os.unlink(dst + p[len("/etc/unbound"):])
+                        continue
                     with open(dst + p[len("/etc/unbound"):], "w") as fh:
                         fh.write(f["new"])
             for base, _, files in os.walk(dst):
@@ -1479,6 +1673,32 @@ def _norm_topology(cur, want):
     for e in [t["lan"]] + t["opt"]:
         if e.get("pool") in ("", None):
             e.pop("pool", None)
+    # IPv6 (3.5.3): an editor that does not send "ipv6" keeps the recorded setting;
+    # an explicit mode decides radvd ("ra") too
+    cur_by = {"lan": cur.get("lan") or {}}
+    for o in cur.get("opt") or []:
+        if isinstance(o, dict) and o.get("id"):
+            cur_by[o["id"]] = o
+    for nid, e in [("lan", t["lan"])] + [(o.get("id"), o) for o in t["opt"]]:
+        c = cur_by.get(nid)
+        if "ipv6" not in e and isinstance(c, dict) and "ipv6" in c:
+            e["ipv6"] = copy.deepcopy(c["ipv6"])
+        v6 = e.get("ipv6")
+        if isinstance(v6, dict) and v6.get("mode") in V6.MODES:
+            e["ipv6"] = v6 = {k: v6[k] for k in ("mode", "subnet_id") if k in v6}
+            try:
+                v6["subnet_id"] = V6.fmt_sid(V6.parse_sid(v6["subnet_id"]))
+            except (KeyError, ValueError):
+                pass
+            e["ra"] = v6["mode"] != "off"
+    cw = cur.get("wan") or {}
+    if "ipv6_pd_hint" not in t["wan"] and "ipv6_pd_hint" in cw:
+        t["wan"]["ipv6_pd_hint"] = cw["ipv6_pd_hint"]
+    if "ipv6_pd_hint" in t["wan"]:
+        try:
+            t["wan"]["ipv6_pd_hint"] = int(t["wan"]["ipv6_pd_hint"])
+        except (TypeError, ValueError):
+            pass
     # keep the stored policy; edits arrive separately
     t["policy"] = copy.deepcopy(cur.get("policy"))
     return t
@@ -1493,11 +1713,30 @@ def build(body, session_ip="", ctx=None):
     res = Result()
     res.validation = T.validate(new)
     res.cur, res.new = cur, new
+    _v6_guard(ctx, cur, new, res)
+    v6_old, v6_new = V6.effective(cur, ctx.root), V6.effective(new, ctx.root)
+    cur_by = {"lan": cur.get("lan") or {}}
+    cur_by.update({o.get("id"): o for o in cur.get("opt") or [] if isinstance(o, dict)})
+    for nid, e in [("lan", new.get("lan") or {})] + [(o.get("id"), o) for o in new.get("opt") or []]:
+        o, n = v6_old.get(nid), v6_new.get(nid)
+        if V6.explicit(e) and o and n and not V6.explicit(cur_by.get(nid)) and o["mode"] == n["mode"] and (
+                n["mode"] == "off" or o["sid"] == n["sid"]):
+            # the editor echoes what an older record implies: nothing to record
+            e.pop("ipv6")
+            e["ra"] = bool((cur_by.get(nid) or {}).get("ra"))
+            continue
+        if V6.explicit(e) and "subnet_id" not in e["ipv6"] and n:
+            e["ipv6"]["subnet_id"] = V6.fmt_sid(n["sid"])  # sticky from now on
+    if "ipv6_pd_hint" in (new.get("wan") or {}) and "ipv6_pd_hint" not in (cur.get("wan") or {}) and \
+            V6.hint_of(new) == V6.DEFAULT_HINT:
+        new["wan"].pop("ipv6_pd_hint")
     m = Model(cur, new)
+    m.v6_old, m.v6_new = v6_old, V6.effective(new, ctx.root)
     res.model = m
     if not res.validation["ok"]:
         return res
     r_netplan(ctx, m, res)
+    r_ipv6(ctx, m, res)
     r_kea(ctx, m, res)
     r_radvd(ctx, m, res)
     r_unbound(ctx, m, res)

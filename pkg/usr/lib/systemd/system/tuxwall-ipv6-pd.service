@@ -1,0 +1,17 @@
+# TuxWall (3.5.3): IPv6 prefix delegation bookkeeping - the state file for
+# the dashboard and TuxWall's own Unbound include. Never changes networkd,
+# netplan or radvd. Enabled (its timer) by an Interfaces Apply that turns on
+# "Delegated + ULA" for a network, or by the installer on fresh installs.
+[Unit]
+Description=TuxWall IPv6 prefix delegation state and DNS access list
+After=network.target systemd-networkd.service unbound.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tuxwall-ipv6-pd sync --quiet
+Environment=PYTHONDONTWRITEBYTECODE=1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=-/etc/unbound/unbound.conf.d /var/lib/tuxwall
+TimeoutStartSec=60

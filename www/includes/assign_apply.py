@@ -14,7 +14,8 @@ flag. The AI assistant never applies: it has no admin session, and its
 read-only token is GET-only.
 
 root= and runner= exist for tests: root prefixes every path (sandbox
-tree) and runner(cmd) -> (rc, output) replaces subprocess.
+tree) and runner(cmd) -> (rc, output) replaces subprocess; ipv6_live= the
+networkctl / ip readings (assign_plan.Ctx).
 """
 import json
 import os
@@ -147,7 +148,7 @@ def pending():
 
 
 def apply(body, session_ip="", user="", root="", runner=None, schedule=None, ttl=CONFIRM_S, raw=None,
-          guard=None):
+          guard=None, ipv6_live=None):
     """Returns (http_status, payload)."""
     if is_locked(root):
         return locked_response()
@@ -157,7 +158,7 @@ def apply(body, session_ip="", user="", root="", runner=None, schedule=None, ttl
         if _pending:
             return 409, {"ok": False, "error": "Another interface change is waiting for confirmation.",
                          "pending": list(_pending)}
-        ctx = P.Ctx(root=root, raw=raw, validate=False)
+        ctx = P.Ctx(root=root, raw=raw, validate=False, ipv6_live=ipv6_live)
         res = P.build(body, session_ip, ctx)
         if not res.validation["ok"] or res.errors:
             return 400, {"ok": False, "error": "; ".join(res.validation["errors"] + res.errors)}

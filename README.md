@@ -93,7 +93,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | Feature | What it does | Under the hood |
 |---|---|---|
 | **DHCP leases and reservations** | Live active/expired leases, static reservations and per-interface pools. | Kea DHCPv4 |
-| **IPv6 router advertisements** | Advertise prefixes and DNS to the LAN; track ISP prefix delegation. | radvd, DHCPv6-PD, SLAAC |
+| **IPv6** | Each network is set to *Delegated + ULA*, *ULA only* or *Off* on the Interfaces page. Delegated: systemd-networkd asks the ISP for a prefix (DHCPv6-PD, a /60 by default, /56 or no size hint) and gives the network its own /64 by subnet ID (router `<prefix>::1`); radvd announces it next to a fixed local ULA, the router's ULA stays the DNS server, and a prefix change from the ISP is followed without manual steps. Fresh installs: LAN delegated, extra networks and VLANs ULA only. A /64-only delegation covers just the LAN; without one every network keeps its ULA (both shown as notices). A delegation you set up yourself is detected and shown read-only; package upgrades never change IPv6. | systemd-networkd DHCPv6-PD, radvd, SLAAC |
 | **DNS filtering** | Recursive resolution, local domains, blocklists and RPZ policies with hot reload. | Unbound |
 | **DNS upstreams** | Eleven presets plus custom LAN resolvers, with DNS-over-TLS support. | Unbound `forward-zone` |
 | **Dynamic DNS** | Keep hostnames pointing at the router's public IPv4/IPv6 (DNS → Dynamic DNS): Cloudflare, DuckDNS or a custom update URL. A provider is called only when the address changed (or once a day); failures back off and raise an alert after three in a row. | `tuxwall-ddns.timer`, `/etc/tuxwall/ddns.json` (root-only) |
@@ -369,6 +369,7 @@ Most settings are available from the dashboard and are written directly to the u
 | `/etc/unbound/unbound.conf.d/` | DNS, local domains, blocklists and RPZ zones |
 | `/etc/kea/kea-dhcp4.conf` | DHCP subnets, pools and reservations |
 | `/etc/tuxwall/radvd.conf` | IPv6 router advertisements (radvd reads it through `/etc/systemd/system/radvd.service.d/10-tuxwall.conf`; installs that were not migrated still use `/etc/radvd.conf`) |
+| `/etc/systemd/network/10-netplan-<dev>.network.d/60-tuxwall-ipv6.conf` | IPv6 prefix delegation (WAN: the prefix request; each delegated network: its subnet ID). `/var/lib/tuxwall/ipv6-pd.json` holds the current delegation, `/etc/unbound/unbound.conf.d/tuxwall-ipv6-pd.conf` the delegated prefixes allowed to use DNS (`tuxwall-ipv6-pd.timer`, `sudo tuxwall-ipv6-pd status`) |
 | `/etc/ufw/` | Firewall and NAT rules |
 | `/etc/wireguard/wg0.conf` | WireGuard interface and peers |
 | `/etc/suricata/suricata.yaml` | IDS/IPS interfaces and HOME_NET |

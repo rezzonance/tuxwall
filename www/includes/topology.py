@@ -25,6 +25,7 @@ import time
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kea_conf  # noqa: E402
+import ipv6_pd  # noqa: E402
 
 CONF = "/etc/tuxwall/interfaces.json"
 PROFILE = "/etc/tuxwall/install-profile.json"
@@ -579,6 +580,9 @@ def validate(topo=None):
         for b, nb in nets[i + 1:]:
             if na.overlaps(nb):
                 errors.append("%s and %s overlap (%s / %s)." % (a, b, na, nb))
+    e6, w6 = ipv6_pd.validate(t)
+    errors += e6
+    warnings += w6
     return {"ok": not errors, "errors": errors, "warnings": warnings}
 
 
@@ -976,10 +980,14 @@ def interfaces_view():
     inv = inventory()
     for i in inv:
         i["role"] = role_of(i["device"], t)
+    try:
+        v6 = ipv6_pd.status(t)
+    except Exception as exc:
+        v6 = {"ok": False, "error": str(exc)}
     return {"ok": True, "source": "file" if has_file() else "detected", "path": CONF,
             "apply_locked": apply_locked(t),
             "topology": t, "networks": networks(t), "inventory": inv,
-            "bindings": bindings(t), "validation": validate(t)}
+            "bindings": bindings(t), "validation": validate(t), "ipv6": v6}
 
 
 def _norm(t):

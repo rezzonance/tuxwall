@@ -260,7 +260,8 @@ def t_dropin():
           and inst.index("    write_netplan\n    write_wan_carrier_dropin") > 0,
           "installer writes the same drop-in right after netplan (before netplan apply)")
     lines_post = re.findall(r'"(# Written by TuxWall[^"]*|# \(cable modem[^"]*|\[Network\]|IgnoreCarrierLoss=10s)"', post)
-    lines_inst = re.findall(r'"(# Written by TuxWall[^"]*|# \(cable modem[^"]*|\[Network\]|IgnoreCarrierLoss=10s)"', inst)
+    fn_inst = re.search(r"^write_wan_carrier_dropin\(\) \{.*?^\}\n", inst, re.M | re.S).group(0)
+    lines_inst = re.findall(r'"(# Written by TuxWall[^"]*|# \(cable modem[^"]*|\[Network\]|IgnoreCarrierLoss=10s)"', fn_inst)
     check(lines_post == lines_inst and len(lines_post) == 4, "installer and postinst write identical content")
 
 

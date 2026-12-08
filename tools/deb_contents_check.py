@@ -81,6 +81,12 @@ REQUIRED = {
     "./var/www/html/includes/wan_watch.py": None,
     # Kea serves a LAN port that comes up later (3.4.3)
     "./usr/local/sbin/tuxwall-kea-iface": "-rwxr-xr-x",
+    # IPv6 prefix delegation bookkeeping (3.5.3): package files, not conffiles
+    "./usr/local/sbin/tuxwall-ipv6-pd": "-rwxr-xr-x",
+    "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-ipv6-pd": "-rwxr-xr-x",
+    "./usr/lib/systemd/system/tuxwall-ipv6-pd.service": "-rw-r--r--",
+    "./usr/lib/systemd/system/tuxwall-ipv6-pd.timer": "-rw-r--r--",
+    "./var/www/html/includes/ipv6_pd.py": None,
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-kea-iface": "-rwxr-xr-x",
     # Dynamic DNS (3.5.3)
     "./var/www/html/includes/ddns.py": None,
