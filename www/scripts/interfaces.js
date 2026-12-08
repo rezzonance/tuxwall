@@ -1031,6 +1031,25 @@
     return items && items.length ? '<div class="' + cls + '"><h3>' + esc(title) + "</h3><ul>" + items.map(function (x) {
       return '<li class="' + (hot ? "hot" : "") + '">' + esc(x) + "</li>"; }).join("") + "</ul></div>" : "";
   }
+  // refusals: what, the file + line numbers + the offending lines, and how to fix it (scrolls inside the dialog)
+  function toRefusals(p) {
+    var d = p.refusal_details || (p.refusals || []).map(function (t) { return { what: t }; });
+    if (!d.length) return "";
+    return '<div class="if-plan-errs if-v6to-ref"><h3>Can\'t take over yet (' + d.length + ")</h3><ol>" + d.map(function (x) {
+      var ls = x.lines || [];
+      return "<li><strong>" + esc(x.what) + "</strong>" +
+        (x.file ? '<div class="if-sub"><code>' + esc(x.file) + "</code>" + (ls.length ? " · line" + (ls.length > 1 ? "s " : " ") +
+          ls.map(function (l) { return l.n; }).join(", ") : "") + "</div>" : "") +
+        (ls.length ? '<pre class="if-diff-pre">' + ls.map(function (l) { return esc(l.n + ": " + l.text); }).join("\n") + "</pre>" : "") +
+        (x.fix ? '<div class="if-v6to-fix">How to fix: ' + esc(x.fix) + "</div>" : "") + "</li>";
+    }).join("") + "</ol></div>";
+  }
+  function toRecheck() {
+    var b = $("#if-v6to-recheck"); if (b) { b.disabled = true; b.textContent = "Checking…"; }
+    var req = $("#if-v6to-hint") ? postJSON("/api/interfaces/ipv6-takeover/preview", toChoice()) : getJSON("/api/interfaces/ipv6-takeover");
+    req.then(function (r) { TO.res = r.preview || r; toRender(); })
+      .catch(function (e) { TO.res = { refusals: ["Could not load the preview: " + e.message] }; toRender(); });
+  }
   function toRender() {
     var body = $("#if-v6to-body"), act = $("#if-v6to-actions");
     if (!body) return;
@@ -1061,7 +1080,7 @@
     } else {
       h.push('<p class="if-sub">IPv6 on this router is set up by hand. The wizard moves it to TuxWall\'s own setup (systemd-networkd prefix delegation, radvd, the DNS access list) and changes only the lines below. ' +
         '<span class="if-v6to-help" tabindex="0" title="' + esc(p.supported || "") + '">Supported setups</span></p>');
-      h.push(toList("if-plan-errs", "Can't take over yet — remove these by hand first", p.refusals));
+      h.push(toRefusals(p));
       h.push(toList("if-plan-warn", "Before you start", [p.warning].filter(Boolean), true).replace("</ul>", (p.notes || []).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") +
         "<li>Everything is backed up first; a health check runs and you confirm within 60 s, otherwise everything is restored. Undo stays available later.</li></ul>"));
       if ((p.items || []).length) {
@@ -1088,6 +1107,7 @@
         }).join("") + "</div>");
       }
       a.push('<button type="button" class="btn btn-sm" id="if-v6to-cancel">Cancel</button>');
+      if ((p.refusals || []).length) a.push('<button type="button" class="btn btn-sm" id="if-v6to-recheck">Check again</button>');
       a.push('<button type="button" class="btn btn-primary btn-sm" id="if-v6to-apply"' + (p.ok ? "" : " disabled") + ">Take over</button>");
     }
     body.innerHTML = h.join("");
@@ -1142,11 +1162,11 @@
   /* ------------------------------------------------------------ events */
   view.addEventListener("click", function (e) {
     if (e.target.id === "if-v6to-modal") { toClose(); return; }
-    var tb = e.target.closest("#if-v6to-open, #if-v6to-undo, #if-v6to-close, #if-v6to-cancel, #if-v6to-apply, #if-v6to-confirm, #if-v6to-rollback");
+    var tb = e.target.closest("#if-v6to-open, #if-v6to-undo, #if-v6to-close, #if-v6to-cancel, #if-v6to-apply, #if-v6to-confirm, #if-v6to-rollback, #if-v6to-recheck");
     if (tb) {
       e.preventDefault();
       ({ "if-v6to-open": toOpen, "if-v6to-undo": toUndo, "if-v6to-close": toClose, "if-v6to-cancel": toClose, "if-v6to-apply": toApply,
-        "if-v6to-confirm": function () { toDecide("confirm"); }, "if-v6to-rollback": function () { toDecide("rollback"); } })[tb.id]();
+        "if-v6to-recheck": toRecheck, "if-v6to-confirm": function () { toDecide("confirm"); }, "if-v6to-rollback": function () { toDecide("rollback"); } })[tb.id]();
       return;
     }
     var tab = e.target.closest(".fw-subtab[data-if-pane]");

@@ -168,7 +168,7 @@ class Fake(X.Env):
             "/etc/systemd/network/10-netplan-eth0.network.d/override.conf")) or "", re.M))
 
     def compute(self):
-        pfx = self.isp.get(self.hint()) if (os.path.exists(self.p(V.dropin_path("eth0"))) or self.manual_pd()) else None
+        pfx = self.isp.get(self.hint())   # networkd asks for a prefix by default (UseDelegatedPrefix=yes)
         self.deleg = [pfx] if pfx else []
         addrs = {"eth0": ["2001:db8:ffff::5/128"], "eth1": ["fd00:10::1/64"], "eth1.20": []}
         for dev in ("eth1", "eth1.20"):
@@ -512,11 +512,6 @@ def t_refusals():
     write(b, T.RADVD_CONF, RADVD + "interface wg0 {\n    AdvSendAdvert on;\n    prefix 2001:db8:aa:bb::/64 { };\n};\n")
     cases.append(("radvd GUA on unmanaged", b, env, "wg0"))
     b, env = livelike()
-    os.unlink(b.root + T.RADVD_DROPIN)
-    os.unlink(b.root + T.RADVD_CONF)
-    write(b, "/etc/radvd.conf", RADVD)
-    cases.append(("radvd legacy path", b, env, "/etc/radvd.conf"))
-    b, env = livelike()
     write(b, "/etc/cron.d/ipv6", "*/5 * * * * root /usr/local/sbin/sync-ipv6-pd.sh\n")
     cases.append(("helper from cron", b, env, "/etc/cron.d/ipv6"))
     b, env = livelike()
@@ -727,6 +722,98 @@ def t_auto_revert():
     b.close()
 
 
+def recipe(variant="exact"):
+    """The old tuxwall.org configs-page recipe: netplan WAN dhcp6 + LAN static v4/ULA, radvd with the delegated
+    GUA as an explicit prefix, router-dns.conf with the GUA access-control line, sync-ipv6-pd.sh + .service +
+    .timer; the script keeps a LAN drop-in (Address + [Route]) and writes dynamic-acl.conf. No WAN drop-in.
+    variants: exact | noacl (no dynamic-acl.conf) | radvd-etc (radvd reads /etc/radvd.conf) |
+    dhcpcd | wide | netplan-gua."""
+    b, env = livelike()
+    os.unlink(b.root + "/etc/systemd/network/10-netplan-eth0.network.d/override.conf")
+    rd = b.read("/etc/unbound/unbound.conf.d/router-dns.conf").replace(
+        '    include: "/etc/unbound/unbound.conf.d/dynamic-acl.conf"\n', "")
+    write(b, "/etc/unbound/unbound.conf.d/router-dns.conf", rd)
+    if variant == "noacl":
+        os.unlink(b.root + "/etc/unbound/unbound.conf.d/dynamic-acl.conf")
+    if variant == "radvd-etc":
+        os.unlink(b.root + T.RADVD_DROPIN)
+        os.unlink(b.root + T.RADVD_CONF)
+        write(b, "/etc/radvd.conf", RADVD)
+    if variant == "dhcpcd":
+        env.procs_list.append("dhcpcd")
+        write(b, "/etc/systemd/system/multi-user.target.wants/dhcpcd.service", "")
+    if variant == "wide":
+        env.procs_list.append("dhcp6c")
+        write(b, "/etc/systemd/system/multi-user.target.wants/wide-dhcpv6-client.service", "")
+    if variant == "netplan-gua":
+        y = b.read("/etc/netplan/50-cloud-init.yaml").replace("fd00:10::1/64", "fd00:10::1/64\n        - 2001:db8:aa:bb::1/64")
+        write(b, "/etc/netplan/50-cloud-init.yaml", y)
+    env.compute()
+    return b, env
+
+
+def t_recipes():
+    """Other users' setups (the old configs-page recipe and its variants)."""
+    for variant, items in (("exact", ["helper", "networkd:eth1", "radvd", "unbound"]),
+                           ("noacl", ["helper", "networkd:eth1", "radvd", "unbound"]),
+                           ("radvd-etc", ["helper", "networkd:eth1", "radvd", "unbound"])):
+        b, env = recipe(variant)
+        h0 = tree(b.root)
+        res = X.analyse(env, {"hint": "keep", "nets": ["lan"]})
+        check(res["ok"] and [i["id"] for i in res["items"]] == items, "recipe %s: %s %s" % (
+            variant, [i["id"] for i in res["items"]], res["refusals"]))
+        run(env, "keep")
+        j = X.job()
+        check(j["phase"] == "confirm", "recipe %s: take-over passes (%s)" % (variant, j.get("error")))
+        if variant == "radvd-etc":
+            check(b.read("/etc/radvd.conf") == RADVD and os.path.exists(b.root + T.RADVD_DROPIN)
+                  and "prefix ::/64" in b.read(T.RADVD_CONF) and "2001:db8:aa:bb" not in b.read(T.RADVD_CONF)
+                  and "systemctl daemon-reload" in env.calls, "radvd moved to /etc/tuxwall/radvd.conf + drop-in, "
+                  "/etc/radvd.conf untouched")
+            check(T.radvd_conf_path(b.root) == T.RADVD_CONF, "radvd reads TuxWall's file afterwards")
+        check("2001:db8:aa:bb" not in b.read("/etc/unbound/unbound.conf.d/router-dns.conf"), "recipe %s: ACL moved" % variant)
+        A.confirm(A.pending()[0]["id"]) if A.pending() else None
+        code, r = X.undo(env)
+        h1 = tree(b.root)
+        check(code == 200 and r["ok"] and sorted(k for k in set(h0) | set(h1) if h0.get(k) != h1.get(k)) == [],
+              "recipe %s: undo byte-identical (%s)" % (variant, r.get("verify") or r.get("error")))
+        if variant == "radvd-etc":
+            check(not os.path.exists(b.root + T.RADVD_DROPIN) and T.radvd_conf_path(b.root) == T.RADVD_CONF_LEGACY
+                  and env.calls.count("systemctl daemon-reload") >= 2, "undo: radvd back on /etc/radvd.conf")
+        cleanup_pending()
+        b.close()
+    # refused setups: exact file / line / fix in the message and in the details
+    for variant, want in (("dhcpcd", ["dhcpcd is running", "sudo systemctl disable --now dhcpcd",
+                                      "dhcpcd.service is enabled", "multi-user.target.wants/dhcpcd.service"]),
+                          ("wide", ["dhcp6c is running", "sudo systemctl disable --now wide-dhcpv6-client",
+                                    "wide-dhcpv6-client.service is enabled"]),
+                          ("netplan-gua", ["/etc/netplan/50-cloud-init.yaml line", "2001:db8:aa:bb::1/64",
+                                           "sudo netplan apply", "override.conf"])):
+        b, env = recipe(variant)
+        h0 = tree(b.root)
+        res = X.analyse(env, {"hint": "keep", "nets": ["lan"]})
+        txt = " ".join(res["refusals"])
+        check(not res["ok"] and all(w in txt for w in want), "recipe %s refused with %s: %s" % (variant, want, txt))
+        dets = res["refusal_details"]
+        check(dets and all(d["fix"] for d in dets) and all("Check again" in d["fix"] for d in dets),
+              "recipe %s: every refusal has a fix" % variant)
+        if variant == "netplan-gua":
+            d = [x for x in dets if x["file"].startswith("/etc/netplan/")][0]
+            n = d["lines"][0]["n"]
+            check(b.read(d["file"]).splitlines()[n - 1].strip() == d["lines"][0]["text"].strip()
+                  and "2001:db8:aa:bb::1/64" in d["lines"][0]["text"], "netplan refusal points at the exact line")
+        code, out = X.start({"hint": "keep", "nets": ["lan"], "plan_hash": res["plan_hash"]}, env=env, wait=True)
+        check(code == 400 and tree(b.root) == h0, "recipe %s: nothing changed" % variant)
+        b.close()
+    # line numbers for an unparseable networkd line
+    b, env = livelike()
+    write(b, "/etc/systemd/network/10-netplan-eth1.network.d/override.conf", LAN_OVR + "\n[IPv6Prefix]\nPrefix=2001:db8:aa:bb::/64\n")
+    res = X.analyse(env)
+    d = [x for x in res["refusal_details"] if "IPv6Prefix" in x["what"]][0]
+    check([l["n"] for l in d["lines"]] == [14, 15] and "lines 14-15" in res["refusals"][0], "networkd refusal lines: %s" % d)
+    b.close()
+
+
 def t_dns_race_and_same_prefix():
     """The live run of Dec 7: /60 asked, the ISP answers with a /60 holding the same /64; the helper's first pass
     falls into the lease gap; Unbound still refuses the first queries while it reloads."""
@@ -898,7 +985,7 @@ def t_diag_and_static():
 
 def main():
     for t in (t_strip, t_preview_livelike, t_refusals, t_apply_confirm_undo, t_keep_size, t_auto_revert,
-              t_dns_race_and_same_prefix, t_undo_guard_and_resync, t_no_helper_pattern, t_api, t_diag_and_static):
+              t_dns_race_and_same_prefix, t_recipes, t_undo_guard_and_resync, t_no_helper_pattern, t_api, t_diag_and_static):
         try:
             t()
         except Exception as exc:

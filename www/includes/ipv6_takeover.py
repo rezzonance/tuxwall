@@ -86,11 +86,15 @@ DNS_TRIES = 8         # DNS from the global prefix: tries, 1 s apart
 CONFIRM_S = 60
 PING6 = ("2606:4700:4700::1111", "2001:4860:4860::8888")
 PING4 = ("1.1.1.1", "8.8.8.8")
-SUPPORTED = ("Supported: the sync-ipv6-pd helper (script + timer); drop-ins in "
-             "/etc/systemd/network/10-netplan-<device>.network.d/ with DHCPPrefixDelegation, [DHCPPrefixDelegation], "
-             "PrefixDelegationHint or a static global Address/[Route] of the delegated prefix; an explicit global prefix "
-             "in TuxWall's radvd config; global access-control lines in Unbound. Anything else (dhcpcd, odhcp6c, "
-             "wide-dhcpv6, netplan or full .network files with global addresses) has to be removed by hand first.")
+SUPPORTED = ("Supported (taken over): the sync-ipv6-pd helper (script + .service + .timer, as on the old tuxwall.org "
+             "configs page); drop-ins in /etc/systemd/network/10-netplan-<device>.network.d/ with DHCPPrefixDelegation, "
+             "[DHCPPrefixDelegation], PrefixDelegationHint or a static global Address / [Route] of the delegated prefix; "
+             "an explicit global prefix in radvd (in /etc/tuxwall/radvd.conf, or in /etc/radvd.conf, which then moves to "
+             "TuxWall's file); global access-control / interface lines in Unbound (router-dns.conf, dynamic-acl.conf). "
+             "Refused, with the file, line and fix: another DHCPv6 client (dhcpcd, wide-dhcpv6, odhcp6c) running or "
+             "enabled; a global address in netplan or a full .network file; global addresses or radvd prefixes on "
+             "interfaces TuxWall does not manage or outside the delegation; lines it does not know in those files; the "
+             "helper run from cron or another unit; no delegated prefix right now.")
 _PD_SECTION_KEYS = {"Announce", "Assign", "SubnetId", "Token", "UplinkInterface", "ManageTemporaryAddress",
                     "RouteMetric", "UnassignedSubnetPolicy"}
 _SEC = re.compile(r"^\s*\[([^\]]+)\]\s*$")
@@ -281,6 +285,31 @@ def _parse_kv(raw):
     return (m.group(1), m.group(2)) if m else "bad"
 
 
+class Problem(str):
+    """A problem text that remembers the offending lines (for line numbers)."""
+    def __new__(cls, text, lines=()):
+        o = str.__new__(cls, text)
+        o.lines = list(lines)
+        return o
+
+
+def _locate(text, snippets):
+    """[(line number, line)] of the snippets in text (first unused match each)."""
+    out, used = [], set()
+    rows = (text or "").splitlines()
+    for sn in snippets or []:
+        for n, l in enumerate(rows, 1):
+            if n not in used and l.rstrip() == sn.rstrip():
+                used.add(n)
+                out.append((n, l))
+                break
+    return sorted(out)
+
+
+def _grep_lines(text, pred):
+    return [(n, l) for n, l in enumerate((text or "").splitlines(), 1) if pred(l)]
+
+
 def strip_networkd(text, role, deleg):
     """-> (new text or None = move aside, removed lines, problems, addresses
     removed). role "wan" or "net"; deleg = delegated ip_networks."""
@@ -293,8 +322,8 @@ def strip_networkd(text, role, deleg):
             secs[-1]["lines"].append(raw)
     out, removed, problems, gone_addrs = [], [], [], []
 
-    def prob(msg):
-        problems.append(msg)
+    def prob(msg, raws=()):
+        problems.append(Problem(msg, [r.rstrip("\n") for r in raws if r.strip()]))
 
     for sec in secs:
         name = sec["name"]
@@ -302,7 +331,7 @@ def strip_networkd(text, role, deleg):
         kvs = [(raw, _parse_kv(raw)) for raw in body]
         for raw, k in kvs:
             if k == "bad":
-                prob("cannot read the line %r" % raw.strip())
+                prob("cannot read the line %r" % raw.strip(), [raw])
         if problems:
             continue
         keys = [k for _raw, k in kvs if k]
@@ -310,33 +339,33 @@ def strip_networkd(text, role, deleg):
         if name == "DHCPPrefixDelegation":
             extra = sorted(set(k for k, _v in keys) - _PD_SECTION_KEYS)
             if extra:
-                prob("[DHCPPrefixDelegation] has settings it does not know: %s" % ", ".join(extra))
+                prob("[DHCPPrefixDelegation] has settings it does not know: %s" % ", ".join(extra), sec["lines"])
             drop = True
         elif name == "Route":
             dest = [v for k, v in keys if k == "Destination"]
             if dest and V.is_global6(dest[0]):
                 extra = sorted(set(k for k, _v in keys) - {"Destination", "Metric"})
                 if role != "net":
-                    prob("a [Route] to the global %s on the WAN" % dest[0])
+                    prob("a [Route] to the global %s on the WAN" % dest[0], sec["lines"])
                 elif not _within(dest[0], deleg):
-                    prob("a [Route] to %s, which is not inside the delegated prefix" % dest[0])
+                    prob("a [Route] to %s, which is not inside the delegated prefix" % dest[0], sec["lines"])
                 elif extra:
-                    prob("the [Route] to %s has other settings (%s)" % (dest[0], ", ".join(extra)))
+                    prob("the [Route] to %s has other settings (%s)" % (dest[0], ", ".join(extra)), sec["lines"])
                 drop = True
         elif name == "Address":
             adr = [v for k, v in keys if k == "Address"]
             if adr and V.is_global6(adr[0]):
                 extra = sorted(set(k for k, _v in keys) - {"Address", "PreferredLifetime"})
                 if role != "net":
-                    prob("a static global address %s on the WAN" % adr[0])
+                    prob("a static global address %s on the WAN" % adr[0], sec["lines"])
                 elif not _within(adr[0], deleg):
-                    prob("the static global address %s is not inside the delegated prefix" % adr[0])
+                    prob("the static global address %s is not inside the delegated prefix" % adr[0], sec["lines"])
                 elif extra:
-                    prob("the [Address] %s has other settings (%s)" % (adr[0], ", ".join(extra)))
+                    prob("the [Address] %s has other settings (%s)" % (adr[0], ", ".join(extra)), sec["lines"])
                 drop = True
                 gone_addrs.append(adr[0])
         elif name in ("IPv6Prefix", "IPv6RoutePrefix", "IPv6SendRA", "DHCPv6PrefixDelegation"):
-            prob("a [%s] section (networkd router advertisements / prefixes)" % name)
+            prob("a [%s] section (networkd router advertisements / prefixes)" % name, sec["lines"])
         if drop:
             removed += _lines(sec["lines"])
             continue
@@ -347,9 +376,9 @@ def strip_networkd(text, role, deleg):
                 continue
             if k and name == "Network" and k[0] == "Address" and V.is_global6(k[1]):
                 if role != "net":
-                    prob("a static global address %s on the WAN" % k[1])
+                    prob("a static global address %s on the WAN" % k[1], [raw])
                 elif not _within(k[1], deleg):
-                    prob("the static global address %s is not inside the delegated prefix" % k[1])
+                    prob("the static global address %s is not inside the delegated prefix" % k[1], [raw])
                 removed.append(raw.rstrip("\n"))
                 gone_addrs.append(k[1])
                 continue
@@ -357,9 +386,9 @@ def strip_networkd(text, role, deleg):
                 if role == "wan":
                     removed.append(raw.rstrip("\n"))
                     continue
-                prob("%s= on a network that is not the WAN" % k[0])
+                prob("%s= on a network that is not the WAN" % k[0], [raw])
             if k and name == "Network" and k[0] == "IPv6SendRA" and k[1].lower() in ("yes", "true", "on", "1"):
-                prob("IPv6SendRA=yes (networkd sends router advertisements; TuxWall uses radvd)")
+                prob("IPv6SendRA=yes (networkd sends router advertisements; TuxWall uses radvd)", [raw])
             keep.append(raw)
         out.append("".join(keep))
     new = "".join(out)
@@ -459,6 +488,75 @@ def strip_unbound(text, deleg):
 
 # ---------------------------------------------------------------- analysis / plan
 
+CLIENT_UNITS = {"dhcpcd": "dhcpcd", "dhcp6c": "wide-dhcpv6-client", "wide-dhcpv6-cl": "wide-dhcpv6-client",
+                "odhcp6c": "odhcp6c"}
+
+
+def _ranges(ns):
+    ns, out = sorted(set(ns)), []
+    for n in ns:
+        if out and n == out[-1][1] + 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    return ", ".join("%d" % a if a == b else "%d-%d" % (a, b) for a, b in out)
+
+
+def _client_units_enabled(env):
+    """Other DHCPv6 clients enabled at boot: [(unit, wants symlink)]."""
+    out = []
+    names = sorted(set(CLIENT_UNITS.values()))
+    base = env.p(SYSTEMD_DIR)
+    try:
+        for d in sorted(os.listdir(base)):
+            if d.endswith(".wants") and os.path.isdir(os.path.join(base, d)):
+                for n in sorted(os.listdir(os.path.join(base, d))):
+                    u = n[:-len(".service")] if n.endswith(".service") else n
+                    if u in names or any(u.startswith(x + "@") for x in names):
+                        out.append((n, "%s/%s/%s" % (SYSTEMD_DIR, d, n)))
+    except OSError:
+        pass
+    return out
+
+
+def _netplan_lines(env, addrs):
+    """[(netplan file, [(line number, line)])] that carry one of these addresses."""
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(env.p(V.NETPLAN_DIR)) if n.endswith(".yaml"))
+    except OSError:
+        names = []
+    for n in names:
+        path = V.NETPLAN_DIR + "/" + n
+        ls = _grep_lines(V._read(env.p(path)), lambda l: any(str(a).split()[0] in l for a in addrs))
+        if ls:
+            out.append((path, ls))
+    return out or [(V.NETPLAN_DIR + "/*.yaml", [])]
+
+
+RADVD_DROPIN_SRC = "/usr/share/tuxwall/radvd/10-tuxwall.conf"
+_RADVD_DROPIN_TEXT = """# TuxWall: radvd reads /etc/tuxwall/radvd.conf instead of /etc/radvd.conf (written by the IPv6 take-over).
+# Undo: delete this drop-in, `systemctl daemon-reload`, `systemctl restart radvd`.
+[Unit]
+ConditionPathExists=
+ConditionPathExists=/etc/tuxwall/radvd.conf
+
+[Service]
+ExecStartPre=
+ExecStartPre=/usr/sbin/radvd --logmethod stderr_clean --configtest --config /etc/tuxwall/radvd.conf
+ExecStart=
+ExecStart=/usr/sbin/radvd --logmethod stderr_clean --config /etc/tuxwall/radvd.conf
+ExecReload=
+ExecReload=/usr/sbin/radvd --logmethod stderr_clean --configtest --config /etc/tuxwall/radvd.conf
+ExecReload=/bin/kill -HUP $MAINPID
+"""
+
+
+def _radvd_dropin_text(env):
+    """The package's radvd drop-in (same file the upgrade installs)."""
+    return V._read(env.p(RADVD_DROPIN_SRC)) or _RADVD_DROPIN_TEXT
+
+
 def _units_found(env):
     found = {}
     for u in (SYNC_TIMER, SYNC_SERVICE):
@@ -533,21 +631,44 @@ def analyse(env, choice=None):
         return res
     res["managed"] = "outside"
     res["reasons"] = reasons
-    refuse = res["refusals"].append
+    details = res["refusal_details"] = []
+
+    def refuse(what, file="", lines=(), fix=""):
+        lines = list(lines or [])
+        details.append({"what": what, "file": file, "lines": [{"n": n, "text": t} for n, t in lines], "fix": fix})
+        msg = what
+        if file:
+            msg += " [%s%s]" % (file, (" line%s %s" % ("s" if len(lines) > 1 else "", _ranges([n for n, _t in lines])))
+                                if lines else "")
+        if lines:
+            msg += ": " + " | ".join(t.strip() for _n, t in lines[:6])
+        if fix:
+            msg += " Fix: " + fix
+        res["refusals"].append(msg)
     wan = (rec.get("wan") or {}).get("device") or ""
     lan = (rec.get("lan") or {}).get("device") or ""
     if not os.path.exists(env.p(V.RECORD)) or not wan or not lan:
-        refuse("TuxWall has no saved interface roles (%s with a WAN and a LAN): save them on Edit & plan first."
-               % V.RECORD)
+        refuse("TuxWall has no saved interface roles (a WAN and a LAN).", V.RECORD,
+               fix="Interfaces -> Edit & plan: check the roles, Review plan, Apply; then Check again.")
         return res
     for c in sorted(set(procs) & set(V.FOREIGN_PROCS)):
-        refuse("%s is running (another DHCPv6 client). Stop and disable it first (for example: sudo systemctl "
-               "disable --now %s), then open the wizard again." % (c, c))
+        u = CLIENT_UNITS.get(c, c)
+        refuse("%s is running: another DHCPv6 client that may request the prefix too." % c,
+               fix="stop and disable it: `sudo systemctl disable --now %s` (started by hand? find it with "
+                   "`ps -C %s -o pid,args`), then Check again." % (u, c))
+    for u, link in _client_units_enabled(env):
+        refuse("%s is enabled: another DHCPv6 client starts at boot." % u, link,
+               fix="`sudo systemctl disable --now %s`, then Check again." % u)
     for dev, addrs in sorted(V._netplan_addrs(root).items()):
         g = [a for a in addrs if V.is_global6(str(a).split()[0])]
         if g:
-            refuse("netplan gives %s the static global address %s. Remove it from the netplan file by hand (the "
-                   "wizard only edits networkd drop-ins)." % (dev, ", ".join(g)))
+            for f, ls in _netplan_lines(env, g):
+                refuse("netplan gives %s the static global address %s; the wizard does not edit netplan files."
+                       % (dev, ", ".join(g)), f, ls,
+                       fix="remove line%s %s from %s, then `sudo netplan apply` (or move the address into "
+                           "%s/10-netplan-%s.network.d/override.conf as `Address=...` under [Network], which the wizard "
+                           "takes over), then Check again." % ("s" if len(ls) > 1 else "", _ranges([n for n, _t in ls]),
+                                                               f, V.NETWORKD_DIR, dev))
     deleg_raw = env.delegated(wan)
     deleg = []
     for d in deleg_raw or []:
@@ -556,8 +677,9 @@ def analyse(env, choice=None):
         except (KeyError, ValueError):
             pass
     if not deleg:
-        refuse("The WAN (%s) holds no delegated IPv6 prefix right now, so the result could not be checked. Try "
-               "again when your current setup has global IPv6." % wan)
+        refuse("The WAN (%s) holds no delegated IPv6 prefix right now, so the result could not be checked." % wan,
+               fix="make sure the current setup has global IPv6 (`networkctl status %s` lists a delegated prefix), "
+                   "then Check again." % wan)
     nets = _managed_nets(rec)
     devs = {e["device"]: (nid, role) for nid, role, e in nets}
     addrs = env.addrs()
@@ -567,8 +689,10 @@ def analyse(env, choice=None):
     helper_files = [f for f in V.FOREIGN_FILES if os.path.exists(env.p(f))]
     if helper_files:
         for c in _callers(env, units):
-            refuse("%s runs the sync-ipv6-pd helper. Remove that entry by hand (the wizard only disables "
-                   "sync-ipv6-pd.timer / .service)." % c)
+            ls = _grep_lines(V._read(env.p(c)), lambda l: "sync-ipv6-pd" in l)
+            refuse("%s also runs the sync-ipv6-pd helper (the wizard only disables sync-ipv6-pd.timer / .service)." % c,
+                   c, ls, fix="remove line%s %s from %s, then Check again." % (
+                       "s" if len(ls) > 1 else "", _ranges([n for n, _t in ls]), c))
         acts = []
         ustate = {u: env.unit(u) for u in units}
         for u in (SYNC_TIMER, SYNC_SERVICE):
@@ -608,21 +732,30 @@ def analyse(env, choice=None):
         text = V._read(env.p(path)) or ""
         if not _relevant_networkd(text):
             continue
+        rel_ls = _grep_lines(text, lambda l: _relevant_networkd(l) or bool(re.match(r"\s*\[DHCPPrefixDelegation\]", l)))
         if not d:
-            refuse("%s is a full .network file with IPv6 prefix-delegation or global-address settings. Only drop-ins "
-                   "in %s/10-netplan-<device>.network.d/ are taken over: move those lines there or remove them by "
-                   "hand." % (path, V.NETWORKD_DIR))
+            refuse("A full .network file sets up prefix delegation or a global address; only drop-ins in "
+                   "%s/10-netplan-<device>.network.d/ are taken over." % V.NETWORKD_DIR, path, rel_ls,
+                   fix="move these lines into %s/10-netplan-<device>.network.d/override.conf (or remove them), "
+                       "`sudo networkctl reload`, then Check again." % V.NETWORKD_DIR)
             continue
         mm = _DROPIN_DIR.match(d)
         dev = mm.group(1) if mm else ""
         if not mm or (dev != wan and dev not in devs):
-            refuse("%s sets up IPv6 for %s, which TuxWall does not manage (not its WAN, LAN or an OPT/VLAN). Remove "
-                   "those lines by hand." % (path, dev or d))
+            refuse("This drop-in sets up IPv6 for %s, which TuxWall does not manage (not its WAN, LAN or an "
+                   "OPT/VLAN)." % (dev or d), path, rel_ls,
+                   fix="remove line%s %s (or give %s a role on Interfaces -> Edit & plan), `sudo networkctl reload`, "
+                       "then Check again." % ("s" if len(rel_ls) > 1 else "", _ranges([n for n, _t in rel_ls]),
+                                              dev or "the device"))
             continue
         role = "wan" if dev == wan else "net"
         new, removed, problems, gone = strip_networkd(text, role, deleg)
         for p in problems:
-            refuse("%s: %s. Not recognised: edit it by hand (or remove it), then open the wizard again." % (path, p))
+            ls = _locate(text, getattr(p, "lines", []))
+            refuse("Not recognised: %s." % p, path, ls,
+                   fix="edit or remove line%s %s so only the supported settings remain (see Supported setups), "
+                       "`sudo networkctl reload`, then Check again." % ("s" if len(ls) > 1 else "",
+                                                                         _ranges([n for n, _t in ls]) or "shown"))
         if problems or not removed:
             continue
         stripped_addrs.setdefault(dev, []).extend(gone)
@@ -643,8 +776,9 @@ def analyse(env, choice=None):
         if dev == wan:
             continue
         if dev not in devs:
-            refuse("%s has the global IPv6 address %s, but TuxWall does not manage %s. Remove it by hand (or give "
-                   "the interface a role) first." % (dev, ", ".join(g), dev))
+            refuse("%s has the global IPv6 address %s, but TuxWall does not manage %s." % (dev, ", ".join(g), dev),
+                   fix="remove it where it is configured (now: `sudo ip -6 addr del %s dev %s`) or give %s a role on "
+                       "Interfaces -> Edit & plan, then Check again." % (g[0], dev, dev))
             continue
         known = []
         for s in stripped_addrs.get(dev, []):
@@ -658,8 +792,9 @@ def analyse(env, choice=None):
                 continue
             if V.has_dropin(root, dev) and _within(a, deleg):
                 continue   # TuxWall's own drop-in already delegates here
-            refuse("%s has the global IPv6 address %s that does not come from a drop-in the wizard recognises. "
-                   "Remove it by hand first." % (dev, a))
+            refuse("%s has the global IPv6 address %s that does not come from a drop-in the wizard recognises."
+                   % (dev, a), fix="remove it where it is configured (now: `sudo ip -6 addr del %s dev %s`), then "
+                                   "Check again." % (a, dev))
     # ---- radvd
     rpath, rtext = V_T().radvd_conf_text(root)
     rtext = rtext or ""
@@ -668,17 +803,18 @@ def analyse(env, choice=None):
         dev = m.group(1)
         blk = m.group(0)
         for _a, _b, p in _radvd_gua_blocks(blk[blk.index("{") + 1:]):
+            ls = _grep_lines(rtext, lambda l, p=p: re.match(r"\s*prefix\s+%s\b" % re.escape(p), l) is not None)
+            fx = ("remove the `prefix %s { ... };` block (from line %s) in %s, `sudo systemctl restart radvd`, then "
+                  "Check again." % (p, _ranges([n for n, _t in ls]) or "?", rpath))
             if dev not in devs:
-                refuse("radvd announces the global prefix %s on %s, which TuxWall does not manage. Remove that "
-                       "prefix block by hand." % (p, dev))
+                refuse("radvd announces the global prefix %s on %s, which TuxWall does not manage." % (p, dev),
+                       rpath, ls, fix=fx)
             elif not _within(p, deleg):
-                refuse("radvd announces the global prefix %s on %s, which is not inside the delegated prefix. Remove "
-                       "it by hand." % (p, dev))
+                refuse("radvd announces the global prefix %s on %s, outside the delegated prefix." % (p, dev),
+                       rpath, ls, fix=fx)
             else:
                 radvd_gua.setdefault(dev, []).append(p)
-    if radvd_gua and rpath == V_T().RADVD_CONF_LEGACY:
-        refuse("radvd still reads %s, which TuxWall does not manage. Upgrading the package moves it to %s (see "
-               "/var/log/tuxwall/radvd-migration.log)." % (rpath, V_T().RADVD_CONF))
+    radvd_move = rpath == V_T().RADVD_CONF_LEGACY and bool(rtext.strip())
     # ---- unbound
     ub_edits = []
     udir = env.p(V_T().UNBOUND_DIR)
@@ -782,21 +918,32 @@ def analyse(env, choice=None):
         if nid in choice["nets"] or e["device"] in radvd_gua or nid in has_g:
             mode = "pd" if nid in choice["nets"] else "ula"
             new_r = radvd_takeover(new_r, e["device"], mode, V.ula_net(e, ula_if), rdnss)
-    if new_r != rtext:
+    if radvd_move:
+        # radvd still reads /etc/radvd.conf (the package's migration skipped it, e.g. because the sync helper
+        # wrote that file): move it to TuxWall's file + drop-in, as the upgrade does; /etc/radvd.conf stays as it is
+        add(V_T().RADVD_CONF, new_r, "radvd", "write")
+        add(V_T().RADVD_DROPIN, _radvd_dropin_text(env), "radvd", "write")
+        res["daemon_reload"] = True
+    if new_r != rtext or radvd_move:
         old_lines = set(rtext.splitlines())
         new_lines = set(new_r.splitlines())
         rem = [l for l in rtext.splitlines() if l not in new_lines and l.strip()]
         addl = [l for l in new_r.splitlines() if l not in old_lines and l.strip()]
-        add(rpath, new_r, "radvd", "edit")
-        if radvd_gua:
+        if not radvd_move:
+            add(rpath, new_r, "radvd", "edit")
+        if radvd_gua or radvd_move:
             res["items"].append({
-                "id": "radvd", "title": "Explicit global prefix in radvd (%s)" % rpath,
+                "id": "radvd", "title": "%s in radvd (%s)" % ("Explicit global prefix" if radvd_gua else "Config",
+                                                              rpath),
                 "changes": ["%s: the explicit %s becomes \"prefix ::/64\" (whatever /64 networkd puts on the "
                             "interface; RFC 9096 lifetimes) with the ULA in autoignoreprefixes, so the ULA is not "
                             "announced twice." % (dev, ", ".join(p)) for dev, p in sorted(radvd_gua.items())] +
                 ["%d line%s out, %d in (see the file changes); every other line stays as it is." % (
-                    len(rem), "" if len(rem) == 1 else "s", len(addl))],
-                "files": [rpath], "removed": rem})
+                    len(rem), "" if len(rem) == 1 else "s", len(addl))] +
+                (["radvd reads %s today: the result goes to %s and radvd reads it through %s (as the package "
+                  "upgrade sets it up); %s itself stays unchanged and unused. Undo removes both again."
+                  % (rpath, V_T().RADVD_CONF, V_T().RADVD_DROPIN, rpath)] if radvd_move else []),
+                "files": [rpath] + ([V_T().RADVD_CONF, V_T().RADVD_DROPIN] if radvd_move else []), "removed": rem})
     ub_removed = []
     for path, old, new, removed in ub_edits:
         add(path, new, "unbound", "edit")
@@ -827,7 +974,7 @@ def analyse(env, choice=None):
         if not any(r.startswith(c + " ") for c in covered) and "is running" not in r and "netplan" not in r:
             m = re.match(r"^(\S+)", r)
             if m and not any(m.group(1) in x for x in res["refusals"]):
-                refuse("Not recognised: %s. Remove it by hand first." % r)
+                refuse("Not recognised: %s." % r, fix="remove it by hand (see Supported setups), then Check again.")
     h = hashlib.sha256()
     for f in files:
         h.update(f["path"].encode() + b"\0" + (f["new"] or "\0None").encode() + b"\0")
@@ -867,7 +1014,8 @@ def _backup(env, aid, res, units_before, user):
     keep = [p for p in V.FOREIGN_FILES + SYNC_SCRIPTS if os.path.exists(env.p(p)) and p not in paths]
     man = {"id": aid, "created": int(time.time()), "user": user, "choice": res["choice"], "files": [],
            "untouched": [], "units": units_before, "reconfigure": res["reconfigure"],
-           "wan": res["reconfigure"][0], "radvd": V_T().radvd_conf_path(root)}
+           "wan": res["reconfigure"][0], "daemon_reload": bool(res.get("daemon_reload")),
+           "radvd": V_T().RADVD_CONF if res.get("daemon_reload") else V_T().radvd_conf_path(root)}
     for k, p in enumerate(sorted(set(paths)) + sorted(set(keep))):
         full = env.p(p)
         e = {"path": p, "existed": os.path.exists(full)}
@@ -942,9 +1090,11 @@ def _cmd(env, cmd):
     return {"cmd": " ".join(cmd), "rc": rc, "output": (out or "")[-300:]}
 
 
-def _reload(env, devs, log):
+def _reload(env, devs, log, daemon_reload=False):
     # "networkctl reload" reconfigures exactly the links whose files changed and keeps their DHCPv4 lease
     # (an explicit "networkctl reconfigure" of the WAN drops IPv4 for ~3 s); devs: only for the log
+    if daemon_reload:   # radvd's drop-in came or went
+        log.append(_cmd(env, ["systemctl", "daemon-reload"]))
     log.append(_cmd(env, ["networkctl", "reload"]))
     log.append(_cmd(env, ["systemctl", "restart", "radvd"]))
     rc, out = V.reload_unbound(env.run)
@@ -986,7 +1136,7 @@ def restore(env, bdir, reason, user=""):
     if not tw["enabled"].startswith("enabled"):
         log.append(_cmd(env, ["systemctl", "disable", "--now", V.TIMER]))
     errs = _restore_files(env, bdir, man)
-    _reload(env, man.get("reconfigure") or [], log)
+    _reload(env, man.get("reconfigure") or [], log, man.get("daemon_reload"))
     lan_devs = [d for d in (man.get("reconfigure") or [])[1:] if d]
     if lan_devs:   # drops the delegated addresses TuxWall's drop-ins had added (LAN side only: IPv4 stays)
         log.append(_cmd(env, ["networkctl", "reconfigure"] + lan_devs))
@@ -1376,7 +1526,7 @@ def _run(env, aid, res, user, schedule, ttl, health_wait):
         if rc not in (0, 127):
             raise RuntimeError("unbound-checkconf failed: %s" % (out or "")[-200:])
         log = []
-        _reload(env, res["reconfigure"], log)
+        _reload(env, res["reconfigure"], log, res.get("daemon_reload"))
         log.append(_cmd(env, ["systemctl", "enable", "--now", V.TIMER]))
         for l in log:
             _jlog("%s -> %s" % (l["cmd"], l["rc"]))

@@ -274,3 +274,8 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-v6to-help { text-decoration: underline dotted; cursor: help; white-space: nowrap; }
 .if-v6to-opts { display: grid; gap: 8px; }
 .if-v6to-nets { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.if-v6to-ref { max-height: 40vh; overflow: auto; overscroll-behavior: contain; }
+.if-v6to-ref ol { margin: 0; padding-left: 20px; }
+.if-v6to-ref li { margin: 8px 0; color: var(--text); }
+.if-v6to-ref .if-diff-pre { margin-top: 4px; max-height: 120px; }
+.if-v6to-fix { margin-top: 4px; font-size: .84rem; }

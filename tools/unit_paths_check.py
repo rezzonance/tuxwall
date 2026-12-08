@@ -198,6 +198,7 @@ READ_ONLY = {
     # unit dirs only searched for sync-ipv6-pd units (systemctl disable/enable is done by PID 1, not the sandbox)
     "/etc/crontab", "/etc/cron.hourly", "/etc/cron.daily", "/etc/NetworkManager/dispatcher.d", "/etc/rc.local",
     "/etc/dhcp/dhclient-exit-hooks.d", "/usr/lib/networkd-dispatcher", "/usr/lib/systemd/system",
+    "/usr/share/tuxwall/radvd/10-tuxwall.conf",  # the package's radvd drop-in, copied by the take-over
 }
 
 PASS = FAIL = 0
