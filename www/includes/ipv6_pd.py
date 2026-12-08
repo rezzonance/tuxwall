@@ -630,6 +630,20 @@ def render_unbound(topo, st, root=""):
         for d in st.get("delegated") or []:
             if d.get("prefix") and d["prefix"] not in nets:
                 nets.append(d["prefix"])
+        # a /64 still on a delegated network stays allowed while its address lives, also in the gap
+        # between two leases (WAN reconfigure, ISP renumbering) when networkd reports no delegation
+        cover = [ipaddress.ip_network(n) for n in nets]
+        for nid, e in eff.items():
+            if e["mode"] != "pd":
+                continue
+            for g in ((st.get("nets") or {}).get(nid) or {}).get("prefixes") or []:
+                try:
+                    gn = ipaddress.ip_network(g)
+                except ValueError:
+                    continue
+                if not any(gn.subnet_of(c) for c in cover if c.version == 6):
+                    nets.append(str(gn))
+                    cover.append(gn)
     for nid, e in eff.items():
         if e["role"] != "lan" and e["explicit"] and e["mode"] in ("pd", "ula"):
             u = ula_net(e, lan_if)
@@ -659,6 +673,17 @@ def _write_atomic(path, text, mode=0o644):
         except OSError:
             pass
         raise
+
+
+def reload_unbound(runner=None):
+    """Reload Unbound and return once it runs with the new config:
+    unbound-control reload (synchronous) when remote control works, else
+    systemctl reload-or-restart. -> (rc, output)."""
+    runner = runner or _run
+    rc, out = runner(["unbound-control", "reload"])
+    if rc == 0:
+        return rc, out
+    return runner(["systemctl", "reload-or-restart", "unbound"])
 
 
 def load_record(root=""):
@@ -699,7 +724,7 @@ def sync(root="", live=None, runner=None, write_state=True):
                 msg = "unbound-checkconf rejected the new include; kept the previous one: %s" % (out or "").strip()[-200:]
                 st["error"] = msg
             else:
-                runner(["systemctl", "reload-or-restart", "unbound"])
+                reload_unbound(runner)
                 msg = "unbound include updated (%s)" % (", ".join(d["prefix"] for d in st["delegated"]) or "no delegated prefix")
     if write_state:
         try:

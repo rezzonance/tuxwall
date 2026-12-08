@@ -80,6 +80,9 @@ HINTS = (("60", 60), ("56", 56), ("keep", 0))
 HINT_LABEL = {"60": "/60", "56": "/56", "keep": "keep current size (no hint)"}
 DEFAULT_HINT = "60"
 HEALTH_WAIT = 60
+SETTLE_S = 3          # health check: the same prefix/addresses twice this far apart
+SETTLE_POLLS = 3      # and not before this many polls (~6 s after the reload)
+DNS_TRIES = 8         # DNS from the global prefix: tries, 1 s apart
 CONFIRM_S = 60
 PING6 = ("2606:4700:4700::1111", "2001:4860:4860::8888")
 PING4 = ("1.1.1.1", "8.8.8.8")
@@ -944,7 +947,9 @@ def _reload(env, devs, log):
     # (an explicit "networkctl reconfigure" of the WAN drops IPv4 for ~3 s); devs: only for the log
     log.append(_cmd(env, ["networkctl", "reload"]))
     log.append(_cmd(env, ["systemctl", "restart", "radvd"]))
-    log.append(_cmd(env, ["systemctl", "reload-or-restart", "unbound"]))
+    rc, out = V.reload_unbound(env.run)
+    log.append({"cmd": "reload unbound (unbound-control reload, else systemctl reload-or-restart)", "rc": rc,
+                "output": (out or "")[-300:]})
 
 
 def verify_restore(env, man):
@@ -1148,17 +1153,24 @@ def health(env, rec, man, base, chosen, deadline, old_deleg=()):
         checks.append({"check": name, "ok": bool(ok), "detail": detail})
 
     st = None
+    # ready = prefix + addresses + routes, seen the same twice SETTLE_S apart: right after the reload networkd
+    # still shows the old lease while the WAN asks the ISP again (a new lease may follow a few seconds later)
+    seen, polls = None, 0
     while True:
         st = V.status(rec, env.root, {"delegated": env.delegated(wan), "addrs": env.addrs(), "procs": []})
         nets = st["nets"]
         need = [i for i in chosen if i in nets and nets[i]["state"] != "no-room"]
         pfx = [ipaddress.ip_network(d["prefix"]) for d in st["delegated"] if d.get("prefix")]
         dropped += drop_stale_routes(env, wan, pfx + [ipaddress.ip_network(p) for p in old_deleg])
+        polls += 1
         ready = st["delegated"] and all(nets[i]["state"] == "ok" for i in need) and _gw6(env)[0] and \
             all(_routed_to(env, nets[i]["expected"], nets[i]["device"])[0] for i in need)
-        if ready or time.time() >= deadline:
+        key = json.dumps([[d["prefix"] for d in st["delegated"]], [(i, nets[i]["expected"], nets[i]["prefixes"])
+                                                                    for i in sorted(need)]])
+        if (ready and key == seen and polls >= SETTLE_POLLS) or time.time() >= deadline:
             break
-        env.sleep(2)
+        seen = key if ready else None
+        env.sleep(SETTLE_S)
     ck("Delegated prefix received", bool(st["delegated"]),
        ", ".join("/%d" % d["length"] for d in st["delegated"]) or "none from the ISP")
     for i in chosen:
@@ -1174,10 +1186,9 @@ def health(env, rec, man, base, chosen, deadline, old_deleg=()):
             ok, where = _routed_to(env, x["expected"], x["device"])
             ck("%s's /64 is routed to %s (not back out of the WAN)" % (x.get("name", i), x["device"]), ok,
                "via %s" % where + ("; removed stale WAN route(s): %s" % ", ".join(dropped) if dropped else ""))
-    try:
-        V.sync(env.root, {"delegated": env.delegated(wan), "addrs": env.addrs(), "procs": env.procs()}, env.run)
-    except Exception as exc:
-        ck("DNS access list for the prefix", False, str(exc))
+    sync_err = _dns_sync(env, wan)
+    if sync_err:
+        ck("DNS access list for the prefix", False, sync_err)
     env.sleep(3)
     ra = env.unit("radvd")["active"]
     rc, out = env.run(["radvd", "--configtest", "-C", env.p(man.get("radvd") or V_T().RADVD_CONF)])
@@ -1198,10 +1209,11 @@ def health(env, rec, man, base, chosen, deadline, old_deleg=()):
         ck("IPv6 gateway answers", env.ping("%s%%%s" % (gw, dev), 6), gw)
     lan_now = sorted(set(str(ipaddress.ip_interface(a).network) for a in env.addrs().get(rec["lan"]["device"]) or []
                          if V.is_global6(a)))
+    lan_exp = (st["nets"].get("lan") or {}).get("expected") or ""
     if base.get("neigh") and "lan" in chosen:
-        if lan_now == base.get("lan64"):
+        if lan_exp and lan_exp in (base.get("lan64") or []) or lan_now == base.get("lan64"):
             hit = None
-            for _k in range(5):
+            for _k in range(8):
                 hit = next((n for n in base["neigh"] if env.ping(n, 6)), None)
                 if hit:
                     break
@@ -1221,13 +1233,44 @@ def health(env, rec, man, base, chosen, deadline, old_deleg=()):
         ck("LAN keeps its ULA", any(a.split("/")[0] == base["ula"] for a in lan_addrs), base["ula"])
     for s, was in sorted(base.get("dns", {}).items()):
         if was in (0, 3):
-            r = env.dns(s)
+            r = _retry(env, lambda s=s: env.dns(s), lambda r: r in (0, 3))
             ck("DNS answers on %s" % s, r in (0, 3), "rcode %s" % r)
     if base.get("dns_gua") and "lan" in chosen:
-        g = [a.split("/")[0] for a in lan_addrs if V.is_global6(a)]
-        r = env.dns(base["ula"], g[0]) if g else None
-        ck("DNS answers queries from the LAN's global prefix", r == 0, "rcode %s" % r)
+        # Unbound may still be reloading, and the delegation may just have moved: re-sync the access list
+        # (synchronous reload) between tries; report what was allowed when it still fails
+        def probe():
+            g = [a.split("/")[0] for a in (env.addrs().get(rec["lan"]["device"]) or []) if V.is_global6(a)]
+            return (env.dns(base["ula"], g[0]) if g else None), (g[0] if g else "")
+
+        r, src = _retry(env, probe, lambda x: x[0] == 0, between=lambda: _dns_sync(env, wan), tries=DNS_TRIES)
+        allow = [l.split()[1] for l in (V._read(env.p(V.UNBOUND_INC)) or "").splitlines()
+                 if l.strip().startswith("access-control:")]
+        ck("DNS answers queries from the LAN's global prefix", r == 0,
+           "rcode %s" % r + ("" if r == 0 else "; source %s; TuxWall's include allows %s" % (
+               src or "none", ", ".join(allow) or "nothing")))
     return checks
+
+
+def _retry(env, fn, good, between=None, tries=5, wait=1):
+    r = fn()
+    for _k in range(tries - 1):
+        if good(r):
+            break
+        if between:
+            between()
+        env.sleep(wait)
+        r = fn()
+    return r
+
+
+def _dns_sync(env, wan):
+    """The helper's pass (TuxWall's Unbound include for the delegation now; synchronous reload)."""
+    try:
+        st, msg = V.sync(env.root, {"delegated": env.delegated(wan), "addrs": env.addrs(), "procs": env.procs()},
+                         env.run)
+        return st.get("error") or ""
+    except Exception as exc:
+        return str(exc)
 
 
 # ---------------------------------------------------------------- apply
@@ -1337,7 +1380,7 @@ def _run(env, aid, res, user, schedule, ttl, health_wait):
         log.append(_cmd(env, ["systemctl", "enable", "--now", V.TIMER]))
         for l in log:
             _jlog("%s -> %s" % (l["cmd"], l["rc"]))
-        bad = [l for l in log if l["rc"] not in (0,) and not l["cmd"].startswith("systemctl reload-or-restart")]
+        bad = [l for l in log if l["rc"] not in (0,) and not l["cmd"].startswith("reload unbound")]
         if bad:
             raise RuntimeError("%s failed: %s" % (bad[0]["cmd"], bad[0]["output"]))
         _set_job(phase="checking")

@@ -151,6 +151,9 @@ class Fake(X.Env):
         self.extra_addrs = {}
         self.v4_route = "default via 10.0.0.1 dev eth0 proto dhcp"
         self.wan_routes = []
+        self.helper_on_enable = True
+        self.gap = False
+        self.dns_refuse_first = 0
         self.clients = ["2001:db8:aa:bb::c1"]
         self.compute()
 
@@ -230,6 +233,9 @@ class Fake(X.Env):
     def dns(self, server, src=None):
         if not self.dns_ok:
             return None
+        if src and self.dns_refuse_first > 0:   # Unbound still reloading the old access list
+            self.dns_refuse_first -= 1
+            return 5
         if src:   # Unbound's access list: some file allows the source prefix
             txt = ""
             for n in os.listdir(self.p("/etc/unbound/unbound.conf.d")):
@@ -276,6 +282,10 @@ class Fake(X.Env):
                         s["active"] = "inactive"
                 elif verb in ("start", "restart", "reload-or-restart"):
                     s["active"] = "active"
+                if verb == "enable" and now and u == V.TIMER and self.helper_on_enable:
+                    # the timer's first pass, here in the lease gap right after the WAN reload
+                    V.sync(self.root, {"delegated": [] if self.gap else self.delegated("eth0"), "addrs": self.addrs(),
+                                       "procs": []}, self.call)
                 elif verb == "stop":
                     s["active"] = "inactive"
             return 0, ""
@@ -336,7 +346,8 @@ def livelike(kind="vlan", helper=True, unbound=True):
     if unbound:
         rd = b.read("/etc/unbound/unbound.conf.d/router-dns.conf")
         write(b, "/etc/unbound/unbound.conf.d/router-dns.conf",
-              rd + "    access-control: 2001:db8:aa:bb::/64 allow\n    include: \"/etc/unbound/unbound.conf.d/dynamic-acl.conf\"\n")
+              rd + "    access-control: 2001:db8:aa:bb::/64 allow\n    include: \"/etc/unbound/unbound.conf.d/dynamic-acl.conf\"\n"
+              "    access-control: ::/0 refuse\n")
         write(b, "/etc/unbound/unbound.conf.d/dynamic-acl.conf", DYN_ACL)
     env = Fake(b.root, copy.deepcopy(SYNC_UNITS) if helper else {"radvd": {"enabled": "enabled", "active": "active"}})
     return b, env
@@ -565,7 +576,7 @@ def t_apply_confirm_undo():
         return next((k for k, c in enumerate(seq) if c.startswith(s)), -1)
     check(not any(c.startswith("networkctl reconfigure") for c in seq), "no networkctl reconfigure (keeps DHCPv4)")
     check(0 <= idx("systemctl disable --now sync-ipv6-pd.timer") < idx("radvd --configtest") < idx("networkctl reload")
-          < idx("systemctl restart radvd") < idx("systemctl reload-or-restart unbound")
+          < idx("systemctl restart radvd") < idx("unbound-control reload")
           < idx("systemctl enable --now " + V.TIMER), "command order %s" % seq)
     check(env.units["sync-ipv6-pd.timer"] == {"enabled": "disabled", "active": "inactive"}, "sync timer off")
     check(os.path.exists(b.root + "/usr/local/sbin/sync-ipv6-pd.sh"), "script still on disk")
@@ -716,6 +727,46 @@ def t_auto_revert():
     b.close()
 
 
+def t_dns_race_and_same_prefix():
+    """The live run of Dec 7: /60 asked, the ISP answers with a /60 holding the same /64; the helper's first pass
+    falls into the lease gap; Unbound still refuses the first queries while it reloads."""
+    b, env = livelike()
+    for path in ("/etc/systemd/network/10-netplan-eth1.network.d/override.conf", T.RADVD_CONF,
+                 "/etc/unbound/unbound.conf.d/router-dns.conf", "/etc/unbound/unbound.conf.d/dynamic-acl.conf"):
+        write(b, path, b.read(path).replace("2001:db8:aa:bb:", "2001:db8:aa:b0:"))
+    env.isp[0] = "2001:db8:aa:b0::/64"
+    env.isp[60] = "2001:db8:aa:b0::/60"
+    env.clients = ["2001:db8:aa:b0::c1"]
+    env.wan_routes = []
+    env.compute()
+    env.gap = True
+    env.dns_refuse_first = 3
+    pre, code, out, sched = run(env, "60")
+    j = X.job()
+    check(j["phase"] == "confirm", "lease gap + slow reload: still passes (%s)" % j.get("error"))
+    h = {c["check"]: c for c in j.get("health") or []}
+    nb = h.get("LAN clients answer on their global IPv6 address") or {}
+    check(nb.get("ok") and "skipped" not in nb.get("detail", ""), "same /64 inside the new /60: no 'prefix changed' (%s)" % nb)
+    check("2001:db8:aa:b0::/60" in (V._read(b.root + V.UNBOUND_INC) or ""), "include follows the /60")
+    cleanup_pending()
+    b.close()
+    # without the LAN /64 in the include the check fails with a useful detail
+    b, env = livelike()
+    env.helper_on_enable = False
+    orig = V.render_unbound
+    V.render_unbound = lambda *a, **k: None
+    try:
+        run(env, "keep")
+    finally:
+        V.render_unbound = orig
+    j = X.job()
+    h = {c["check"]: c for c in j.get("health") or []}
+    d = (h.get("DNS answers queries from the LAN's global prefix") or {}).get("detail", "")
+    check(j["phase"] == "reverted" and "source 2001:db8:aa:bb::1" in d and "allows nothing" in d, "dns failure detail: %s" % d)
+    cleanup_pending()
+    b.close()
+
+
 def t_undo_guard_and_resync():
     b, env = livelike()
     run(env, "60")
@@ -847,7 +898,7 @@ def t_diag_and_static():
 
 def main():
     for t in (t_strip, t_preview_livelike, t_refusals, t_apply_confirm_undo, t_keep_size, t_auto_revert,
-              t_undo_guard_and_resync, t_no_helper_pattern, t_api, t_diag_and_static):
+              t_dns_race_and_same_prefix, t_undo_guard_and_resync, t_no_helper_pattern, t_api, t_diag_and_static):
         try:
             t()
         except Exception as exc:

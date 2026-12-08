@@ -396,7 +396,7 @@ def t_unbound_helper():
     st, msg = V.sync(b.root, live(PFX60), run)
     inc = b.read(V.UNBOUND_INC)
     check("access-control: %s allow" % PFX60 in inc and run.calls == [
-        "unbound-checkconf %s/etc/unbound/unbound.conf" % b.root, "systemctl reload-or-restart unbound"], "sync writes %s" % run.calls)
+        "unbound-checkconf %s/etc/unbound/unbound.conf" % b.root, "unbound-control reload"], "sync writes %s" % run.calls)
     s = json.loads(b.read(V.STATE_FILE))
     check(s["managed"] == "tuxwall" and s["delegated"][0]["prefix"] == PFX60 and V.read_state(b.root), "state file")
     run = C.Runner()
@@ -406,19 +406,28 @@ def t_unbound_helper():
     run = C.Runner()
     V.sync(b.root, live("2001:db8:0:40::/60"), run)
     check("2001:db8:0:40::/60" in b.read(V.UNBOUND_INC) and PFX60 not in b.read(V.UNBOUND_INC)
-          and "systemctl reload-or-restart unbound" in run.calls, "prefix change")
+          and "unbound-control reload" in run.calls, "prefix change")
+    # a lease gap (no delegation reported, the LAN still has its /64): the /64 stays allowed
+    run = C.Runner()
+    V.sync(b.root, live(None, {"eth1": ["2001:db8:0:40::1/64", "fd00:10::1/64"]}), run)
+    inc = b.read(V.UNBOUND_INC)
+    check("access-control: 2001:db8:0:40::/64 allow" in inc, "lease gap keeps the LAN /64: %s" % inc)
+    # unbound-control unavailable -> systemctl reload-or-restart
+    run = C.Runner(fail_on="unbound-control")
+    V.sync(b.root, live("2001:db8:0:40::/60"), run)
+    check(run.calls[-2:] == ["unbound-control reload", "systemctl reload-or-restart unbound"], "reload fallback %s" % run.calls)
     # checkconf fails -> previous file kept, no reload
     before = b.read(V.UNBOUND_INC)
     run = C.Runner(fail_on="unbound-checkconf")
     st, msg = V.sync(b.root, live("2001:db8:0:50::/60"), run)
-    check(b.read(V.UNBOUND_INC) == before and "rejected" in msg and "systemctl reload-or-restart unbound" not in run.calls,
+    check(b.read(V.UNBOUND_INC) == before and "rejected" in msg and "unbound-control reload" not in run.calls,
           "checkconf failure: %s" % msg)
     # no PD and no ULA nets -> include removed
     rec2 = C.topo(b)
     write(b, T.CONF, json.dumps(rec2))
     run = C.Runner()
     V.sync(b.root, live(None), run)
-    check(not os.path.exists(b.root + V.UNBOUND_INC) and "systemctl reload-or-restart unbound" in run.calls, "include removed")
+    check(not os.path.exists(b.root + V.UNBOUND_INC) and "unbound-control reload" in run.calls, "include removed")
     # stale state is not used
     s = json.loads(b.read(V.STATE_FILE))
     s["at"] = int(time.time()) - 3600
