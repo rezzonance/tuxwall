@@ -657,6 +657,7 @@
       <div class="fw-subtabs" id="dns-subtabs">
         <button class="fw-subtab active" type="button" data-dns-pane="stats">Stats</button>
         <button class="fw-subtab" type="button" data-dns-pane="upstream">Upstream</button>
+        <button class="fw-subtab" type="button" data-dns-pane="ddns" hidden>Dynamic DNS</button>
         <span class="fw-subtabs-fill"></span>
       </div>
 
@@ -740,6 +741,80 @@
             <button id="dns-up-save" class="btn btn-primary" type="button">Save &amp; reload Unbound</button>
           </div>
           <p class="muted bl-note"><b>DNS-over-TLS</b> encrypts router→upstream queries (port 853, authenticated server certs). Providers carrying the green <span class="badge dns-up-tls">TLS</span> tag support it (AdGuard, CleanBrowsing, Cloudflare, OpenDNS, Quad9, Google — all verified reachable with valid certs from this router); untagged providers (Comodo, Control D, DNS.Watch) and Pi-hole/custom use plaintext port 53. Mullvad is marked <span class="badge badge-static">shutting down</span> — its public DNS service goes offline November 2, 2026, so don't pick it for new setups. TLS also requires the <b>Encrypt upstream</b> switch — the tag alone only marks support. LAN clients still query the router over plaintext 53 — DoT covers only the upstream hop.</p>
+        </div>
+      </div>
+
+      <!-- ── Pane: Dynamic DNS (3.5.3, admins) ──────────────────────── -->
+      <div class="fw-pane" data-dns-pane="ddns" hidden>
+        <div class="card">
+          <div class="card-head">
+            <h2>Dynamic DNS</h2>
+            <span class="card-head-note muted" id="ddns-detected"></span>
+            <span class="toolbar-spacer"></span>
+            <span class="muted" id="ddns-hint"></span>
+            <button class="btn btn-sm btn-primary" id="ddns-add" type="button">Add entry</button>
+          </div>
+          <div class="table-wrap">
+            <table id="ddns-table">
+              <thead><tr><th>Provider</th><th>Hostname</th><th>Last IP</th><th>Last update</th><th>Status</th><th></th></tr></thead>
+              <tbody id="ddns-body"></tbody>
+            </table>
+          </div>
+          <div id="ddns-empty" class="empty">No Dynamic DNS entries. Add one to keep a hostname pointing at this router's public address.</div>
+          <p class="muted bl-note">Checked every 5 minutes and whenever an interface comes up. A provider is only contacted when the address changed, once a day to confirm the record, and with a growing pause after errors (an alert after three failed runs in a row). <b>IPv4</b>: the WAN address, or Cloudflare's address check (1.1.1.1) when the WAN sits behind another router or CGNAT. <b>IPv6</b>: the WAN's global address, else this router's global LAN address; temporary addresses are skipped. Tokens and passwords are kept root-only in <code>/etc/tuxwall/ddns.json</code> and never shown again; leave a field blank to keep it.</p>
+        </div>
+      </div>
+
+      <div class="modal" id="ddns-modal" hidden>
+        <div class="modal-box modal-s" role="dialog" aria-modal="true" aria-labelledby="ddns-modal-title">
+          <button type="button" class="modal-close" id="ddns-modal-close" aria-label="Close">&times;</button>
+          <h3 id="ddns-modal-title">Add Dynamic DNS entry</h3>
+          <form class="fw-modal-grid" data-nosubmit autocomplete="off">
+            <label class="fw-field">
+              <span>Provider</span>
+              <select class="tw-select" id="ddns-provider">
+                <option value="cloudflare">Cloudflare</option>
+                <option value="duckdns">DuckDNS</option>
+                <option value="custom">Custom URL</option>
+              </select>
+            </label>
+            <label class="fw-field" data-ddns-for="cloudflare">
+              <span>Zone</span>
+              <input type="text" id="ddns-zone" placeholder="example.com" autocomplete="off" spellcheck="false" maxlength="253">
+            </label>
+            <label class="fw-field">
+              <span id="ddns-host-label">Record name</span>
+              <input type="text" id="ddns-hostname" placeholder="home.example.com" autocomplete="off" spellcheck="false" maxlength="253">
+            </label>
+            <label class="fw-field" data-ddns-for="cloudflare duckdns">
+              <span>Token</span>
+              <input type="password" id="ddns-token" autocomplete="new-password" spellcheck="false" maxlength="512">
+            </label>
+            <label class="fw-field" data-ddns-for="custom">
+              <span>Update URL</span>
+              <input type="text" id="ddns-url" autocomplete="off" spellcheck="false" maxlength="2048">
+            </label>
+            <label class="fw-field" data-ddns-for="custom">
+              <span>User name (optional)</span>
+              <input type="text" id="ddns-user" autocomplete="off" spellcheck="false" maxlength="128">
+            </label>
+            <label class="fw-field" data-ddns-for="custom">
+              <span>Password</span>
+              <input type="password" id="ddns-pass" autocomplete="new-password" maxlength="256">
+            </label>
+            <div class="fw-field"><span>Update</span>
+              <span><label><input class="tw-check" type="checkbox" id="ddns-v4" checked> IPv4 (A)</label>
+              &nbsp;<label><input class="tw-check" type="checkbox" id="ddns-v6"> IPv6 (AAAA)</label></span></div>
+            <div class="fw-field"><span>Options</span>
+              <span><label><input class="tw-check" type="checkbox" id="ddns-enabled" checked> Enabled</label>
+              &nbsp;<label data-ddns-for="cloudflare"><input class="tw-check" type="checkbox" id="ddns-proxied"> Proxied by Cloudflare</label></span></div>
+          </form>
+          <p class="muted" id="ddns-form-note"></p>
+          <div class="modal-actions">
+            <button class="btn" id="ddns-cancel" type="button">Cancel</button>
+            <button class="btn btn-primary" id="ddns-save" type="button">Save</button>
+          </div>
+          <span class="muted modal-hint" id="ddns-msg"></span>
         </div>
       </div>
     </section>

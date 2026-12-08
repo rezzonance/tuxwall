@@ -2,7 +2,7 @@
 """tuxwall-diag - read-only router diagnostics for the AI assistant (3.4.2).
 
     sudo tuxwall-diag health | nat | kea | unbound | leases | network |
-                      firewall | wg | sockets | boot [-n N]
+                      firewall | wg | sockets | ddns | boot [-n N]
     sudo tuxwall-diag service <unit> [-n N]
 
 Fixed subcommands only: no paths, no free arguments. -n N (1..500, default
@@ -29,6 +29,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 
 sys.dont_write_bytecode = True   # root never leaves __pycache__ in the web root or /usr/local/lib
 
@@ -41,7 +42,8 @@ MAX_FILE = 256 * 1024
 RUN_TIMEOUT = 20
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SYSTEMD_PAGER": "", "SYSTEMD_COLORS": "0",
        "SYSTEMD_LESS": "", "PAGER": "cat"}
-SUBS = ("health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "boot", "service")
+SUBS = ("health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "boot",
+        "service")
 LOG_SUBS = ("kea", "boot", "service")
 KEA_CONF = "/etc/kea/kea-dhcp4.conf"
 KEA_LOG = "/var/log/kea/kea-dhcp4.log"
@@ -146,12 +148,14 @@ class Redactor:
 
 
 _SECRET_KEY = re.compile(r"(?i)" + _KEYWORDS + r"|^(key|hash|ntfy_url|url_secret|topic)$")
+DDNS_JSON = "/etc/tuxwall/ddns.json"     # Dynamic DNS (3.5.3): tokens, passwords, update URLs
 SECRET_FILES = ("/etc/tuxwall/internal-token", "/etc/tuxwall/agent/api.token", "/etc/tuxwall/backup-passphrase",
                 "/etc/tuxwall/devices/abuse-ch.key", "/etc/cloudflared/token")
 SECRET_GLOBS = ("/etc/tuxwall/agent/keys/*", "/etc/cloudflared/token*")
 SECRET_JSON = ("/etc/tuxwall/auth.json", "/etc/tuxwall/alerts.json", "/etc/tuxwall/reporting.json",
                "/etc/tuxwall/llm.json", "/etc/tuxwall/opencode.local.json", "/etc/tuxwall/backups.json",
-               "/etc/tuxwall/tripwire.json", "/etc/tuxwall/plugins/*/config.json", "/etc/cloudflared/*.json")
+               "/etc/tuxwall/tripwire.json", "/etc/tuxwall/plugins/*/config.json", "/etc/cloudflared/*.json",
+               DDNS_JSON)
 SECRET_KV = ("/etc/tuxwall/agent-password.env", "/etc/wireguard/*.conf", "/etc/crowdsec/bouncers/*.yaml",
              "/etc/crowdsec/local_api_credentials.yaml", "/etc/crowdsec/online_api_credentials.yaml",
              "/etc/crowdsec/notifications/*.yaml", "/etc/netplan/*.yaml")
@@ -179,6 +183,30 @@ def _json_secrets(obj, out, key=""):
         out.append(obj)
 
 
+def _ddns_secrets(text):
+    """Dynamic DNS: tokens / passwords (also caught by key) and the custom
+    update URLs with their query values and path (a token may sit there)."""
+    out = []
+    try:
+        entries = json.loads(text or "{}").get("entries") or []
+    except (ValueError, AttributeError):
+        return out
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict):
+            continue
+        out.extend(v for v in (e.get("token"), e.get("password")) if isinstance(v, str))
+        url = e.get("url")
+        if isinstance(url, str) and url:
+            out.append(url)
+            try:
+                u = urllib.parse.urlsplit(url)
+                out.extend(v for _k, v in urllib.parse.parse_qsl(u.query))
+                out.extend(x for x in (u.query, u.path if u.path != "/" else "") if x)
+            except ValueError:
+                pass
+    return out
+
+
 _KV_LINE = re.compile(r"^[ \t]*-?[ \t]*([A-Za-z0-9_.\-]+)[ \t]*[:=][ \t]*['\"]?([^'\"#\s]+)")
 
 
@@ -201,6 +229,7 @@ def collect_secrets(read=_read, globber=None):
                 _json_secrets(json.loads(t), vals)
             except ValueError:
                 pass
+    vals.extend(_ddns_secrets(read(DDNS_JSON)))
     for pat in SECRET_KV:
         for p in globber(pat):
             for line in (read(p) or "").splitlines():
@@ -579,6 +608,21 @@ def sub_service(o, n, unit):
             o.cmd(["journalctl", "-u", svc, "-n", str(n), "--no-pager", "-o", "short-iso"])
 
 
+def sub_ddns(o, n):
+    """Dynamic DNS: entries + state without secrets, the timer, the last runs."""
+    _path_add()
+    o.h("dynamic DNS")
+    try:
+        import ddns
+        for line in ddns.status_lines():
+            o.line(line)
+    except Exception as exc:          # noqa: BLE001
+        o.line("ddns module unavailable: %r" % exc)
+    o.cmd(["systemctl", "list-timers", "tuxwall-ddns.timer", "--no-pager", "--all"])
+    o.cmd(["systemctl", "status", "tuxwall-ddns.service", "--no-pager", "-n", "0"])
+    o.cmd(["journalctl", "-u", "tuxwall-ddns.service", "-n", str(min(n, 30)), "--no-pager", "-o", "short-iso"])
+
+
 def sub_boot(o, n):
     o.cmd(["uptime"])
     o.cmd(["systemctl", "--failed", "--no-pager"])
@@ -617,7 +661,7 @@ def sub_health(o, _n):
 
 HANDLERS = {"nat": sub_nat, "firewall": sub_firewall, "kea": sub_kea, "unbound": sub_unbound,
             "leases": sub_leases, "network": sub_network, "wg": sub_wg, "sockets": sub_sockets,
-            "boot": sub_boot, "health": sub_health}
+            "ddns": sub_ddns, "boot": sub_boot, "health": sub_health}
 
 
 def main(argv):

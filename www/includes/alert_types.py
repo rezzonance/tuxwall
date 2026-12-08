@@ -81,6 +81,12 @@ CORE_TYPES = (
        "The WAN port reports no link (after two failed checks).", "wan", ("critical",)),
     _t("wan-unstable", ("wan:unstable",), "WAN link is unstable",
        "The WAN port keeps losing its link: several drops within an hour.", "wan", ("warning",)),
+    # 3.5.3: debounced in ddns.py (ALERT_AFTER failed runs in a row, the
+    # timer backs off in between); a notice by default, never pushed unless
+    # the admin switches it to Push + dashboard
+    _t("ddns-failed", ("ddns:failed",), "Dynamic DNS update failed",
+       "A Dynamic DNS entry (DNS > Dynamic DNS) failed three runs in a row; resolves with its next successful "
+       "update.", "wan", ("warning",), default="dashboard"),
     _t("lan-link", ("lan",), "LAN link down or missing",
        "A LAN interface is down or gone.", "core", ("warning", "critical")),
     _t("vlan-link", ("vlan",), "VLAN link down or missing",

@@ -118,6 +118,11 @@ try:
 except Exception as _exc:  # no honeypot library check without it
     print("tuxwall: canary_libs module unavailable: %r" % _exc, flush=True)
     _clibs = None
+try:
+    import ddns as _ddns
+except Exception as _exc:  # DNS > Dynamic DNS answers 503 without it
+    print("tuxwall: ddns module unavailable: %r" % _exc, flush=True)
+    _ddns = None
 
 
 def _topo(fn, default=""):
@@ -13993,6 +13998,8 @@ ADMIN_GET_PREFIXES = (
     "/api/devices/detectors",
     # Suricata rule suppression (3.3.7): names devices and their addresses
     "/api/security/suricata/suppress",
+    # Dynamic DNS (3.5.3): hostnames, the public addresses, masked tokens
+    "/api/ddns",
 )
 
 
@@ -21003,6 +21010,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(500, {"ok": False, "error": str(exc)})
         elif path == "/api/alerts/config":
             self._send(200, {"ok": True, "config": _load_alert_config()})
+        elif path == "/api/ddns":
+            self._send(*ddns_get())
         elif path == "/api/incidents/types":
             try:
                 self._send(*build_alert_types(identity))
@@ -21933,6 +21942,15 @@ class Handler(BaseHTTPRequestHandler):
 
         elif path == "/api/alerts/test":
             self._send(200, test_alert_config())
+
+        elif path == "/api/ddns/save":
+            self._send(*ddns_save(body, identity))
+
+        elif path == "/api/ddns/delete":
+            self._send(*ddns_delete(body, identity))
+
+        elif path == "/api/ddns/update":
+            self._send(*ddns_update_now(body, identity))
 
         elif path == "/api/alerts/types":
             try:
@@ -26693,6 +26711,72 @@ def plugin_asset_path(pid, rel):
     return target
 
 
+# ── Dynamic DNS (3.5.3, ddns.py) ───────────────────────────────────────────
+# DNS > Dynamic DNS, admin only (GET under ADMIN_GET_PREFIXES). Tokens,
+# passwords and custom URLs never leave the router: the view has has_* and
+# "••••<last 4>", and a field left blank on save keeps the stored value.
+# /etc/tuxwall/ddns.json is written root:root 0600. tuxwall-ddns.timer does
+# the regular updates; "Update now" runs one pass here, for that entry.
+DDNS_UNIT = "tuxwall-ddns.service"
+
+
+def ddns_get():
+    if _ddns is None:
+        return 503, {"ok": False, "error": "Dynamic DNS module unavailable"}
+    return 200, _ddns.view()
+
+
+def _ddns_kick():
+    """Start the timer's service now (best effort): a saved entry is
+    updated within seconds instead of at the next 5-minute run."""
+    try:
+        subprocess.run(["systemctl", "start", "--no-block", DDNS_UNIT], capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+
+def ddns_save(body, identity):
+    if _ddns is None:
+        return 503, {"ok": False, "error": "Dynamic DNS module unavailable"}
+    raw = body.get("entry") if isinstance(body.get("entry"), dict) else body
+    try:
+        entry = _ddns.save_entry(raw)
+    except KeyError:
+        return 404, {"ok": False, "error": "No such Dynamic DNS entry"}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+    print("[ddns] entry %s (%s %s) saved by %s" % (entry["id"], entry["provider"], entry["hostname"],
+                                                 (identity or {}).get("username", "?")), flush=True)
+    if entry.get("enabled"):
+        _ddns_kick()
+    return 200, {"ok": True, "entry": entry}
+
+
+def ddns_delete(body, identity):
+    if _ddns is None:
+        return 503, {"ok": False, "error": "Dynamic DNS module unavailable"}
+    try:
+        _ddns.delete_entry(body.get("id"))
+    except KeyError:
+        return 404, {"ok": False, "error": "No such Dynamic DNS entry"}
+    print("[ddns] entry %s deleted by %s" % (str(body.get("id"))[:16], (identity or {}).get("username", "?")),
+          flush=True)
+    return 200, {"ok": True}
+
+
+def ddns_update_now(body, identity):
+    if _ddns is None:
+        return 503, {"ok": False, "error": "Dynamic DNS module unavailable"}
+    try:
+        return 200, _ddns.update_now(body.get("id"))
+    except KeyError:
+        return 404, {"ok": False, "error": "No such Dynamic DNS entry"}
+    except _ddns.Busy as exc:
+        return 409, {"ok": False, "error": str(exc)}
+    except ValueError as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+
 # ── Incidents & alerting ───────────────────────────────────────────────────
 INCIDENTS_FILE = "/etc/tuxwall/incidents.json"
 ALERT_CONFIG_FILE = "/etc/tuxwall/alerts.json"
@@ -28057,6 +28141,15 @@ def _incident_conditions():
         desired.update(_canary_libs_conditions())
     except Exception as exc:
         print("[incidents] canary libraries: %r" % (exc,), flush=True)
+
+    # --- Dynamic DNS (3.5.3): an entry that failed several runs in a row ----
+    try:
+        if _ddns is not None:
+            for eid, title, detail in _ddns.incident_conditions():
+                add("ddns:failed:%s" % eid, "warning", title, detail)
+    except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("ddns:*")
+        print("[incidents] ddns: %r" % (exc,), flush=True)
 
     # --- Plugin incidents (WiFi APs, certificates, ...; "plugin blocked") ----
     # Restored in 3.4.1 (dropped in 3.2.7): the checks run in the background,

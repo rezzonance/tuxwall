@@ -165,6 +165,8 @@ first in any outage:
 - `sudo tuxwall-diag wg` - wg show (no private keys)
 - `sudo tuxwall-diag sockets` - listening TCP/UDP sockets with their processes
   (ss -lntup)
+- `sudo tuxwall-diag ddns` - Dynamic DNS: entries, detected addresses, last
+  updates and errors (no tokens), its timer + journal
 - `sudo tuxwall-diag boot` - this boot's warnings and errors, failed units
 - `sudo tuxwall-diag service <unit>` - status + last 50 journal lines of one
   essential service; `sudo tuxwall-diag service <unit> -n 200` for more.

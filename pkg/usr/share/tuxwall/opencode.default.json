@@ -375,6 +375,16 @@
     },
     {
       "action": "shell",
+      "resource": "sudo tuxwall-diag ddns",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag ddns",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
       "resource": "sudo tuxwall-diag boot",
       "effect": "allow"
     },

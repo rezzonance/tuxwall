@@ -1,0 +1,10 @@
+[Unit]
+Description=TuxWall Dynamic DNS check every 5 minutes (a provider is called only when the address changed, or once a day)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target

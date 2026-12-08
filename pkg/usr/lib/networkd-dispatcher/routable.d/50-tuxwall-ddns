@@ -1,0 +1,11 @@
+#!/bin/sh
+# TuxWall (3.5.3): Dynamic DNS right after an interface becomes routable
+# (WAN lease, a new delegated prefix on a LAN) instead of at the next
+# 5-minute tuxwall-ddns.timer run. The service only calls a provider when
+# the address differs from its last update; without /etc/tuxwall/ddns.json
+# (no entries) nothing runs. Never blocks networkd-dispatcher.
+[ -n "${IFACE:-}" ] || exit 0
+case "$IFACE" in lo|wg*|tun*|tap*|veth*|docker*|virbr*|ifb*) exit 0 ;; esac
+[ -f /etc/tuxwall/ddns.json ] || exit 0
+systemctl start --no-block tuxwall-ddns.service >/dev/null 2>&1 || true
+exit 0

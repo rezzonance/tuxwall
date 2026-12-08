@@ -6986,6 +6986,7 @@
     document.querySelectorAll("#view-dns .fw-pane[data-dns-pane]").forEach((p) => {
       p.hidden = p.dataset.dnsPane !== pane;
     });
+    if (pane === "ddns") loadDdns();
   }
   document.querySelectorAll("#dns-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setDnsTab(btn.dataset.dnsPane));
@@ -7108,6 +7109,177 @@
       dnsUpSaveBtn.disabled = false;
     }
   });
+
+  // ---- DNS page: Dynamic DNS (3.5.3, admins; /api/ddns never returns a token) ----
+  const ddnsEls = {
+    body: document.getElementById("ddns-body"),
+    empty: document.getElementById("ddns-empty"),
+    detected: document.getElementById("ddns-detected"),
+    hint: document.getElementById("ddns-hint"),
+    modal: document.getElementById("ddns-modal"),
+    title: document.getElementById("ddns-modal-title"),
+    msg: document.getElementById("ddns-msg"),
+    note: document.getElementById("ddns-form-note"),
+    provider: document.getElementById("ddns-provider"),
+  };
+  let ddnsEntries = [];
+  let ddnsEditId = "";
+  const DDNS_NOTES = {
+    cloudflare: "An API token with Zone → Read and DNS → Edit for this zone. A missing record is created; Proxied stays off unless switched on here.",
+    duckdns: "The token from your duckdns.org account. With IPv4 off, DuckDNS fills the A record from the address the request comes from.",
+    custom: "A GET URL with {ipv4} {ipv6} {ip} {hostname} placeholders ({ip} with both families: one request each). Basic auth only over https://.",
+  };
+  const DDNS_SOURCES = { wan: "WAN", lan: "LAN", external: "address check" };
+
+  function ddnsStatusBadge(e) {
+    const t = esc(e.message || "");
+    switch (e.status) {
+      case "ok": return `<span class="badge badge-ok" title="${t}">OK</span>`;
+      case "error": return `<span class="badge badge-err" title="${t}">Error</span>`;
+      case "disabled": return `<span class="badge badge-static" title="${t}">Disabled</span>`;
+      case "no_address": return `<span class="badge" title="${t}">No address</span>`;
+      default: return `<span class="badge" title="${t}">Pending</span>`;
+    }
+  }
+
+  function renderDdns(d) {
+    ddnsEntries = d.entries || [];
+    const det = d.detected || {};
+    const parts = [];
+    if (det.v4) parts.push(`IPv4 ${det.v4} (${DDNS_SOURCES[det.v4_source] || "?"})`);
+    if (det.v6) parts.push(`IPv6 ${det.v6} (${DDNS_SOURCES[det.v6_source] || "?"})`);
+    ddnsEls.detected.textContent = parts.length ? "Public address: " + parts.join(" · ") : "";
+    ddnsEls.empty.hidden = ddnsEntries.length > 0;
+    ddnsEls.body.innerHTML = ddnsEntries.map((e) => {
+      const ips = [e.ipv4 ? (e.last_ip4 || "—") : "", e.ipv6 ? (e.last_ip6 || "—") : ""].filter(Boolean);
+      const upd = e.last_update
+        ? `<span title="${esc(formatDateTime(e.last_update))}">${esc(formatRelative(e.last_update))}</span>` : "Never";
+      return `<tr>
+        <td>${esc(e.provider_label || e.provider)}</td>
+        <td class="mono">${esc(e.hostname || "")}</td>
+        <td class="mono">${ips.map(esc).join("<br>")}</td>
+        <td class="muted">${upd}</td>
+        <td>${ddnsStatusBadge(e)}</td>
+        <td><div class="wg-actions">
+          ${actBtn("updates", "Update now", `data-ddns-update="${esc(e.id)}"${e.enabled ? "" : " disabled"}`)}
+          ${actBtn("edit", "Edit", `data-ddns-edit="${esc(e.id)}"`)}
+          ${actBtn("delete", "Delete", `data-ddns-del="${esc(e.id)}"`)}
+        </div></td>
+      </tr>`;
+    }).join("");
+  }
+
+  async function loadDdns(keepHint) {
+    if (!ddnsEls.body || state.role !== "admin") return;
+    try {
+      renderDdns(await fetchJSON("/api/ddns"));
+      if (!keepHint) ddnsEls.hint.textContent = "";
+    } catch (err) {
+      ddnsEls.hint.textContent = err.message;
+    }
+  }
+
+  function ddnsSyncForm() {
+    const p = ddnsEls.provider.value;
+    ddnsEls.modal.querySelectorAll("[data-ddns-for]").forEach((el) => {
+      el.hidden = !el.dataset.ddnsFor.split(" ").includes(p);
+    });
+    document.getElementById("ddns-host-label").textContent =
+      p === "duckdns" ? "Subdomain" : p === "cloudflare" ? "Record name" : "Hostname";
+    document.getElementById("ddns-hostname").placeholder =
+      p === "duckdns" ? "myhome (.duckdns.org)" : p === "cloudflare" ? "home.example.com" : "home.example.net";
+    ddnsEls.note.textContent = DDNS_NOTES[p] || "";
+  }
+
+  function ddnsOpen(e) {
+    ddnsEditId = e ? e.id : "";
+    const val = (id, v) => { document.getElementById(id).value = v || ""; };
+    ddnsEls.provider.value = e ? e.provider : "cloudflare";
+    val("ddns-zone", e && e.zone);
+    val("ddns-hostname", e && e.hostname);
+    val("ddns-token", "");
+    val("ddns-url", "");
+    val("ddns-user", e && e.username);
+    val("ddns-pass", "");
+    document.getElementById("ddns-token").placeholder = e && e.has_token ? `leave blank to keep ${e.token_hint}` : "";
+    document.getElementById("ddns-url").placeholder = e && e.has_url
+      ? `leave blank to keep ${e.url_hint}` : "https://dyn.example.net/update?host={hostname}&ip={ipv4}";
+    document.getElementById("ddns-pass").placeholder = e && e.has_password ? "leave blank to keep" : "";
+    document.getElementById("ddns-v4").checked = e ? !!e.ipv4 : true;
+    document.getElementById("ddns-v6").checked = e ? !!e.ipv6 : false;
+    document.getElementById("ddns-proxied").checked = !!(e && e.proxied);
+    document.getElementById("ddns-enabled").checked = e ? !!e.enabled : true;
+    ddnsEls.title.textContent = e ? "Edit Dynamic DNS entry" : "Add Dynamic DNS entry";
+    ddnsEls.msg.textContent = "";
+    ddnsSyncForm();
+    ddnsEls.modal.hidden = false;
+  }
+
+  if (ddnsEls.body) {
+    ddnsEls.provider.addEventListener("change", ddnsSyncForm);
+    document.getElementById("ddns-add").addEventListener("click", () => ddnsOpen(null));
+    ["ddns-modal-close", "ddns-cancel"].forEach((id) => document.getElementById(id).addEventListener("click", () => {
+      ddnsEls.modal.hidden = true;
+    }));
+    document.getElementById("ddns-save").addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const get = (id) => document.getElementById(id).value.trim();
+      const entry = {
+        provider: ddnsEls.provider.value, zone: get("ddns-zone"), hostname: get("ddns-hostname"),
+        token: get("ddns-token"), url: get("ddns-url"), username: get("ddns-user"),
+        password: document.getElementById("ddns-pass").value,
+        ipv4: document.getElementById("ddns-v4").checked, ipv6: document.getElementById("ddns-v6").checked,
+        proxied: document.getElementById("ddns-proxied").checked,
+        enabled: document.getElementById("ddns-enabled").checked,
+      };
+      if (ddnsEditId) entry.id = ddnsEditId;
+      btn.disabled = true;
+      ddnsEls.msg.textContent = "Saving…";
+      try {
+        await postJSON("/api/ddns/save", { entry });
+        ddnsEls.modal.hidden = true;
+        ddnsEls.hint.textContent = entry.enabled ? "Saved - the first update runs in a few seconds." : "Saved.";
+        await loadDdns(true);
+        if (entry.enabled) setTimeout(() => loadDdns(true), 6000);
+      } catch (err) {
+        ddnsEls.msg.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    ddnsEls.body.addEventListener("click", async (ev) => {
+      const b = ev.target.closest("button");
+      if (!b) return;
+      const id = b.dataset.ddnsUpdate || b.dataset.ddnsEdit || b.dataset.ddnsDel;
+      const e = ddnsEntries.find((x) => x.id === id);
+      if (!e) return;
+      if (b.dataset.ddnsEdit) { ddnsOpen(e); return; }
+      if (b.dataset.ddnsDel) {
+        if (!(await window.twConfirm(`Delete the Dynamic DNS entry ${e.hostname}?\nThe DNS record itself stays as it is at ${e.provider_label}.`))) return;
+        try {
+          await postJSON("/api/ddns/delete", { id });
+          ddnsEls.hint.textContent = "Deleted.";
+        } catch (err) {
+          ddnsEls.hint.textContent = err.message;
+        }
+        loadDdns(true);
+        return;
+      }
+      b.disabled = true;
+      ddnsEls.hint.textContent = "Updating " + e.hostname + "…";
+      try {
+        const r = await postJSON("/api/ddns/update", { id });
+        const said = {
+          updated: "Updated.", confirmed: "Already up to date at the provider.", error: "Update failed - see Status.",
+          too_soon: "Just updated - try again in half a minute.", no_address: "No public address found - nothing sent.",
+        };
+        ddnsEls.hint.textContent = said[r.action] || "Done.";
+      } catch (err) {
+        ddnsEls.hint.textContent = err.message;
+      }
+      loadDdns(true);
+    });
+  }
 
   function bindBlocklistCatalog() {
     const modal = document.getElementById("bl-browse-modal");
@@ -14145,6 +14317,7 @@
     static: '<path d="M12 21s7-5.5 7-11a7 7 0 1 0-14 0c0 5.5 7 11 7 11z"/><circle cx="12" cy="10" r="2.5"/>',
     stats: '<path d="M4 20v-8M9.3 20V5M14.7 20v-6M20 20V9"/><path d="M3 20h18"/>',
     upstream: '<path d="M12 20V5M6.5 10.5 12 5l5.5 5.5"/>',
+    ddns: '<path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 21v-5h-5"/>',
     sources: '<path d="M12 3 3 7.2l9 4.2 9-4.2z"/><path d="M3 12l9 4.2 9-4.2M3 16.8 12 21l9-4.2"/>',
     rpz: '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6z"/>',
     whitelist: '<circle cx="12" cy="12" r="9"/><path d="m8.4 12.4 2.5 2.5 4.7-5"/>',
@@ -14284,7 +14457,7 @@
     "Top Talkers": "activity", "Suricata Alerts": "shield", "DNS": "globe",
     "Attacks by Country": "globe", "Memory": "cpu", "Traffic & Firewall": "activity",
     "Static IP Reservations": "pin", "Query Types": "chart", "Response Codes": "list",
-    "Cache": "database", "Upstream DNS": "globe", "Update Log": "refresh",
+    "Cache": "database", "Upstream DNS": "globe", "Dynamic DNS": "globe", "Update Log": "refresh",
     "RPZ Policies": "shield", "RPZ Feeds": "rss", "RPZ Activity": "activity",
     "Whitelist": "check", "Filter Rules": "shield", "Live View": "activity",
     "Port Forwarding": "route", "DMZ Clients": "shield", "Firewall Settings": "settings",
@@ -16939,6 +17112,9 @@
       .forEach((el) => { el.hidden = !isAdmin; });
     document.dispatchEvent(new CustomEvent("tw:role", { detail: { admin: isAdmin } }));
     if (alertsVisible()) showAlertSettings();
+    const ddnsTab = document.querySelector('#dns-subtabs [data-dns-pane="ddns"]');
+    if (ddnsTab) ddnsTab.hidden = !isAdmin;
+    if (!isAdmin && ddnsTab && ddnsTab.classList.contains("active")) setDnsTab("stats");
     const pluginTab = document.querySelector('#sys-subtabs [data-sys-pane="plugins"]');
     if (pluginTab) pluginTab.hidden = !isAdmin;
     if (!isAdmin && pluginTab && pluginTab.classList.contains("active")) setSysTab("status");

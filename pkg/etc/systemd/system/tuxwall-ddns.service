@@ -1,0 +1,49 @@
+[Unit]
+Description=TuxWall Dynamic DNS update (only when the address changed)
+Documentation=file:///var/www/html/includes/ddns.py
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/var/www/html/includes/ddns.py
+
+[Service]
+Type=oneshot
+# One pass over /etc/tuxwall/ddns.json (root 0600): no enabled entries ->
+# nothing is looked up or sent. A provider is called only when the address
+# differs from the last successful update (or once a day); failures back off
+# (5 min doubling up to 4 h). Exits 0 either way; errors are in the journal
+# and on DNS > Dynamic DNS, never a token.
+ExecStart=/usr/bin/python3 -B /var/www/html/includes/ddns.py run
+TimeoutStartSec=3min
+UMask=0077
+
+ReadWritePaths=-/var/lib/tuxwall
+InaccessiblePaths=-/run/kea -/etc/wireguard -/etc/tuxwall/agent
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+# AF_NETLINK: `ip -j addr` / `ip -j route` (the WAN and LAN addresses)
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=128M
+TasksMax=8

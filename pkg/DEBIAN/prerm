@@ -24,6 +24,9 @@ case "$1" in
       fi
       systemctl stop tuxwall-devicewatch-feeds.timer tuxwall-devicewatch.service 2>/dev/null || true
       systemctl disable tuxwall-devicewatch-feeds.timer tuxwall-devicewatch.service 2>/dev/null || true
+      # Dynamic DNS (3.5.3): the timer would run a script that is gone
+      systemctl stop tuxwall-ddns.timer tuxwall-ddns.service 2>/dev/null || true
+      systemctl disable tuxwall-ddns.timer 2>/dev/null || true
       # device quarantine: without the package nothing could release a
       # device, so removing it releases every quarantined device (the list
       # stays in /etc/tuxwall/devices until purge; a reinstall restores it)

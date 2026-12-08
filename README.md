@@ -96,6 +96,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | **IPv6 router advertisements** | Advertise prefixes and DNS to the LAN; track ISP prefix delegation. | radvd, DHCPv6-PD, SLAAC |
 | **DNS filtering** | Recursive resolution, local domains, blocklists and RPZ policies with hot reload. | Unbound |
 | **DNS upstreams** | Eleven presets plus custom LAN resolvers, with DNS-over-TLS support. | Unbound `forward-zone` |
+| **Dynamic DNS** | Keep hostnames pointing at the router's public IPv4/IPv6 (DNS → Dynamic DNS): Cloudflare, DuckDNS or a custom update URL. A provider is called only when the address changed (or once a day); failures back off and raise an alert after three in a row. | `tuxwall-ddns.timer`, `/etc/tuxwall/ddns.json` (root-only) |
 | **Threat feeds** | Subscribe to blocklist and RPZ feeds with automatic refresh. | Unbound, RPZ |
 
 ### Security and visibility
@@ -373,6 +374,7 @@ Most settings are available from the dashboard and are written directly to the u
 | `/etc/suricata/suricata.yaml` | IDS/IPS interfaces and HOME_NET |
 | `/etc/nginx/sites-available/tuxwall` | Dashboard vhost and LAN/VPN access lists |
 | `/etc/tuxwall/tls/`, `/etc/tuxwall/https.json` | Dashboard HTTPS certificates and settings (see [HTTPS for the dashboard](#https-for-the-dashboard)) |
+| `/etc/tuxwall/ddns.json` | Dynamic DNS entries and provider tokens (root:root 0600; the dashboard only shows the last four characters) |
 
 Useful service commands:
 
@@ -383,6 +385,8 @@ sudo systemctl restart kea-dhcp4-server # DHCP
 sudo systemctl restart unbound          # DNS
 sudo systemctl restart radvd            # IPv6 RAs
 ```
+
+**Dynamic DNS** (DNS → Dynamic DNS) runs every 5 minutes from `tuxwall-ddns.timer` and when an interface becomes routable (networkd-dispatcher hook). IPv4 is the WAN address when it is public, otherwise the address Cloudflare's `https://1.1.1.1/cdn-cgi/trace` reports (behind another router or CGNAT); IPv6 is the WAN's own global address, else the router's global address on the LAN (from the delegated prefix) - temporary and deprecated addresses are skipped. Without entries nothing is looked up or sent. Status without secrets: `sudo tuxwall-diag ddns`; one pass by hand: `sudo systemctl start tuxwall-ddns.service`.
 
 For traffic shaping, set the WAN interface and rates from **Bandwidth → Traffic Shaping**, or edit `/etc/tuxwall/sqm.conf` and run:
 

@@ -352,6 +352,10 @@ class Harness:
         mod.SQM_STATS_FILE = os.path.join(s, "sqm-stats.json")
         mod.SQM_TESTS_FILE = os.path.join(s, "sqm-tests.json")
         mod.SQM_OOKLA_ACCEPT_FILE = os.path.join(s, "ookla-acceptance.json")
+        if getattr(mod, "_ddns", None) is not None:      # Dynamic DNS (3.5.3): never the router's files
+            mod._ddns.CONFIG_FILE = os.path.join(s, "ddns.json")
+            mod._ddns.STATE_FILE = os.path.join(s, "ddns-state.json")
+            mod._ddns.LOCK_FILE = os.path.join(s, "ddns.lock")
         os.makedirs(mod.AGENT_API_TOKEN_DIR, exist_ok=True)
         for path, val in ((mod.INTERNAL_TOKEN_FILE, INTERNAL_TOKEN), (mod.CANARY_TOKEN_FILE, CANARY_TOKEN),
                           (mod.AGENT_API_TOKEN_FILE, AGENT_TOKEN)):

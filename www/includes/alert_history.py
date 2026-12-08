@@ -6,7 +6,7 @@ in api_server.py: every active one plus the newest resolved ones) is the
 history. This module turns it into the page's rows:
 
   source      derived from the incident key prefix: plugin:<id>:* -> the
-              plugin, health:* / service:* -> service health, wan:* -> WAN,
+              plugin, health:* / service:* -> service health, wan:* / ddns:* -> WAN,
               canary:* -> honeypot, device:* / devices:* -> device
               monitoring, anything else (disk, memory, firewall, IDS,
               backups, tripwire, ...) -> core.
@@ -57,6 +57,7 @@ _PREFIX_SOURCE = (
     ("health:", "services"),
     ("service:", "services"),
     ("wan:", "wan"),
+    ("ddns:", "wan"),
     ("canary:", "honeypot"),
     ("device:", "devices"),
     ("devices:", "devices"),

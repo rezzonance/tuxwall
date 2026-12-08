@@ -424,6 +424,38 @@ def ookla_timeline_checks(t, html, dash):
     check(".tl-head-r" in css and ".tl-time" in css, "netmap.css: time filter in the card head (no extra row)")
 
 
+def ddns_checks(t, html, dash):
+    """DNS > Dynamic DNS (3.5.3): a subtab + pane on the DNS page (no new stat
+    card, nothing visible on the other panes), admins only, existing table /
+    modal / action-button components, no token ever put back into a field."""
+    ids = t.ids
+    tab = [n for n in t.root.walk() if n.attrs.get("data-dns-pane") == "ddns" and "fw-subtab" in n.cls()]
+    check(len(tab) == 1 and "hidden" in tab[0].attrs and ids.get("dns-subtabs") in tab[0].ancestors(),
+          "DNS: a Dynamic DNS subtab, hidden until the admin role is known")
+    pane = [n for n in t.root.walk() if n.attrs.get("data-dns-pane") == "ddns" and "fw-pane" in n.cls()]
+    check(len(pane) == 1 and "hidden" in pane[0].attrs and ids.get("view-dns") in pane[0].ancestors(),
+          "DNS: one Dynamic DNS pane, hidden by default")
+    p = pane[0] if pane else Node("x", {}, None, 0)
+    inside = lambda i: i in ids and p in ids[i].ancestors()  # noqa: E731
+    check(all(inside(i) for i in ("ddns-table", "ddns-body", "ddns-empty", "ddns-add", "ddns-hint", "ddns-detected")),
+          "Dynamic DNS pane: table, empty note, Add entry, hint, detected address")
+    check(not [n for n in p.walk() if "stat-card" in n.cls()], "Dynamic DNS pane: no stat cards")
+    check([c.tag for c in ids["ddns-table"].walk() if c.tag == "th"] == ["th"] * 6 if "ddns-table" in ids else False,
+          "Dynamic DNS table: provider, hostname, last IP, last update, status, actions")
+    m = ids.get("ddns-modal")
+    check(m is not None and "modal" in m.cls() and "hidden" in m.attrs
+          and any("modal-box" in c.cls() for c in m.walk()), "Dynamic DNS dialog: the shared .modal / .modal-box")
+    check(all(ids.get(i) is not None and ids[i].attrs.get("type") == "password" for i in ("ddns-token", "ddns-pass")),
+          "token / password fields are password inputs")
+    check('ddnsTab.hidden = !isAdmin;' in dash and 'if (pane === "ddns") loadDdns();' in dash,
+          "dashboard.js: Dynamic DNS tab admin-only, loaded when opened")
+    check('val("ddns-token", "");' in dash and 'val("ddns-pass", "");' in dash and 'val("ddns-url", "");' in dash,
+          "dashboard.js: the edit dialog never fills a token / password / URL (blank keeps the stored one)")
+    for route in ("/api/ddns/save", "/api/ddns/delete", "/api/ddns/update"):
+        check('postJSON("%s"' % route in dash, "dashboard.js posts %s" % route)
+    check('actBtn("updates", "Update now"' in dash, "rows use the shared action buttons (Update now / Edit / Delete)")
+
+
 def consistency_checks(t, html):
     nodes = list(t.root.walk())
     # controls
@@ -996,6 +1028,7 @@ def main():
     top_checks(t, html, dash)
     shaping_checks(t, html, dash)
     ookla_timeline_checks(t, html, dash)
+    ddns_checks(t, html, dash)
     consistency_checks(t, html)
 
     print("ui_structure_check: %d passed, %d failed" % (PASS, FAIL))

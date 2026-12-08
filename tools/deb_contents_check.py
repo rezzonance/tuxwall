@@ -82,6 +82,11 @@ REQUIRED = {
     # Kea serves a LAN port that comes up later (3.4.3)
     "./usr/local/sbin/tuxwall-kea-iface": "-rwxr-xr-x",
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-kea-iface": "-rwxr-xr-x",
+    # Dynamic DNS (3.5.3)
+    "./var/www/html/includes/ddns.py": None,
+    "./etc/systemd/system/tuxwall-ddns.service": "-rw-r--r--",
+    "./etc/systemd/system/tuxwall-ddns.timer": "-rw-r--r--",
+    "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-ddns": "-rwxr-xr-x",
     # System > Alerts (3.4.2)
     "./var/www/html/includes/alert_history.py": None,
     "./var/www/html/includes/alert_types.py": None,
@@ -135,6 +140,8 @@ def main(argv):
                                  "/etc/systemd/system/tuxwall-devicewatch-feeds.timer")),
           "conffiles: the device-monitoring units")
     check("/etc/systemd/system/tuxwall-setup@.service" in ctl, "conffiles: the first-boot wizard unit")
+    check(all(u in ctl for u in ("/etc/systemd/system/tuxwall-ddns.service", "/etc/systemd/system/tuxwall-ddns.timer")),
+          "conffiles: the Dynamic DNS units")
     check(all(c.startswith("/etc/") for c in ctl) and all("./" + c.lstrip("/") in entries for c in ctl),
           "every conffile is shipped under /etc")
     print("deb_contents_check: {} passed, {} failed".format(PASS, FAIL))

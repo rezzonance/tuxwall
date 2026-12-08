@@ -1178,6 +1178,28 @@ alerts_json_perms() {       # alerts_json_perms [FILE] [OWNER] -> one status lin
   return 0
 }
 
+# Dynamic DNS settings root-only (3.5.3, like alerts.json in 3.4.3):
+# /etc/tuxwall/ddns.json holds provider tokens / passwords. The API writes
+# it root:root 0600 from the first byte; this sets an existing file (a
+# restore, a hand-made copy) to the same. Content never read. Symlink or
+# missing -> left alone. Never fails the postinst. tools/pkg_scripts_check.py
+# runs it.
+DDNS_JSON=/etc/tuxwall/ddns.json
+ddns_json_perms() {         # ddns_json_perms [FILE] [OWNER] -> one status line, never fails
+  local f=${1:-$DDNS_JSON} owner=${2:-root:root} was
+  if [[ -L $f ]]; then echo "dynamic DNS: $f is a symlink - left alone"; return 0; fi
+  [[ -f $f ]] || { echo "dynamic DNS: no entries yet (written 0600 when saved)"; return 0; }
+  was="$(stat -c '%U:%G %a' "$f" 2>/dev/null || echo '?')"
+  if [[ $was == "${owner} 600" || "$(stat -c '%u:%g %a' "$f" 2>/dev/null)" == "${owner} 600" ]]; then
+    echo "dynamic DNS: $f already $owner 0600"; return 0
+  fi
+  if ! chmod 0600 "$f" 2>/dev/null || ! chown "$owner" "$f" 2>/dev/null; then
+    echo "dynamic DNS: could not set $f to $owner 0600 (was $was)"; return 0
+  fi
+  echo "dynamic DNS: $f set to $owner 0600 (was $was) - the provider tokens are root-only"
+  return 0
+}
+
 # Plugin code belongs to root (3.3.3): /etc/tuxwall/plugins is set to
 # root:root 0755 - it used to be group-writable by tuxwall-agent, so the agent
 # could add, rename or swap plugin directories. Inside each plugin the API's
@@ -1783,7 +1805,8 @@ EOF
     chmod 755 /usr/local/sbin/tuxwall-sshd-listen /usr/local/sbin/tuxwall-wan-rs \
               /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs \
               /usr/local/sbin/tuxwall-kea-iface \
-              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-kea-iface 2>/dev/null || true
+              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-kea-iface \
+              /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-ddns 2>/dev/null || true
     echo "   $(sshd_listen_maintain)"
 
     step 9 "mDNS reflector (Avahi, Music Assistant discovery)"
@@ -1949,6 +1972,9 @@ PY
     systemctl enable tuxwall-blocklist-update.timer >/dev/null 2>&1 || true
     # dashboard certificate: daily renewal/SAN check (harmless without HTTPS)
     systemctl enable --now tuxwall-tls-renew.timer >/dev/null 2>&1 || true
+    # Dynamic DNS (3.5.3): every 5 min; a no-op without entries (nothing is
+    # looked up or sent until one is added under DNS > Dynamic DNS)
+    systemctl enable --now tuxwall-ddns.timer >/dev/null 2>&1 || true
     # Kea lease mirror (client hostnames for WiFi plugins): enable only when
     # this box actually runs Kea DHCP; the unit is a harmless no-op without it.
     if [[ -f /var/lib/kea/kea-leases4.csv ]]; then
@@ -1959,6 +1985,7 @@ PY
     echo "   $(plugins_dir_perms)"
     echo "   $(webroot_dir_perms)"
     echo "   $(alerts_json_perms)"
+    echo "   $(ddns_json_perms)"
     systemctl restart tuxwall.service || true
     echo "   $(vnstat_track_ifaces)"
     echo "   $(vnstat_hourly_days)"

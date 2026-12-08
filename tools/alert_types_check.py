@@ -65,11 +65,15 @@ def plugin(pid, name=None, types=()):
     return {"id": pid, "name": name or pid.title(), "types": list(types)}
 
 
+# types added after 3.4.3 that start as "Dashboard only" (no earlier behaviour to keep)
+NEWER_DASHBOARD_TYPES = ("ddns-failed",)
+
+
 def t_registry():
     reg = T.compose([plugin("zeta", "Zeta APs"), plugin("alpha", "Alpha")])
     ids = [t["id"] for t in reg]
     check(len(ids) == len(set(ids)), "registry ids are unique")
-    for need in ("wan-route", "wan-link", "wan-unstable", "lan-link", "vlan-link", "disk", "memory", "temperature",
+    for need in ("wan-route", "wan-link", "wan-unstable", "ddns-failed", "lan-link", "vlan-link", "disk", "memory", "temperature",
                  "fw-function", "ids-eve-stale", "tripwire-engine", "port-owner", "sshd-wan", "port-conflict",
                  "wan-listener", "aide-stale", "backup-never", "backup-stale", "backup-failed", "backup-usb-failed",
                  "nat-duplicates", "plugin-integrity", "core-other", "service-unbound", "service-kea-dhcp4-server",
@@ -92,8 +96,13 @@ def t_registry():
     check(core[-1] == "core-other", "Other core alerts is the last core row")
     check([t["id"] for t in reg if t["source"] == "plugin:alpha"] == ["plugin:alpha:check-error", "plugin:alpha:other"],
           "a plugin without declarations: check-error + Other")
-    check(all(t["default"] == "push" for t in reg if not t["source"].startswith("plugin:")),
-          "every core/device type defaults to push (its behaviour before 3.4.3)")
+    check(all(t["default"] == "push" for t in reg if not t["source"].startswith("plugin:")
+              and t["id"] not in NEWER_DASHBOARD_TYPES),
+          "every core/device type from before 3.5.3 defaults to push (its behaviour before 3.4.3)")
+    ddns = [t for t in reg if t["id"] == "ddns-failed"]
+    check(len(ddns) == 1 and ddns[0]["default"] == "dashboard" and ddns[0]["source"] == "wan"
+          and ddns[0]["can_off"] and ddns[0]["severities"] == ("warning",),
+          "Dynamic DNS update failed (3.5.3): WAN group, Dashboard only by default, may be Off")
     check(all(t.get("source_label") for t in reg), "every type has a source label")
     check(T.compose([], units=(("x.service", "X", "critical"),))[0]["source"] == "wan"
           and any(t["id"] == "service-x" for t in T.compose([], units=(("x.service", "X", "critical"),))),
@@ -137,7 +146,7 @@ def t_index():
         "health-restarts", "service:unbound.service": "service-unbound",
         "service:unbound-function": "service-unbound-function", "canary:libs": "canary-libs",
         "device:n:abc": "device-new", "device:f:12": "device-finding", "device:q-aa": "device-quarantine",
-        "device:held": "device-held", "device:zz": "",
+        "device:held": "device-held", "device:zz": "", "ddns:failed:0a1b2c3d": "ddns-failed",
         "plugin:openwrt:flapping-client:02:00:00:00:00:01": "plugin:openwrt:flapping-client",
         "plugin:openwrt:flapping-client": "plugin:openwrt:flapping-client",
         "plugin:openwrt:ap-offline:192.0.2.5": "plugin:openwrt:ap-offline",
@@ -254,8 +263,10 @@ def t_api():
         cfg = A._load_alert_config()
         check(cfg == dict(A._alert_config_defaults(), **OLD_ALERTS), "old alerts.json loads unchanged")
         code, v = A.build_alert_types({"username": "boss", "role": "admin"})
-        check(code == 200 and all(r["mode"] == r["default"] == "push" for r in v["types"]),
-              "old alerts.json: every type keeps push")
+        check(code == 200 and all(r["mode"] == r["default"] == "push" for r in v["types"]
+                                  if r["id"] not in NEWER_DASHBOARD_TYPES)
+              and all(r["mode"] == r["default"] == "dashboard" for r in v["types"] if r["id"] in NEWER_DASHBOARD_TYPES),
+              "old alerts.json: every older type keeps push, the newer ones start as Dashboard only")
         check(not [r for r in v["types"] if r["customised"]], "old alerts.json: nothing customised")
         before = json.load(open(A.ALERT_CONFIG_FILE))
         os.chmod(A.ALERT_CONFIG_FILE, 0o644)
