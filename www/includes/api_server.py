@@ -13998,6 +13998,8 @@ ADMIN_GET_PREFIXES = (
     "/api/devices/detectors",
     # Suricata rule suppression (3.3.7): names devices and their addresses
     "/api/security/suricata/suppress",
+    # IPv6 take-over wizard (3.5.3): file contents, unit states, backups
+    "/api/interfaces/ipv6-takeover",
     # Dynamic DNS (3.5.3): hostnames, the public addresses, masked tokens
     "/api/ddns",
 )
@@ -21207,6 +21209,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/api/interfaces", "/api/interfaces/policy", "/api/interfaces/vlans"):
             self._send(*interfaces_get(path, self.path))
 
+        elif path == "/api/interfaces/ipv6-takeover":
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            self._send(*ipv6_takeover_api("job" if (q.get("job") or [""])[0] == "1" else None, {}, identity))
+
         elif path == "/api/system/updates":
             self._send(200, updates_snapshot())
 
@@ -22612,6 +22618,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(*https_post(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
         elif path in ("/api/interfaces/apply", "/api/interfaces/confirm", "/api/interfaces/rollback"):
             self._send(*interfaces_apply(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
+        elif path in ("/api/interfaces/ipv6-takeover/preview", "/api/interfaces/ipv6-takeover/apply",
+                      "/api/interfaces/ipv6-takeover/confirm", "/api/interfaces/ipv6-takeover/rollback",
+                      "/api/interfaces/ipv6-takeover/undo"):
+            self._send(*ipv6_takeover_api(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
 
         elif path == "/api/vlans/policy/delete":
             try:
@@ -25644,6 +25654,53 @@ def interfaces_apply(action, body, identity, session_ip=""):
             # addresses may have changed: dashboard certificate SANs + listeners
             _https_refresh_later("interface " + action)
         return code, res
+    except Exception as exc:
+        return 500, {"ok": False, "error": str(exc)}
+
+
+def ipv6_takeover_api(action, body, identity, session_ip=""):
+    """IPv6 take-over wizard (3.5.3, admin; GET under ADMIN_GET_PREFIXES,
+    POST behind the admin gate; the agent's read-only token has no path here).
+    GET (action None): preview + the running job + Undo; "job": the job only.
+    POST preview (read-only, other choices) | apply (the reviewed plan_hash)
+    | confirm | rollback (the interfaces confirm window: _fw_schedule_revert,
+    60 s, then everything is restored) | undo (restores the backup later)."""
+    try:
+        import assign_apply
+        import ipv6_takeover
+    except Exception as exc:
+        return 503, {"ok": False, "error": "IPv6 take-over module is not installed: %s" % exc}
+    body = body if isinstance(body, dict) else {}
+    user = (identity or {}).get("username", "")
+    try:
+        env = ipv6_takeover.Env()
+        if action == "job":
+            return 200, {"ok": True, "job": ipv6_takeover.job(), "undo": ipv6_takeover.undo_info(env)}
+        if action in (None, "preview"):
+            choice = {"hint": body.get("hint"), "nets": body.get("nets")} if action else None
+            return 200, {"ok": True, "preview": ipv6_takeover.public(ipv6_takeover.analyse(env, choice)),
+                         "job": ipv6_takeover.job(), "undo": ipv6_takeover.undo_info(env),
+                         "pending": assign_apply.pending()}
+        if action == "apply":
+            def schedule(aid, ttl):
+                _fw_schedule_revert("assign:" + aid, "IPv6 take-over " + aid,
+                                    lambda: assign_apply.rollback(aid, "timeout"), ttl)
+            return ipv6_takeover.start(body, env=env, user=user, session_ip=session_ip, schedule=schedule)
+        if action in ("confirm", "rollback"):
+            aid = str(body.get("id") or "")
+            if not aid.startswith("v6to-"):
+                return 400, {"ok": False, "error": "No IPv6 take-over with that id."}
+            p = [x for x in assign_apply.pending() if x["id"] == aid]
+            if p and not p[0].get("confirmable"):
+                return 409, {"ok": False, "error": "The health check is still running; it rolls back by itself on failure."}
+            with _FW_CONFIRM_LOCK:
+                _FW_PENDING.pop("assign:" + aid, None)
+            return assign_apply.confirm(aid) if action == "confirm" else assign_apply.rollback(aid, "manual")
+        if action == "undo":
+            if assign_apply.pending():
+                return 409, {"ok": False, "error": "Another interface change is waiting for confirmation."}
+            return ipv6_takeover.undo(env, user)
+        return 404, {"ok": False, "error": "Not found"}
     except Exception as exc:
         return 500, {"ok": False, "error": str(exc)}
 

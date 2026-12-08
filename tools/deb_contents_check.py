@@ -87,6 +87,7 @@ REQUIRED = {
     "./usr/lib/systemd/system/tuxwall-ipv6-pd.service": "-rw-r--r--",
     "./usr/lib/systemd/system/tuxwall-ipv6-pd.timer": "-rw-r--r--",
     "./var/www/html/includes/ipv6_pd.py": None,
+    "./var/www/html/includes/ipv6_takeover.py": None,   # the take-over wizard (3.5.3)
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-kea-iface": "-rwxr-xr-x",
     # Dynamic DNS (3.5.3)
     "./var/www/html/includes/ddns.py": None,

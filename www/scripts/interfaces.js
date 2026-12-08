@@ -162,7 +162,7 @@
     var nets = state.data.networks || [];
     var cards = [];
     var w = t.wan || {};
-    cards.push('<div class="if-role-card">' + roleChip("wan", "WAN") +
+    cards.push('<div class="if-role-card">' + roleChip("wan", "WAN") + toActions() +
       '<div class="if-role-dev">' + esc(w.device || "unassigned") + "</div>" +
       '<div class="if-role-meta">' + esc(w.mode === "static" ? "Static " + (w.address || "") : "DHCP client") + v6Wan() + "</div></div>");
     nets.forEach(function (n) {
@@ -669,13 +669,14 @@
     if (!box) return;
     if (!state.pending && state.data && (state.data.pending || []).length) {
       var x = state.data.pending[0];
-      state.pending = { id: x.id, after_reboot: x.after_reboot, until: x.expires_in ? Date.now() + x.expires_in * 1000 : 0 };
+      state.pending = { id: x.id, after_reboot: x.after_reboot, until: x.expires_in ? Date.now() + x.expires_in * 1000 : 0, kind: x.kind, confirmable: x.confirmable !== false };
     }
     var pd = state.pending;
     box.hidden = !pd;
     if (!pd) return;
     var left = pd.until ? Math.max(0, Math.round((pd.until - Date.now()) / 1000)) : null;
-    box.innerHTML = "<strong>" + (pd.after_reboot ? "Written for the next reboot." : "Applied — confirm to keep it.") + "</strong> " +
+    if (pd.kind === "ipv6-takeover" && !pd.confirmable) { box.innerHTML = "<strong>IPv6 take-over: health check running…</strong>"; return; }
+    box.innerHTML = "<strong>" + (pd.after_reboot ? "Written for the next reboot." : pd.kind === "ipv6-takeover" ? "IPv6 take-over applied — confirm to keep it." : "Applied — confirm to keep it.") + "</strong> " +
       (left != null ? '<span class="if-count">' + left + " s left before automatic roll back.</span> " : "") +
       (pd.after_reboot ? "" : '<button type="button" class="btn btn-primary btn-sm" id="if-confirm">Confirm (keep)</button> ') +
       '<button type="button" class="btn btn-sm" id="if-rollback">Roll back now</button>';
@@ -968,8 +969,171 @@
       .then(function () { state.loading = false; });
   }
 
+  /* ------------------------------------------------------------ IPv6 take-over wizard (3.5.3) */
+  var TO = { res: null, job: null, id: "", poll: 0, tick: 0, busy: false };
+  function toAdmin() { var a = window.twAgent; return !(a && a.isAdmin) || a.isAdmin(); }
+  function toActions() {
+    var s = v6();
+    if (!state.data || !state.data.ipv6 || !toAdmin()) return "";
+    if (s.managed === "outside") return '<a href="#" role="button" class="if-v6to-link" id="if-v6to-open" title="IPv6 is managed outside TuxWall: move this hand-made setup to TuxWall (preview first; nothing changes until you apply)">Take over…</a>';
+    if (s.takeover && s.takeover.available) return '<a href="#" role="button" class="if-v6to-link" id="if-v6to-undo" title="Restore the IPv6 setup from before the take-over (its backup)">Undo take-over</a>';
+    return "";
+  }
+  function toModal() {
+    var m = $("#if-v6to-modal");
+    if (m) return m;
+    m = document.createElement("div");
+    m.className = "modal"; m.id = "if-v6to-modal"; m.hidden = true;
+    m.innerHTML = '<div class="modal-box modal-m" role="dialog" aria-modal="true" aria-labelledby="if-v6to-title">' +
+      '<button type="button" class="modal-close" id="if-v6to-close" aria-label="Close">&times;</button>' +
+      '<h3 id="if-v6to-title">Take over IPv6 prefix delegation</h3>' +
+      '<div class="modal-body if-v6to" id="if-v6to-body" aria-live="polite"></div><div class="modal-actions" id="if-v6to-actions"></div></div>';
+    view.appendChild(m);
+    return m;
+  }
+  function toOpen() {
+    var m = toModal();
+    TO.res = null; TO.job = null; TO.id = "";
+    m.hidden = false; toRender();
+    getJSON("/api/interfaces/ipv6-takeover").then(function (r) { TO.res = r.preview || r; toRender(); })
+      .catch(function (e) { TO.res = { refusals: ["Could not load the preview: " + e.message] }; toRender(); });
+  }
+  function toClose() {
+    if (TO.id && TO.job && /applying|checking|confirm|reverting/.test(TO.job.phase)) return;  // stays until settled
+    var m = $("#if-v6to-modal"); if (m) m.hidden = true;
+    clearInterval(TO.poll); TO.poll = 0; clearInterval(TO.tick); TO.tick = 0;
+    if (TO.id) { TO.id = ""; load(true); }
+  }
+  function toChoice() {
+    var hint = $("#if-v6to-hint"), nets = $$(".if-v6to-net");
+    return { hint: hint ? hint.value : "60", nets: nets.filter(function (c) { return c.checked; }).map(function (c) { return c.value; }) };
+  }
+  function toPreview() {
+    var c = toChoice();
+    postJSON("/api/interfaces/ipv6-takeover/preview", c).then(function (r) { TO.res = r.preview || r; toRender(); });
+  }
+  function toList(cls, title, items, hot) {
+    return items && items.length ? '<div class="' + cls + '"><h3>' + esc(title) + "</h3><ul>" + items.map(function (x) {
+      return '<li class="' + (hot ? "hot" : "") + '">' + esc(x) + "</li>"; }).join("") + "</ul></div>" : "";
+  }
+  function toRender() {
+    var body = $("#if-v6to-body"), act = $("#if-v6to-actions");
+    if (!body) return;
+    var p = TO.res, j = TO.job, h = [], a = [];
+    var close = '<button type="button" class="btn btn-sm" id="if-v6to-cancel">Close</button>';
+    if (TO.id && j) {
+      var lbl = { applying: "Applying…", checking: "Checking IPv6, IPv4 and DNS…", confirm: "Health check passed — confirm to keep it.",
+        done: "Done: IPv6 is now managed by TuxWall.", reverting: "Restoring the backup…", reverted: "Rolled back: the previous setup is restored.",
+        failed: "Stopped before anything was written." }[j.phase] || j.phase;
+      h.push('<p class="' + (/reverted|failed/.test(j.phase) ? "if-plan-errs" : j.phase === "done" ? "if-plan-none" : "") + '"><strong>' + esc(lbl) + "</strong>" +
+        (j.phase === "confirm" ? ' <span class="if-count" id="if-v6to-left"></span>' : "") + "</p>");
+      if (j.error) h.push('<p class="if-sub">' + esc(j.error) + "</p>");
+      if ((j.health || []).length) {
+        h.push('<div class="if-vals"><h3>Health check</h3><ul>' + j.health.map(function (c) {
+          return '<li class="if-val ' + (c.ok ? "ok" : "bad") + '"><span class="if-val-st">' + (c.ok ? "passed" : "FAILED") + "</span> " + esc(c.check) +
+            (c.detail ? ' <span class="if-sub">' + esc(c.detail) + "</span>" : "") + "</li>"; }).join("") + "</ul></div>");
+      }
+      if (j.restore) h.push('<p class="if-sub">Restore check: ' + esc(j.restore.ok ? "every file byte-identical to the backup, units as before" :
+        "problems: " + (j.restore.verify || []).concat(j.restore.restore_errors || []).join("; ")) + (j.restore.backup ? " · backup " + j.restore.backup : "") + "</p>");
+      if (j.backup && !j.restore) h.push('<p class="if-sub">Backup: <code>' + esc(j.backup) + "</code></p>");
+      h.push('<details class="if-diff"><summary>Log</summary><pre class="if-diff-pre">' + esc((j.log || []).map(function (l) { return l.msg; }).join("\n")) + "</pre></details>");
+      if (j.phase === "confirm") a.push('<button type="button" class="btn btn-sm" id="if-v6to-rollback">Roll back now</button><button type="button" class="btn btn-primary btn-sm" id="if-v6to-confirm">Confirm (keep)</button>');
+      else if (!/applying|checking|reverting/.test(j.phase)) a.push(close);
+    } else if (!p) {
+      h.push('<p class="muted">Checking this router…</p>');
+    } else if (p.message && !(p.items || []).length) {
+      h.push('<p>' + esc(p.message) + "</p>"); a.push(close);
+    } else {
+      h.push('<p class="if-sub">IPv6 on this router is set up by hand. The wizard moves it to TuxWall\'s own setup (systemd-networkd prefix delegation, radvd, the DNS access list) and changes only the lines below. ' +
+        '<span class="if-v6to-help" tabindex="0" title="' + esc(p.supported || "") + '">Supported setups</span></p>');
+      h.push(toList("if-plan-errs", "Can't take over yet — remove these by hand first", p.refusals));
+      h.push(toList("if-plan-warn", "Before you start", [p.warning].filter(Boolean), true).replace("</ul>", (p.notes || []).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") +
+        "<li>Everything is backed up first; a health check runs and you confirm within 60 s, otherwise everything is restored. Undo stays available later.</li></ul>"));
+      if ((p.items || []).length) {
+        h.push("<h3>Found (" + p.items.length + ")</h3><ol class=\"if-steps\">" + p.items.map(function (it, k) {
+          return '<li class="if-step"><div class="if-step-head"><span class="if-step-n">' + (k + 1) + "</span><strong>" + esc(it.title) + "</strong></div>" +
+            '<ul class="if-list">' + (it.changes || []).map(function (x) { return "<li>" + esc(x) + "</li>"; }).join("") + "</ul></li>";
+        }).join("") + "</ol>");
+      }
+      if (p.choice && (p.nets || []).length) {
+        var hints = (p.hints || []).map(function (o) { return '<option value="' + esc(o.id) + '"' + (o.id === p.choice.hint ? " selected" : "") + ">" + esc(o.label) + "</option>"; }).join("");
+        h.push('<div class="if-ed-card if-v6to-opts">' + field("Prefix size to ask the ISP for", '<select class="tw-select if-in" id="if-v6to-hint">' + hints + "</select>") +
+          '<p class="if-sub">/60 (16 networks) is the default and /56 gives 256; asking for a larger prefix may get a NEW prefix from the ISP. “Keep current size” sends no hint: the least disruptive, the prefix normally stays the same.' +
+          (p.delegated && p.delegated.length ? " Delegated now: " + esc(p.delegated.map(function (d) { return "/" + d.split("/")[1]; }).join(", ")) + "." : "") + "</p>" +
+          '<div class="if-f"><span>Networks that get IPv6 PD + ULA</span><div class="if-v6to-nets">' + p.nets.map(function (n) {
+            return '<label class="if-chk"><input type="checkbox" class="tw-check if-v6to-net" value="' + esc(n.id) + '"' + (p.choice.nets.indexOf(n.id) >= 0 ? " checked" : "") + "> " +
+              esc(n.name) + ' <span class="if-sub">' + esc(n.device) + (n.global.length ? " · global IPv6 now" : "") + "</span></label>"; }).join("") + "</div></div></div>");
+      }
+      h.push(toList("if-plan-errs", "Fix these first", p.errors));
+      if ((p.writes || []).length && !(p.refusals || []).length) {
+        h.push('<div class="if-diffs"><h3>File changes in apply order</h3>' + p.writes.map(function (f) {
+          var add = 0, del = 0;
+          String(f.diff || "").split("\n").forEach(function (l) { if (l[0] === "+" && l.slice(0, 3) !== "+++") add++; else if (l[0] === "-" && l.slice(0, 3) !== "---") del++; });
+          return '<details class="if-diff"><summary><code>' + esc(f.path) + '</code> <span class="if-sub">' + esc(f.kind) + '</span> <span class="if-add">+' + add + '</span> <span class="if-del">−' + del + "</span></summary>" + diffHTML(f.diff) + "</details>";
+        }).join("") + "</div>");
+      }
+      a.push('<button type="button" class="btn btn-sm" id="if-v6to-cancel">Cancel</button>');
+      a.push('<button type="button" class="btn btn-primary btn-sm" id="if-v6to-apply"' + (p.ok ? "" : " disabled") + ">Take over</button>");
+    }
+    body.innerHTML = h.join("");
+    act.innerHTML = a.join("");
+    toCount();
+  }
+  function toCount() {
+    var el = $("#if-v6to-left"), j = TO.job;
+    if (el && j && j.until) el.textContent = Math.max(0, Math.round((j.until - Date.now()) / 1000)) + " s left before automatic roll back.";
+  }
+  function toPoll() {
+    getJSON("/api/interfaces/ipv6-takeover?job=1").then(function (r) {
+      var j = r.job || {};
+      if (j.id !== TO.id) return;
+      if (j.phase === "confirm" && j.expires_in != null && !(TO.job && TO.job.until)) j.until = Date.now() + j.expires_in * 1000;
+      else if (TO.job && TO.job.until) j.until = TO.job.until;
+      TO.job = j; toRender();
+      if (!/applying|checking|confirm|reverting/.test(j.phase)) { clearInterval(TO.poll); TO.poll = 0; }
+    });
+  }
+  function toApply() {
+    var p = TO.res; if (!p || !p.ok || TO.busy) return;
+    var c = toChoice(); c.plan_hash = p.plan_hash;
+    TO.busy = true;
+    postJSON("/api/interfaces/ipv6-takeover/apply", c).then(function (r) {
+      TO.busy = false;
+      if (!r.ok) { p.errors = [r.error || ("HTTP " + r.__status)]; p.ok = false; toRender(); if (r.plan_hash) toPreview(); return; }
+      TO.id = r.id; TO.job = { id: r.id, phase: "applying", log: [{ msg: r.message }] }; toRender();
+      TO.poll = setInterval(toPoll, 1500);
+      TO.tick = setInterval(toCount, 1000);
+    });
+  }
+  function toDecide(kind) {
+    postJSON("/api/interfaces/ipv6-takeover/" + kind, { id: TO.id }).then(function (r) {
+      if (!r.ok && r.__status !== 200) setStatus(r.error || "Failed", true);
+      toPoll();
+    });
+  }
+  function toUndo() {
+    var go = window.twConfirm ? window.twConfirm("Undo the IPv6 take-over?\n\nEvery file the take-over changed is restored from its backup and the sync-ipv6-pd timer is switched on again; a few seconds without global IPv6, IPv4 is not affected.") : Promise.resolve(true);
+    Promise.resolve(go).then(function (ok) {
+      if (!ok) return;
+      setStatus("Undoing the IPv6 take-over…");
+      postJSON("/api/interfaces/ipv6-takeover/undo", {}).then(function (r) {
+        setStatus(r.ok ? "IPv6 take-over undone: the previous setup is back (checked byte-identical)." : (r.error || "Undo failed") +
+          (r.verify && r.verify.length ? " " + r.verify.join("; ") : ""), !r.ok);
+        load(true);
+      });
+    });
+  }
+
   /* ------------------------------------------------------------ events */
   view.addEventListener("click", function (e) {
+    if (e.target.id === "if-v6to-modal") { toClose(); return; }
+    var tb = e.target.closest("#if-v6to-open, #if-v6to-undo, #if-v6to-close, #if-v6to-cancel, #if-v6to-apply, #if-v6to-confirm, #if-v6to-rollback");
+    if (tb) {
+      e.preventDefault();
+      ({ "if-v6to-open": toOpen, "if-v6to-undo": toUndo, "if-v6to-close": toClose, "if-v6to-cancel": toClose, "if-v6to-apply": toApply,
+        "if-v6to-confirm": function () { toDecide("confirm"); }, "if-v6to-rollback": function () { toDecide("rollback"); } })[tb.id]();
+      return;
+    }
     var tab = e.target.closest(".fw-subtab[data-if-pane]");
     if (tab) {
       $$(".fw-subtab[data-if-pane]").forEach(function (t) {
@@ -1026,6 +1190,7 @@
 
   function onField(e) {
     var el = e.target;
+    if (el.id === "if-v6to-hint" || (el.classList && el.classList.contains("if-v6to-net"))) { toPreview(); return; }
     if (el.id === "if-cell-sel" && state.sel) {
       setCell(state.sel.r, state.sel.c, el.value); renderPolicy(); renderPolicyBar(); return;
     }
@@ -1049,6 +1214,7 @@
   }, true);
 
   view.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && $("#if-v6to-modal") && !$("#if-v6to-modal").hidden) { toClose(); return; }
     var cell = e.target.closest && e.target.closest(".if-mx-cell");
     if (!cell || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();

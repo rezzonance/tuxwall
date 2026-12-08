@@ -70,6 +70,9 @@ Severity order: no-internet > dns-dead > dhcp-fail > dashboard-down > slow > wir
 - sync-ipv6-pd is an optional local helper (not part of TuxWall). Only if `systemctl status sync-ipv6-pd` finds the unit:
   prefix rotated -> the owner runs `sudo systemctl start sync-ipv6-pd`. Without it the LAN prefix
   comes from the netplan/networkd config (DHCPv6-PD in networkd, or a static prefix) - check `ip -6 addr` on the LAN.
+- `sudo tuxwall-diag ipv6`: TuxWall-managed or "managed outside" (reasons) and the take-over wizard's preview. Moving a
+  hand-made setup to TuxWall is the owner's job (Interfaces -> WAN card -> "Take over..."; "Undo take-over" later) -
+  never edit those files yourself; suggest it to the owner instead.
 
 ## WireGuard
 - `sudo tuxwall-diag wg`: handshake < 3 min = connected. No handshake: UDP 51820 allowed on the WAN? WAN IP changed (client endpoint stale)?

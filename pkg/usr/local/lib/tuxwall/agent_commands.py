@@ -71,6 +71,7 @@ DIAG_SUBS = (
     ("wg", "wg show (no private keys)"),
     ("sockets", "listening TCP/UDP sockets with their processes (ss -lntup)"),
     ("ddns", "Dynamic DNS: entries, detected addresses, last updates and errors (no tokens), its timer + journal"),
+    ("ipv6", "IPv6 prefix delegation: TuxWall or managed outside (reasons), per network, the take-over preview"),
     ("boot", "this boot's warnings and errors, failed units"),
 )
 LOG_SUBS = ("kea", "boot")   # + service: accept -n N (1..MAX_LINES)

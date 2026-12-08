@@ -144,7 +144,30 @@ def _run_actions(acts, runner, undo=False):
 def pending():
     with _lock:
         return [{"id": k, "expires_in": max(0, int(v["expires"] - time.time())) if v["expires"] else None,
-                 "after_reboot": v["after_reboot"], "user": v["user"]} for k, v in _pending.items()]
+                 "after_reboot": v["after_reboot"], "user": v["user"], "kind": v.get("kind") or "interfaces",
+                 "confirmable": v.get("confirmable", True)} for k, v in _pending.items()]
+
+
+# Other changes that share the confirm window (the IPv6 take-over wizard,
+# ipv6_takeover): one pending change at a time; the entry brings its own
+# "on_confirm" / "restore" and is "confirmable" only after its health check.
+def register(aid, entry):
+    with _lock:
+        if _pending:
+            return False
+        _pending[aid] = entry
+        return True
+
+
+def update(aid, **kw):
+    with _lock:
+        if aid in _pending:
+            _pending[aid].update(kw)
+
+
+def unregister(aid):
+    with _lock:
+        _pending.pop(aid, None)
 
 
 def apply(body, session_ip="", user="", root="", runner=None, schedule=None, ttl=CONFIRM_S, raw=None,
@@ -226,11 +249,16 @@ def apply(body, session_ip="", user="", root="", runner=None, schedule=None, ttl
 
 def confirm(aid, root=""):
     with _lock:
+        p = _pending.get(aid)
+        if p and p.get("confirmable") is False:
+            return 409, {"ok": False, "error": "The health check is still running; it rolls back by itself on failure."}
         p = _pending.pop(aid, None)
     if not p:
         return 404, {"ok": False, "error": "No pending interface change with that id (it may have rolled back)."}
     if p.get("timer"):
         p["timer"].cancel()
+    if p.get("on_confirm"):
+        return p["on_confirm"]()
     _audit(p["root"], {"event": "confirmed", "id": aid})
     return 200, {"ok": True, "id": aid, "confirmed": True}
 
@@ -239,11 +267,16 @@ def rollback(aid=None, reason="manual", root=None):
     with _lock:
         if aid is None and _pending:
             aid = next(iter(_pending))
+        p = _pending.get(aid) if aid else None
+        if p and p.get("confirmable") is False:
+            return 409, {"ok": False, "error": "The health check is still running; it rolls back by itself on failure."}
         p = _pending.pop(aid, None) if aid else None
     if not p:
         return 404, {"ok": False, "error": "Nothing to roll back."}
     if p.get("timer"):
         p["timer"].cancel()
+    if p.get("restore"):
+        return p["restore"](reason)
     errs = _restore(p["root"], p["sdir"], p["manifest"])
     log, _ = ([], True) if p["after_reboot"] else _run_actions(p["actions"], p["runner"], undo=True)
     _audit(p["root"], {"event": "rolled-back", "id": aid, "reason": reason, "restore_errors": errs, "log": log})

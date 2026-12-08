@@ -194,6 +194,10 @@ READ_ONLY = {
     # ipv6_pd.foreign (3.5.3): a hand-made prefix-delegation helper is only looked for, never written
     "/usr/local/sbin/sync-ipv6-pd.sh", "/usr/local/bin/sync-ipv6-pd.sh",
     "/usr/lib/systemd/system/sync-ipv6-pd.timer",
+    # ipv6_takeover (3.5.3): places that might also run the sync-ipv6-pd helper, only read (refuse when found);
+    # unit dirs only searched for sync-ipv6-pd units (systemctl disable/enable is done by PID 1, not the sandbox)
+    "/etc/crontab", "/etc/cron.hourly", "/etc/cron.daily", "/etc/NetworkManager/dispatcher.d", "/etc/rc.local",
+    "/etc/dhcp/dhclient-exit-hooks.d", "/usr/lib/networkd-dispatcher", "/usr/lib/systemd/system",
 }
 
 PASS = FAIL = 0

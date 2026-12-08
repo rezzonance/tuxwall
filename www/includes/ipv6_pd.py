@@ -44,6 +44,7 @@ DROPIN = "60-tuxwall-ipv6.conf"
 UNBOUND_INC = "/etc/unbound/unbound.conf.d/tuxwall-ipv6-pd.conf"
 UNBOUND_MAIN = "/etc/unbound/unbound.conf"
 STATE_FILE = "/var/lib/tuxwall/ipv6-pd.json"
+TAKEOVER_STATE = "/var/lib/tuxwall/ipv6-takeover/state.json"   # ipv6_takeover (the wizard)
 RECORD = "/etc/tuxwall/interfaces.json"
 PROFILE = "/etc/tuxwall/install-profile.json"
 NETPLAN_DIR = "/etc/netplan"
@@ -323,12 +324,29 @@ def ula_net(eff_entry, lan_if):
 
 # ---------------------------------------------------------------- outside TuxWall
 
+def helper_retired(root=""):
+    """The take-over wizard disabled the sync-ipv6-pd helper (its files stay
+    on disk) and nothing enabled its units again."""
+    st = _read_json(_p(root, TAKEOVER_STATE))
+    if not isinstance(st, dict) or st.get("status") not in ("pending", "done"):
+        return False
+    try:
+        for d in os.listdir(_p(root, "/etc/systemd/system")):
+            if d.endswith(".wants") and os.path.isdir(_p(root, "/etc/systemd/system/" + d)) and any(n.startswith("sync-ipv6-pd.")
+                                            for n in os.listdir(_p(root, "/etc/systemd/system/" + d))):
+                return False
+    except OSError:
+        pass
+    return True
+
+
 def foreign(root="", procs=None):
     """Reasons this router's IPv6 delegation is managed outside TuxWall
     ([] = TuxWall may manage it)."""
     reasons = []
+    retired = helper_retired(root)
     for f in FOREIGN_FILES:
-        if os.path.exists(_p(root, f)):
+        if os.path.exists(_p(root, f)) and not retired:
             reasons.append("%s exists (a hand-made prefix-delegation helper)" % f)
     base = _p(root, NETWORKD_DIR)
     files = []
@@ -478,10 +496,10 @@ def radvd_edit(text, dev, mode, ula, rdnss):
         explicit_pfx.append(str(ula))
     if mode == "pd":
         add += _auto_text(ula, [p for p in explicit_pfx if p != "::/64"])
-    if rdnss and not re.search(r"^\s*RDNSS\s", body, re.M):
+    if rdnss and not re.search(r"^\s*RDNSS\s", body, re.M | re.I):
         add += "    RDNSS %s { };\n" % rdnss
     if add:
-        rd = re.search(r"^[ \t]*(RDNSS|DNSSL|route|clients|abro)\b", body, re.M)
+        rd = re.search(r"^[ \t]*(RDNSS|DNSSL|route|clients|abro)\b", body, re.M | re.I)
         at = rd.start() if rd else len(body.rstrip(" \t"))
         if not rd and not body[:at].endswith("\n"):
             add = "\n" + add

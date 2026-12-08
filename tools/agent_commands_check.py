@@ -101,7 +101,7 @@ def t_generated():
     have = {c.argv[2] for c in cmds if c.argv[:2] == (ac.SYSTEMCTL, "restart")}
     check(have == need, "restart lines: %s" % sorted(have ^ need))
     subs = {c.argv[1] for c in diag}
-    check(subs == {"health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "boot",
+    check(subs == {"health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6", "boot",
                    "service"}, "every tuxwall-diag subcommand listed (%s)" % sorted(subs))
     units = ac.service_units()
     import core_services

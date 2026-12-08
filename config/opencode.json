@@ -335,6 +335,16 @@
     },
     {
       "action": "shell",
+      "resource": "sudo tuxwall-diag ipv6",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag ipv6",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
       "resource": "sudo tuxwall-diag boot",
       "effect": "allow"
     },

@@ -2,7 +2,7 @@
 """tuxwall-diag - read-only router diagnostics for the AI assistant (3.4.2).
 
     sudo tuxwall-diag health | nat | kea | unbound | leases | network |
-                      firewall | wg | sockets | ddns | boot [-n N]
+                      firewall | wg | sockets | ddns | ipv6 | boot [-n N]
     sudo tuxwall-diag service <unit> [-n N]
 
 Fixed subcommands only: no paths, no free arguments. -n N (1..500, default
@@ -42,8 +42,8 @@ MAX_FILE = 256 * 1024
 RUN_TIMEOUT = 20
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SYSTEMD_PAGER": "", "SYSTEMD_COLORS": "0",
        "SYSTEMD_LESS": "", "PAGER": "cat"}
-SUBS = ("health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "boot",
-        "service")
+SUBS = ("health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6",
+        "boot", "service")
 LOG_SUBS = ("kea", "boot", "service")
 KEA_CONF = "/etc/kea/kea-dhcp4.conf"
 KEA_LOG = "/var/log/kea/kea-dhcp4.log"
@@ -623,6 +623,47 @@ def sub_ddns(o, n):
     o.cmd(["journalctl", "-u", "tuxwall-ddns.service", "-n", str(min(n, 30)), "--no-pager", "-o", "short-iso"])
 
 
+def sub_ipv6(o, _n):
+    """IPv6 prefix delegation: who manages it (TuxWall or "outside": the
+    detection reasons), the delegation per network, and what the take-over
+    wizard would change or why it refuses. Read only: the wizard itself runs
+    from the dashboard (admin), never from here."""
+    _path_add()
+    try:
+        import ipv6_pd
+        import ipv6_takeover
+        st = ipv6_pd.status(ipv6_pd.load_record())
+        o.h("IPv6 delegation: managed %s" % st["managed"])
+        for r in st.get("reasons") or []:
+            o.line("outside TuxWall: %s" % r)
+        for d in st.get("delegated") or []:
+            o.line("delegated %s (valid %ss, preferred %ss)" % (d["prefix"], d["valid_s"], d["preferred_s"]))
+        for nid, x in sorted((st.get("nets") or {}).items()):
+            o.line("%-6s %-10s mode=%s state=%s global=%s ula=%s" % (nid, x["device"], x["mode"], x["state"],
+                                                                   ",".join(x["prefixes"]) or "-", x["ula"] or "-"))
+        for n in st.get("notices") or []:
+            o.line("notice: %s" % n)
+        res = ipv6_takeover.analyse(ipv6_takeover.Env())
+        o.h("take-over wizard (preview only; owner-initiated in the dashboard)")
+        if res.get("message"):
+            o.line(res["message"])
+        for it in res.get("items") or []:
+            o.line("item: %s" % it["title"])
+            for c in it["changes"]:
+                o.line("  - %s" % c)
+        for r in res.get("refusals") or []:
+            o.line("REFUSED: %s" % r)
+        for e in res.get("errors") or []:
+            o.line("choice error: %s" % e)
+        u = ipv6_takeover.undo_info(ipv6_takeover.Env())
+        o.line("take-over state: %s%s" % (u["status"] or "never run", " (Undo available, backup %s)" % u["backup"]
+                                          if u["available"] else ""))
+    except Exception as exc:          # noqa: BLE001
+        o.line("ipv6 modules unavailable: %r" % exc)
+    o.cmd(["systemctl", "list-timers", "tuxwall-ipv6-pd.timer", "sync-ipv6-pd.timer", "--no-pager", "--all"])
+    o.cmd(["ip", "-6", "route", "show", "default"])
+
+
 def sub_boot(o, n):
     o.cmd(["uptime"])
     o.cmd(["systemctl", "--failed", "--no-pager"])
@@ -661,7 +702,7 @@ def sub_health(o, _n):
 
 HANDLERS = {"nat": sub_nat, "firewall": sub_firewall, "kea": sub_kea, "unbound": sub_unbound,
             "leases": sub_leases, "network": sub_network, "wg": sub_wg, "sockets": sub_sockets,
-            "ddns": sub_ddns, "boot": sub_boot, "health": sub_health}
+            "ddns": sub_ddns, "ipv6": sub_ipv6, "boot": sub_boot, "health": sub_health}
 
 
 def main(argv):

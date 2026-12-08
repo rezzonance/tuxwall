@@ -244,3 +244,13 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-roles { gap: 14px; }
 @media (max-width: 760px) { .if-roles { gap: 8px; } }
 @media (max-width: 420px) { .if-roles { gap: 6px; } }
+/* IPv6 take-over wizard (3.5.3): inline action on the WAN card + the dialog */
+.if-v6to-link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.if-v6to-link:hover, .if-v6to-link:focus-visible { text-decoration-style: solid; }
+.if-role-card:has(> .if-v6to-link) { position: relative; }
+.if-role-card > .if-v6to-link { position: absolute; top: 12px; right: 14px; font-size: .8rem; line-height: 1.3; }
+.if-v6to h3 { font-size: .92rem; margin: 6px 0 6px; }
+.if-v6to p { margin: 0; }
+.if-v6to-help { text-decoration: underline dotted; cursor: help; white-space: nowrap; }
+.if-v6to-opts { display: grid; gap: 8px; }
+.if-v6to-nets { display: flex; flex-wrap: wrap; gap: 6px 16px; }

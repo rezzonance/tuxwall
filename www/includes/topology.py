@@ -984,6 +984,11 @@ def interfaces_view():
         v6 = ipv6_pd.status(t)
     except Exception as exc:
         v6 = {"ok": False, "error": str(exc)}
+    try:
+        import ipv6_takeover   # "Undo take-over" while its backup exists (reads one small file)
+        v6["takeover"] = ipv6_takeover.undo_info(ipv6_takeover.Env())
+    except Exception:
+        pass
     return {"ok": True, "source": "file" if has_file() else "detected", "path": CONF,
             "apply_locked": apply_locked(t),
             "topology": t, "networks": networks(t), "inventory": inv,
