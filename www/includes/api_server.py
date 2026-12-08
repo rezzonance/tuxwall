@@ -3867,7 +3867,7 @@ def _registration_fields(data):
 
 def community_reporting_status():
     """Is this install's key registered, and approved by the tuxwall.org
-    admin (pending keys report at low weight)? Pure lookup - nothing is
+    admin (pending keys' reports are not published)? Pure lookup - nothing is
     reported or registered by this call."""
     key = _reporting_key()
     out = {"ok": True, "registered": False, "status": "unknown", "approved": False}
@@ -3886,7 +3886,7 @@ def community_reporting_status():
 
 def community_reporting_register():
     """Register this install's key with tuxwall.org (it stays pending -
-    low weight - until the tuxwall.org admin approves it). Sends ONLY the
+    unpublished - until the tuxwall.org admin approves it). Sends ONLY the
     key and the version."""
     key = _reporting_key()
     try:

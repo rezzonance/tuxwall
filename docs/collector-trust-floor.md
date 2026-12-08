@@ -17,9 +17,9 @@ A reporter key is one of:
 
 | Status | Meaning |
 |---|---|
-| `pending` | New key (from `POST /register` or its first report). Reports are stored and published, at **low** only. Never counts toward medium+. |
+| `pending` | New key (from `POST /register` or its first report). Reports are stored (admin view: low) but **never published**. Never counts toward anything public. |
 | `approved` | An admin vouched for it (`tuxwall-collector-admin approve`). Full weight at once. |
-| `revoked` | Refused at ingest; never counts. Final (cannot be re-approved). |
+| `revoked` | Refused at ingest; never counts. Its IPs leave the public list at once. Final (cannot be re-approved). |
 
 Severity is computed from **approved evidence only**:
 
@@ -38,6 +38,27 @@ The thresholds and the deception-only publication gate are the same as
 before; what changed is who counts as trusted, and that a pending key's hits
 or evidence can no longer lift an approved report (e.g. an approved
 1-hit canary report stays medium even if a pending key claims 100000 hits).
+
+## Publication rule (2026-12-08 audit, F1/F6)
+
+Before 2026-12-08 the publication gate was "canary/honeypot evidence from
+any key". Keys auto-register on their first `/report` and `source` is
+self-reported, so anyone could put any non-protected global IP (e.g.
+GitHub's) on `/lists/community-bans.txt` - the list the site tells third
+parties to block - at low, within a minute (reproduced on a copy).
+
+Now an IP is **published** only with canary/honeypot evidence from an
+**approved** key and an approved report inside the 90-day retention
+(`is_published`). Everything public counts approved keys only: the lists
+(`/lists/community-bans.txt`, `/api/public/bans`), `/bans`, `/ip/` cards
+and `/api/public/bans/<ip>` (an unpublished IP answers `reported: false`,
+with no reason, sources or Suricata evidence), `/api/public/stats`
+(published IPs, approved reporters). Report-card reason text and Suricata
+evidence are only written by approved keys. Every published IP is
+therefore medium or above, and the lists default to `severity=medium`
+(`all` / `low` return the same rows). Pending keys' reports stay in the DB
+for the admin (`/api/admin/bans` shows them at low) and count the moment
+the key is approved. Checked by `tools/collector_severity_check.py`.
 
 `top_bans(tier=...)` uses the same rule in SQL (`_severity_rank_sql`), so the
 public tier filters always agree with the feed (checked by
@@ -129,8 +150,10 @@ nginx access log records query strings that carry a key.
 ## Residual risk
 
 An approved install that turns hostile can still put single-reporter
-mediums on the feed until it is revoked; the protected ranges, each
-install's own never-ban list and per-key limits remain the backstop.
+mediums on the feed until it is revoked (revoking removes them from the
+lists at once; installs in Automatic mode keep their local 90-day bans
+until expiry); the protected ranges, each install's own never-ban list and
+per-key limits remain the backstop.
 
 ## History: 7-day floor (2026-11-12)
 

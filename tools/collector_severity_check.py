@@ -101,8 +101,10 @@ store = col.Store(os.path.join(tmp, "reports.db"))
 now = time.time()
 
 
-def sev_of(ip, st=None):
-    for b in (st or store).top_bans(limit=100000):
+def sev_of(ip, st=None, public=True):
+    """Severity on the public list (None = not published), or in the admin
+    view with public=False."""
+    for b in (st or store).top_bans(limit=100000, public=public):
         if b["ip"] == ip:
             return b["severity"]
     return None
@@ -124,14 +126,16 @@ def status_of(key, st=None):
 print("Trust model: admin approval (scratch database)")
 store.ingest("new-key-aaaaaaaaaaaaaa", "203.0.113.10", 1, "ssh login", "canary", "ssh", now)
 check(status_of("new-key-aaaaaaaaaaaaaa") == "pending", "unknown key auto-registers as pending")
-check(sev_of("203.0.113.10") == LOW, "pending key + canary claim -> low (not enforced)")
+check(sev_of("203.0.113.10") is None and sev_of("203.0.113.10", public=False) == LOW,
+      "pending key + canary claim -> not published (admin view: low)")
 check(all(b["ip"] != "203.0.113.10" for b in store.top_bans(min_severity=1, limit=100000)),
       "pending key's IP absent from the medium+ feed installs enforce")
 for i in range(10):
     store.ingest("sybil-key-%02d-xxxxxxxx" % i, "203.0.113.20", 5000, "spray", "canary", "ssh", now)
-check(sev_of("203.0.113.20") == LOW, "10 pending keys, 5000 hits each -> still low")
+check(sev_of("203.0.113.20") is None and sev_of("203.0.113.20", public=False) == LOW,
+      "10 pending keys, 5000 hits each -> still not published")
 age_key("new-key-aaaaaaaaaaaaaa", 30 * 86400)
-check(sev_of("203.0.113.10") == LOW, "a month of history alone no longer trusts a key")
+check(sev_of("203.0.113.10") is None, "a month of history alone no longer trusts a key")
 store.approve_key("new-key-aaaaaaaaaaaaaa", now)
 check(status_of("new-key-aaaaaaaaaaaaaa") == "approved", "approve_key: pending -> approved")
 check(sev_of("203.0.113.10") == MED, "approved key + deception -> medium (full weight at once)")
@@ -147,8 +151,8 @@ store.ingest("sybil-key-00-xxxxxxxx", "203.0.113.40", 100000, "spray", "canary",
 check(sev_of("203.0.113.40") == MED, "pending key's 100000 hits don't lift approved medium to high")
 store.ingest("new-key-aaaaaaaaaaaaaa", "203.0.113.41", 1, "manual", "manual", "manual", now)
 store.ingest("sybil-key-01-xxxxxxxx", "203.0.113.41", 1, "spray", "canary", "ssh", now)
-check(sev_of("203.0.113.41") == LOW,
-      "approved manual report + pending canary claim -> low (deception must come from an approved key)")
+check(sev_of("203.0.113.41") is None,
+      "approved manual report + pending canary claim -> not published (deception must come from an approved key)")
 store.revoke_key("old-key-bbbbbbbbbbbbbbb", now)
 check(sev_of("203.0.113.10") == MED, "revoking one of two approved keys -> back to medium")
 check(store.approve_key("old-key-bbbbbbbbbbbbbbb", now)["status"] == "revoked",
@@ -156,6 +160,48 @@ check(store.approve_key("old-key-bbbbbbbbbbbbbbb", now)["status"] == "revoked",
 check(store.ingest("old-key-bbbbbbbbbbbbbbb", "203.0.113.50", 1, "x", "canary", "ssh", now)
       == "revoked", "revoked key refused at ingest")
 tier_audit(store, "scratch")
+
+print("Publication rule: approved deception evidence only (audit 2026-12-08, F1/F6)")
+pub = col.Store(os.path.join(tmp, "publish.db"))
+APPROVED, PEND, ROGUE = "pub-approved-key-0000", "pub-pending-key-11111", "pub-rogue-key-2222222"
+pub.register_key(APPROVED, now)
+pub.approve_key(APPROVED, now)
+pub.ingest(APPROVED, "198.51.100.1", 2, "canary: ssh connection (SSH 22/tcp)", "canary", "ssh", now,
+           [{"sig": "ET SCAN real", "count": 2}])
+pub.ingest(ROGUE, "198.51.100.9", 3, "x", "honeypot", "scan", now)
+pub.approve_key(ROGUE, now)
+for i in range(20):        # a pending key floods canary claims with huge hit counts
+    pub.ingest(PEND, "198.51.100.%d" % (100 + i), col.MAX_HITS, "evil text", "canary", "ssh", now,
+               [{"sig": "FAKE SIG", "count": 99}])
+pub.ingest(PEND, "198.51.100.1", col.MAX_HITS, "defamatory text", "canary", "ssh", now,
+           [{"sig": "FAKE SIG", "count": 99}])
+listed = {b["ip"]: b for b in pub.top_bans(limit=100000)}
+check(set(listed) == {"198.51.100.1", "198.51.100.9"},
+      "a pending key lists nothing (public list = the approved keys' IPs: %s)" % sorted(listed))
+check(all(pub.top_bans(limit=100000, min_severity=r) == [] or
+          all(b["ip"] in listed for b in pub.top_bans(limit=100000, min_severity=r)) for r in range(4)),
+      "no severity filter reveals pending-only IPs")
+check(len(pub.top_bans(limit=100000, public=False)) == 22, "admin view still shows them (low) for review")
+b1 = listed["198.51.100.1"]
+check(b1["hits"] == 2 and b1["reporters"] == 1 and b1["severity"] == MED,
+      "pending hits / reporter don't count publicly (hits %s, reporters %s)" % (b1["hits"], b1["reporters"]))
+card = pub.get_ip_report("198.51.100.1")
+check(card and card["last_reason"].startswith("canary: ssh") and card["hits"] == 2
+      and card["reporters"] == 1 and [x["sig"] for x in card["suricata"]] == ["ET SCAN real"]
+      and set(card["sources"]) == {"canary"} and len(card["events"]) == 1,
+      "report card: approved reason/hits/sources/events only; pending text and Suricata sigs ignored")
+check(pub.get_ip_report("198.51.100.100") is None, "pending-only IP: no report card at all")
+st0 = pub.stats()
+check(st0["ips"] == 2 and st0["reporters"] == 2 and st0["hits"] == 5,
+      "stats count published IPs and approved reporters only: %s" % st0)
+pub.revoke_key(ROGUE, now)
+check(sev_of("198.51.100.9", pub) is None and pub.get_ip_report("198.51.100.9") is None
+      and pub.stats()["ips"] == 1 and pub.public_stats()["reporters"] == 1,
+      "revoked key's IPs disappear from the list, cards and stats")
+check(sev_of("198.51.100.1", pub) == MED, "the approved path still publishes (medium)")
+pub.ingest(APPROVED, "198.51.100.2", 1, "probe", "manual", "manual", now)
+check(sev_of("198.51.100.2", pub) is None and pub.get_ip_report("198.51.100.2") is None,
+      "approved manual-only report: not published, no card (F8)")
 
 print("Key rotation: revoke + transfer keeps the install's weight")
 rot = col.Store(os.path.join(tmp, "rotate.db"))
@@ -179,7 +225,8 @@ rot2 = col.Store(os.path.join(tmp, "rotate2.db"))
 rot2.ingest("plain-old-key-0000000", "198.51.100.40", 1, "x", "honeypot", "scan", now)
 rot2.approve_key("plain-old-key-0000000", now)
 rot2.revoke_key("plain-old-key-0000000", now)
-check(sev_of("198.51.100.40", rot2) == LOW, "revoke WITHOUT transfer drops the evidence to low")
+check(sev_of("198.51.100.40", rot2) is None and rot2.stats()["ips"] == 0,
+      "revoke WITHOUT transfer: the key's IPs leave the public list at once")
 
 print("Key ids: resolve by hash prefix")
 ka, kb = "ab" * 32, "ab" * 4 + "cd" * 28
@@ -376,6 +423,20 @@ for bad in ("2001:4860:4860::8888", "2001:4860:4860::8844", "2620:fe::fe", "2620
     check(st == 400 and not d.get("ok"), "ingest refuses %s (%s)" % (bad, d.get("error", "")[:40]))
 check(col._public_ip_or_none("224.0.0.251") is None and col._public_ip_or_none("ff0e::1") is None,
       "/ip/: multicast refused")
+col.PUBLIC_CACHE.clear()
+st, h, d = req("GET", "/api/public/bans/45.83.64.99")
+check(st == 200 and d.get("reported") is False and d.get("listed") is False and "report" not in d,
+      "pending key's report: not published, the per-IP API says nothing about it")
+st, _, page = req("GET", "/ip/45.83.64.99", None, PROXY)
+check(st == 200 and "not on the TuxWall community ban list" in page and "canary" not in page.lower(),
+      "/ip/ card of a pending-only IP: no reason, sources or hits")
+for q in ("", "?severity=all", "?severity=low", "?severity=medium"):
+    st, _, txt = req("GET", "/lists/community-bans.txt" + q, None, PROXY)
+    check(st == 200 and "45.83.64.99" not in txt, "txt list%s excludes the pending-only IP" % (q or " (default)"))
+st, _, d = req("GET", "/api/public/bans?severity=all", None, PROXY)
+check(d["total_available"] == 0 and d["bans"] == [], "JSON list (severity=all) excludes it too")
+st, _, d = req("GET", "/api/public/stats", None, PROXY)
+check(d["ips"] == 0 and d["reporters"] == 0, "public stats: pending keys count for nothing")
 
 # admin scopes
 BK, KK = {"X-Admin-Key": "B" * 64}, {"X-Admin-Key": "K" * 64, "X-Admin-Actor": "alice"}
@@ -423,6 +484,11 @@ check(st == 200 and d.get("status") == "approved", "admin approves by hash prefi
 col.PUBLIC_CACHE.clear()
 st, _, d = req("GET", "/api/public/bans/45.83.64.99")
 check(d["report"]["severity"] == MED, "approved -> the same report now medium")
+st, _, txt = req("GET", "/lists/community-bans.txt", None, PROXY)
+check("45.83.64.99" in txt.split(), "approved -> on the default (medium) txt list")
+st, _, d = req("GET", "/api/public/bans", None, PROXY)
+check(d["severity_filter"] == "medium" and [b["ip"] for b in d["bans"]] == ["45.83.64.99"],
+      "JSON list defaults to severity=medium")
 st, _, d = req("POST", "/register", {"key": RAW, "action": "status"}, PROXY)
 check(d.get("approved") is True and d.get("trusted_after"), "status shows approved")
 

@@ -76,7 +76,7 @@
       key = "Approved by tuxwall.org — your catches count fully";
     } else if (r.status === "pending") {
       badge = "warn"; label = "Pending";
-      key = "Key pending approval — reports count at low weight until the tuxwall.org admin approves this install";
+      key = "Key pending approval — reports are kept but not published until the tuxwall.org admin approves this install";
     } else if (r.status === "revoked") {
       badge = "bad"; label = "Revoked";
       key = "Key revoked — tuxwall.org refuses this install's reports";

@@ -27,8 +27,10 @@ with SHA-256 and only the hash is kept, giving the distinct-reporter count
 without leaking who reported what.
 
 Trust model (admin approval): a new key is "pending" - its reports are
-stored and published at low, but never count toward the medium+ floors -
-until an admin approves it (tuxwall-collector-admin approve <id>).
+stored (admin view) but never published and never count toward the
+severity floors - until an admin approves it (tuxwall-collector-admin
+approve <id>). Public lists, pages, cards and stats count approved keys
+only (is_published, 2026-12-08).
 
 Data (c) DB-IP.com, licensed under CC BY 4.0 (https://db-ip.com/db/lite.php)
 """
@@ -246,8 +248,8 @@ def severity_for(hits, reporters, deception=False, trusted=0):
 
     Installs in Automatic mode enforce medium and above, so an IP only
     reaches them once an approved key vouches for it. A burst of new keys
-    (each claiming "canary" or a large hit count) stays at low: listed and
-    visible on report cards, but never auto-enforced. Deception evidence
+    (each claiming "canary" or a large hit count) stays at low and, since
+    2026-12-08, unpublished (admin view only). Deception evidence
     from an approved key is still a single-report medium - a real canary
     catch from an approved install reaches every subscriber immediately.
     """
@@ -267,18 +269,9 @@ DECEPTION_SOURCES = ("canary", "honeypot")
 # qualifies an IP for the list, no matter how many hits or reporters it
 # accumulates - one bad manual ban on one install must never be able to
 # break services on every install pulling the list. Those reports still
-# land in the DB for the per-IP report cards; they just can never publish.
+# land in the DB (admin view); they never publish, and since 2026-12-08 the
+# evidence must also come from an approved key (see is_published below).
 _DECEPTION_IN = ", ".join("'%s'" % s for s in DECEPTION_SOURCES)
-
-
-def _deception_evidence(ip_expr):
-    """SQL EXISTS fragment: the IP has canary/honeypot report evidence.
-
-    ip_expr is a SQL column reference from the outer query, e.g. "r.ip".
-    """
-    return ("EXISTS (SELECT 1 FROM report_events de"
-            " WHERE de.ip = " + ip_expr +
-            " AND de.source IN (" + _DECEPTION_IN + "))")
 
 
 def _severity_rank_sql(tr, th, td):
@@ -291,12 +284,38 @@ def _severity_rank_sql(tr, th, td):
             " ELSE 0 END)").format(tr=tr, th=th, td=td)
 
 
-def has_deception_evidence(conn, ip):
-    """True when this IP has canary/honeypot evidence (list-eligible)."""
-    cur = conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM report_events"
-        " WHERE ip=? AND source IN (" + _DECEPTION_IN + "))", (ip,))
-    return bool(cur.fetchone()[0])
+# Publication rule (2026-12-08 audit, F1/F6). Pending keys are free and
+# auto-register on their first /report, and `source` is self-reported, so
+# "has canary evidence" alone let anyone put any global IP on the public
+# list (at low) within a minute. An IP is PUBLISHED only with canary/
+# honeypot evidence from an APPROVED key and an approved report inside the
+# retention window. Pending and revoked keys count for nothing publicly -
+# not for the gate, the hit count, the reporter count, last_seen, the
+# report card or the stats; their reports stay in the DB for the admin
+# (/api/admin/bans, the key listing). Revoking a key drops its IPs from the
+# lists at once (no 90-day tail). Every published IP is therefore medium+
+# (trusted >= 1 and approved deception evidence).
+_TRUSTED_CTE = ("trusted AS (SELECT rr.ip, COUNT(DISTINCT rr.reporter) AS trusted,"
+                " SUM(rr.hits) AS trusted_hits, MAX(rr.last_seen) AS t_last"
+                " FROM report_reports rr JOIN reporter_keys k ON k.key = rr.reporter"
+                " WHERE k.status='approved' GROUP BY rr.ip)")
+_TDEC_CTE = ("tdec AS (SELECT DISTINCT e.ip FROM report_events e"
+             " JOIN reporter_keys k ON k.key = e.reporter"
+             " WHERE k.status='approved' AND e.source IN (" + _DECEPTION_IN + "))")
+
+
+def is_published(conn, ip, now=None):
+    """True when `ip` is on the public list (see the rule above)."""
+    cutoff = (now or time.time()) - RETENTION_DAYS * 86400
+    row = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM report_events e"
+        " JOIN reporter_keys k ON k.key = e.reporter"
+        " WHERE e.ip=? AND k.status='approved' AND e.source IN (" + _DECEPTION_IN + "))"
+        " AND EXISTS (SELECT 1 FROM report_reports rr"
+        " JOIN reporter_keys k ON k.key = rr.reporter"
+        " WHERE rr.ip=? AND k.status='approved' AND rr.last_seen > ?)",
+        (ip, ip, cutoff)).fetchone()
+    return bool(row[0])
 
 
 def severity_rank(sev):
@@ -544,7 +563,7 @@ class Store:
 
         Key lifecycle: unknown keys are auto-registered here as pending
         (subject to the global NEW_KEYS_PER_DAY cap); their reports are
-        stored and published at low until an admin approves the key.
+        stored but not published until an admin approves the key.
         Revoked keys are refused outright.
 
         suricata: optional list of {sig, count, sid} — meaningful Suricata
@@ -557,6 +576,12 @@ class Store:
                 "SELECT status FROM reporter_keys WHERE key=?", (reporter,)).fetchone()
             if row is not None and row[0] == KEY_REVOKED:
                 return "revoked"
+            # 2026-12-08 (F1): the free-text reason/source shown on public
+            # report cards and the Suricata evidence (no per-reporter
+            # column) are written by approved keys only, so a pending key
+            # cannot put its text on a published IP's card. A pending key
+            # still fills them for an IP nobody else reported (unpublished).
+            approved = row is not None and row[0] == KEY_APPROVED
             if row is None:
                 if self._new_keys_today(now) >= NEW_KEYS_PER_DAY:
                     return "cap"
@@ -592,9 +617,13 @@ class Store:
                     (now, ip, reporter))
                 self._conn.execute(
                     "UPDATE reports SET last_seen=?, country=?, iso=?, city=?,"
-                    " isp=?, asn=?, last_reason=?, last_source=? WHERE ip=?",
+                    " isp=?, asn=? WHERE ip=?",
                     (now, geo["country"], geo["iso"], geo["city"],
-                     geo["isp"], geo["asn"], reason, source, ip))
+                     geo["isp"], geo["asn"], ip))
+                if approved:
+                    self._conn.execute(
+                        "UPDATE reports SET last_reason=?, last_source=? WHERE ip=?",
+                        (reason, source, ip))
                 self._conn.commit()
                 return "duplicate"
             cur = self._conn.execute(
@@ -612,9 +641,13 @@ class Store:
             else:
                 self._conn.execute(
                     "UPDATE reports SET hits=?, last_seen=?, country=?, iso=?, city=?,"
-                    " isp=?, asn=?, last_reason=?, last_source=? WHERE ip=?",
+                    " isp=?, asn=? WHERE ip=?",
                     (existing[0] + add_hits, now, geo["country"], geo["iso"],
-                     geo["city"], geo["isp"], geo["asn"], reason, source, ip))
+                     geo["city"], geo["isp"], geo["asn"], ip))
+                if approved:
+                    self._conn.execute(
+                        "UPDATE reports SET last_reason=?, last_source=? WHERE ip=?",
+                        (reason, source, ip))
             self._conn.execute(
                 "INSERT INTO report_reports (ip, reporter, hits, last_seen)"
                 " VALUES (?,?,?,?)"
@@ -626,7 +659,7 @@ class Store:
                 "INSERT INTO report_events (ip, reporter, ts, category, source, hits)"
                 " VALUES (?,?,?,?,?,?)",
                 (ip, reporter, now, category, source, add_hits))
-            for item in (suricata or []):
+            for item in ((suricata or []) if approved else []):
                 sig = str(item.get("sig") or "").strip()[:120]
                 if not sig:
                     continue
@@ -832,15 +865,23 @@ class Store:
         return counts
 
     def top_bans(self, min_severity=0, tier=None, limit=500, before=None,
-                 order="hits"):
+                 order="hits", public=True):
         """Aggregate ban rows ordered by hit count (default) or newest first.
 
-        min_severity: keep rows at rank >= this (a "at least this bad" filter).
+        public:       True (every public list, page and card) = the
+                      publication rule above: approved deception evidence
+                      only, and hits / reporters / last_seen counted from
+                      approved keys only. False = the admin view: every IP
+                      with deception evidence from any key (pending keys'
+                      reports show at low), raw totals.
+        min_severity: keep rows at rank >= this (a "at least this bad"
+                      filter).
         tier:         keep only rows whose severity is EXACTLY this tier.
         before:       keyset cursor (last_seen, ip) - return only rows older
                       than it. Stable under inserts: browsing page 2 never
                       re-shows or skips rows when new bans arrive mid-browse.
-        order:        "hits" (default) or "recent" (last_seen DESC, ip DESC).
+        order:        "hits" (default) or "recent"
+                      (last_seen DESC, ip DESC).
         """
         # Severity inputs from APPROVED keys only (pending keys never lift an
         # IP above low): tr = approved reporters, th = their hits, td = an
@@ -848,41 +889,42 @@ class Store:
         # tier filter is the same rule as SQL (_severity_rank_sql).
         tr = "COALESCE(t.trusted, 0)"
         th = "COALESCE(t.trusted_hits, 0)"
-        td = ("EXISTS (SELECT 1 FROM report_events te"
-              " JOIN reporter_keys tk ON tk.key = te.reporter"
-              " WHERE te.ip = r.ip AND tk.status='approved'"
-              " AND te.source IN (" + _DECEPTION_IN + "))")
+        td = "(d.ip IS NOT NULL)"
         sev_sql = _severity_rank_sql(tr, th, td)
-        # Deception-evidence gate: only IPs with canary/honeypot evidence
-        # can ever be published (see _deception_evidence). Manual/engine
-        # reports stay in the DB for report cards but never reach any list.
-        where = ["r.last_seen > ?", _deception_evidence("r.ip")]
+        if public:
+            hits_col, rep_col, last_col = th, tr, "t.t_last"
+            joins = (" JOIN trusted t ON t.ip = r.ip"
+                     " JOIN tdec d ON d.ip = r.ip")
+        else:
+            hits_col, rep_col, last_col = "r.hits", "COALESCE(c.reporters, 0)", "r.last_seen"
+            # Deception-evidence gate: manual/engine-only reports never
+            # reach any list, not even the admin one.
+            joins = (" LEFT JOIN trusted t ON t.ip = r.ip"
+                     " LEFT JOIN tdec d ON d.ip = r.ip"
+                     " JOIN (SELECT DISTINCT ip FROM report_events WHERE source IN ("
+                     + _DECEPTION_IN + ")) anyd ON anyd.ip = r.ip")
+        where = [last_col + " > ?"]
         args = [time.time() - RETENTION_DAYS * 86400]
         if tier in SEVERITY_ORDER:
             where.append("%s = %d" % (sev_sql, SEVERITY_ORDER.index(tier)))
         if before is not None:
-            where.append("(r.last_seen, r.ip) < (?, ?)")
+            where.append("(" + last_col + ", r.ip) < (?, ?)")
             args += [before[0], before[1]]
         with self.lock:
             cur = self._conn.execute(
                 "WITH counts AS (SELECT ip, COUNT(*) AS reporters"
                 "   FROM report_reports GROUP BY ip),"
-                " trusted AS (SELECT rr.ip, COUNT(DISTINCT rr.reporter) AS trusted,"
-                "   SUM(rr.hits) AS trusted_hits"
-                "   FROM report_reports rr JOIN reporter_keys k ON k.key = rr.reporter"
-                "   WHERE k.status='approved'"
-                "   GROUP BY rr.ip)"
-                " SELECT r.ip, r.hits, r.first_seen, r.last_seen, r.country, r.iso,"
-                " r.city, r.isp, r.asn, r.last_source,"
-                " COALESCE(c.reporters, 0) AS reporters,"
+                " " + _TRUSTED_CTE + ", " + _TDEC_CTE +
+                " SELECT r.ip, " + hits_col + ", r.first_seen, " + last_col + ","
+                " r.country, r.iso, r.city, r.isp, r.asn, r.last_source,"
+                " " + rep_col + " AS reporters,"
                 " " + tr + " AS trusted, " + th + " AS trusted_hits,"
                 " " + td + " AS trusted_deception"
-                " FROM reports r LEFT JOIN counts c ON c.ip = r.ip"
-                " LEFT JOIN trusted t ON t.ip = r.ip"
+                " FROM reports r LEFT JOIN counts c ON c.ip = r.ip" + joins +
                 " WHERE " + " AND ".join(where)
-                + (" ORDER BY r.last_seen DESC, r.ip DESC LIMIT ?"
+                + (" ORDER BY " + last_col + " DESC, r.ip DESC LIMIT ?"
                    if order == "recent" else
-                   " ORDER BY r.hits DESC, r.ip ASC LIMIT ?"),
+                   " ORDER BY " + hits_col + " DESC, r.ip ASC LIMIT ?"),
                 tuple(args) + (limit,))
             rows = cur.fetchall()
         bans = []
@@ -911,52 +953,49 @@ class Store:
         return bans
 
     def get_ip_report(self, ip):
-        """Per-IP detail: aggregate row + category/source breakdown + event log."""
+        """Public per-IP report card, or None when the IP is not published
+        (the publication rule above: an unpublished IP's reason text,
+        sources, categories and Suricata evidence are never shown - its
+        reports may come from a pending/revoked key or be manual/engine
+        judgment). Every figure counts approved keys only."""
+        approved = ("JOIN reporter_keys k ON k.key = e.reporter"
+                    " WHERE e.ip=? AND k.status='approved'")
         with self.lock:
-            cur = self._conn.execute(
-                "SELECT ip, hits, first_seen, last_seen, country, iso, city, isp,"
+            if not is_published(self._conn, ip):
+                return None
+            row = self._conn.execute(
+                "SELECT ip, first_seen, country, iso, city, isp,"
                 " asn, last_reason, last_source FROM reports WHERE ip=?",
-                (ip,))
-            row = cur.fetchone()
+                (ip,)).fetchone()
             if row is None:
                 return None
-            reporters = self._conn.execute(
-                "SELECT COUNT(*) FROM report_reports WHERE ip=?", (ip,)).fetchone()[0]
-            cats = self._conn.execute(
-                "SELECT category, SUM(hits), COUNT(*) FROM report_events"
-                " WHERE ip=? GROUP BY category ORDER BY SUM(hits) DESC",
-                (ip,)).fetchall()
-            srcs = self._conn.execute(
-                "SELECT source, COUNT(*) FROM report_events"
-                " WHERE ip=? GROUP BY source ORDER BY COUNT(*) DESC",
-                (ip,)).fetchall()
-            events = self._conn.execute(
-                "SELECT e.reporter, e.ts, e.category, e.source, e.hits,"
-                " COALESCE(k.status, 'pending')"
-                " FROM report_events e LEFT JOIN reporter_keys k ON k.key = e.reporter"
-                " WHERE e.ip=? ORDER BY e.ts DESC LIMIT 50",
-                (ip,)).fetchall()
-            listed = has_deception_evidence(self._conn, ip)
-            trusted, trusted_hits = self._conn.execute(
-                "SELECT COUNT(DISTINCT rr.reporter), COALESCE(SUM(rr.hits), 0)"
-                " FROM report_reports rr"
+            trusted, trusted_hits, last_seen = self._conn.execute(
+                "SELECT COUNT(DISTINCT rr.reporter), COALESCE(SUM(rr.hits), 0),"
+                " MAX(rr.last_seen) FROM report_reports rr"
                 " JOIN reporter_keys k ON k.key = rr.reporter"
                 " WHERE rr.ip=? AND k.status='approved'", (ip,)).fetchone()
-            trusted_deception = bool(self._conn.execute(
-                "SELECT EXISTS (SELECT 1 FROM report_events e"
-                " JOIN reporter_keys k ON k.key = e.reporter"
-                " WHERE e.ip=? AND k.status='approved'"
-                " AND e.source IN (" + _DECEPTION_IN + "))", (ip,)).fetchone()[0])
+            cats = self._conn.execute(
+                "SELECT e.category, SUM(e.hits), COUNT(*) FROM report_events e "
+                + approved + " GROUP BY e.category ORDER BY SUM(e.hits) DESC",
+                (ip,)).fetchall()
+            srcs = self._conn.execute(
+                "SELECT e.source, COUNT(*) FROM report_events e "
+                + approved + " GROUP BY e.source ORDER BY COUNT(*) DESC",
+                (ip,)).fetchall()
+            events = self._conn.execute(
+                "SELECT e.ts, e.category, e.source, e.hits FROM report_events e "
+                + approved + " ORDER BY e.ts DESC LIMIT 50",
+                (ip,)).fetchall()
             suricata = self._conn.execute(
                 "SELECT sig, count, last_ts FROM suricata_evidence"
                 " WHERE ip=? ORDER BY count DESC, last_ts DESC LIMIT 10",
                 (ip,)).fetchall()
-        (ip, hits, first_seen, last_seen, country, iso, city, isp, asn,
+        (ip, first_seen, country, iso, city, isp, asn,
          last_reason, last_source) = row
         return {
             "ip": ip,
-            "hits": hits,
-            "reporters": reporters,
+            "hits": trusted_hits,
+            "reporters": trusted,
             "first_seen": first_seen,
             "last_seen": last_seen,
             "country": country,
@@ -966,20 +1005,18 @@ class Store:
             "asn": asn,
             "last_reason": last_reason,
             "last_source": last_source,
-            "listed": listed,
+            "listed": True,
             "trusted": trusted,
-            "severity": severity_for(trusted_hits, trusted,
-                                     deception=trusted_deception,
+            # published => approved deception evidence
+            "severity": severity_for(trusted_hits, trusted, deception=True,
                                      trusted=trusted),
             "categories": {c: {"hits": h, "reports": n} for c, h, n in cats},
             "sources": {s: n for s, n in srcs},
             "suricata": [{"sig": sg, "count": c, "last_ts": t}
                          for sg, c, t in suricata],
-            # reporter (hash) is internal only - never rendered or published
             "events": [{
-                "reporter": r, "ts": t, "category": c, "source": s, "hits": h,
-                "approved": st == KEY_APPROVED,
-            } for r, t, c, s, h, st in events],
+                "ts": t, "category": c, "source": s, "hits": h, "approved": True,
+            } for t, c, s, h in events],
         }
 
     # --- infrastructure whitelist (3.2.4) --------------------------------
@@ -1057,36 +1094,38 @@ class Store:
                 raise
         return removed
 
+    def _published_totals(self, cutoff):
+        """(ips, hits, countries, last_seen, reporters) of the published
+        list. Caller holds the lock."""
+        ips, hits, countries, last_seen = self._conn.execute(
+            "WITH " + _TRUSTED_CTE + ", " + _TDEC_CTE +
+            " SELECT COUNT(*), COALESCE(SUM(t.trusted_hits), 0),"
+            " COUNT(DISTINCT NULLIF(r.iso, '')), MAX(t.t_last)"
+            " FROM reports r JOIN trusted t ON t.ip = r.ip JOIN tdec d ON d.ip = r.ip"
+            " WHERE t.t_last > ?", (cutoff,)).fetchone()
+        reporters = self._conn.execute(
+            "WITH " + _TRUSTED_CTE + ", " + _TDEC_CTE +
+            " SELECT COUNT(DISTINCT rr.reporter) FROM report_reports rr"
+            " JOIN reporter_keys k ON k.key = rr.reporter AND k.status='approved'"
+            " JOIN trusted t ON t.ip = rr.ip JOIN tdec d ON d.ip = rr.ip"
+            " WHERE t.t_last > ?", (cutoff,)).fetchone()[0]
+        return ips, hits, countries, last_seen, reporters
+
     def stats(self):
-        # Deception-evidence only: counters must describe the published ban
-        # list, so unlisted (manual/engine-only) IPs are excluded here too.
+        """Counters of the published list (the publication rule: approved
+        deception evidence only; pending/revoked keys count for nothing)."""
         with self.lock:
-            cur = self._conn.execute(
-                "SELECT COUNT(*), COALESCE(SUM(r.hits),0) FROM reports r"
-                " WHERE " + _deception_evidence("r.ip"))
-            ips, hits = cur.fetchone()
-            cur = self._conn.execute(
-                "SELECT COUNT(DISTINCT rr.reporter) FROM report_reports rr"
-                " WHERE " + _deception_evidence("rr.ip"))
-            reporters = cur.fetchone()[0]
+            ips, hits, _c, _l, reporters = self._published_totals(
+                time.time() - RETENTION_DAYS * 86400)
         return {"ips": ips, "hits": hits, "reporters": reporters}
 
     def public_stats(self):
-        """Uncapped aggregate counts over the active (in-retention) ban set,
-        for /api/public/stats. Reporter identities are never exposed, only
-        the distinct count. Deception-evidence only, matching the published
-        list: manual/engine-only reports don't count here."""
+        """Uncapped aggregate counts over the published (in-retention) ban
+        set, for /api/public/stats. Reporter identities are never exposed,
+        only the distinct count of approved installs."""
         cutoff = time.time() - RETENTION_DAYS * 86400
         with self.lock:
-            ips, hits, countries, last_seen = self._conn.execute(
-                "SELECT COUNT(*), COALESCE(SUM(r.hits),0),"
-                " COUNT(DISTINCT NULLIF(r.iso,'')), MAX(r.last_seen)"
-                " FROM reports r WHERE r.last_seen > ? AND "
-                + _deception_evidence("r.ip"), (cutoff,)).fetchone()
-            reporters = self._conn.execute(
-                "SELECT COUNT(DISTINCT rr.reporter) FROM report_reports rr"
-                " JOIN reports r ON r.ip = rr.ip WHERE r.last_seen > ? AND "
-                + _deception_evidence("rr.ip"), (cutoff,)).fetchone()[0]
+            ips, hits, countries, last_seen, reporters = self._published_totals(cutoff)
         return {"ips": ips, "hits": hits, "countries": countries,
                 "reporters": reporters, "last_seen": last_seen,
                 "retention_days": RETENTION_DAYS}
@@ -1141,6 +1180,9 @@ class PublicCache:
 
     def view(self, min_rank=0, tier=None, order="hits", now=None):
         """-> (generated_iso, bans) for the whole published view."""
+        # every published IP is medium+ (see is_published), so "all"/"low"
+        # and "medium" are the same rows: one cached view for them
+        min_rank = max(1, min_rank)
         key = (min_rank, tier, order)
         now = now or time.time()
         with self._lock:
@@ -1395,8 +1437,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             data = _store().get_ip_report(str(addr))
             if data is None:
-                self._json(200, {"ok": True, "ip": str(addr), "reported": False},
-                           cache=PUBLIC_CACHE_SECONDS)
+                # not published (never reported, or only by pending/revoked
+                # keys or manual/engine judgment): nothing about it is shown
+                self._json(200, {"ok": True, "ip": str(addr), "reported": False,
+                                 "listed": False}, cache=PUBLIC_CACHE_SECONDS)
                 return
             data = dict(data)
             data.pop("events", None)
@@ -1415,7 +1459,9 @@ class Handler(BaseHTTPRequestHandler):
             self._text(200, render_ip_page(str(addr)), "text/html; charset=utf-8")
             return
         if path == "/lists/community-bans.txt":
-            sev = (params.get("severity") or ["all"])[0] or "all"
+            # default medium (2026-12-08): the published list is medium+ by
+            # construction; "all" and "low" still answer the same rows
+            sev = (params.get("severity") or ["medium"])[0] or "medium"
             rank = _severity_param(sev)
             generated, bans = PUBLIC_CACHE.view(min_rank=rank)
             body = PUBLIC_CACHE.body(
@@ -1452,7 +1498,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self._admin_authorized("bans"):
                 self._json(401, {"ok": False, "error": "Admin key required"})
                 return
-            bans = _store().top_bans(min_severity=0, limit=INTERNAL_BANS_MAX)
+            # admin view: every IP with deception evidence from any key
+            # (pending keys' reports at low), for review and removal
+            bans = _store().top_bans(min_severity=0, limit=INTERNAL_BANS_MAX,
+                                     public=False)
             self._json(200, {
                 "ok": True,
                 "generated": datetime.now(timezone.utc).isoformat(),
@@ -1501,7 +1550,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- public list endpoints ----------------------------------------------
     def _public_bans(self, params):
-        sev = (params.get("severity") or ["all"])[0] or "all"
+        sev = (params.get("severity") or ["medium"])[0] or "medium"
         rank = _severity_param(sev)
         if sev not in SEVERITY_ORDER:
             sev = "all"
@@ -2145,8 +2194,8 @@ def render_ip_page(ip):
                 .replace("__BADGE__", "")
                 .replace("__FLAG__", "")
                 .replace("__BODY__", (
-                    "<p class='verdict'>No community reports for this IP yet."
-                    " It is not currently on the TuxWall ban list. "
+                    "<p class='verdict'>This IP is not on the TuxWall community"
+                    " ban list (no report from an approved install). "
                     "<a href='/bans' class='ip-link'>Back to the ban list.</a></p>"))
                 .replace("__PAGE_CSS__", PAGE_CSS))
 
@@ -2604,10 +2653,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <div class="use-list">
         <div>
           <h3>Block them on your own firewall</h3>
-          <p>Add the plain-text list to the TuxWall custom blocklist, or to any firewall that accepts an IP list URL. It updates continuously.</p>
+          <p>Add the plain-text list to the TuxWall custom blocklist, or to any firewall that accepts an IP list URL. Every entry was caught by the honeypot or canary of an install approved by tuxwall.org (medium severity and above). It updates continuously.</p>
         </div>
         <div class="actions">
-          <a class="btn btn-outline" href="/lists/community-bans.txt">All IPs</a>
+          <a class="btn btn-outline" href="/lists/community-bans.txt">Published list (medium+)</a>
           <a class="btn btn-outline" href="/lists/community-bans.txt?severity=high">High+ only</a>
           <a class="btn btn-outline" href="/api/public/bans">JSON</a>
         </div>
@@ -2652,7 +2701,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <footer>
     Data generated __GENERATED__ · Geo data © DB-IP.com, CC BY 4.0 ·
     <a href="/api/public/bans">JSON API</a> ·
-    <a href="/lists/community-bans.txt">Plain-text IP list</a>
+    <a href="/lists/community-bans.txt">Plain-text IP list (medium+)</a>
     (<a href="/lists/community-bans.txt?severity=high">high severity only</a>)
     <br /><br />
     <span style="color:#777;">Built for dedicated Linux gateways.</span>
