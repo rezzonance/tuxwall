@@ -357,7 +357,7 @@
     body.innerHTML = '<div class="if-pending" id="if-pending" hidden></div>' +
       '<div class="card"><div class="card-head"><h2>Assignments</h2></div>' +
       '<p class="if-sub if-ed-intro">Change roles, addresses and services, then review the plan: every affected file is rendered, checked with its own tool and shown as a diff. Nothing changes until Apply.</p>' +
-      '<div class="if-ed" id="if-ed"></div>' +
+      '<div class="table-wrap if-ed-wrap"><div class="if-ed" id="if-ed"></div></div>' +
       '<div class="if-ed-actions"><button type="button" class="btn btn-sm" id="if-add-opt">Add network on a port</button>' +
       '<button type="button" class="btn btn-sm" id="if-add-vlan">Add VLAN</button>' +
       '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" id="if-reset">Reset edits</button>' +
@@ -412,21 +412,30 @@
   function inp(k, v, ph, extra) { return '<input type="text" class="if-in" data-k="' + k + '" value="' + esc(v || "") + '" placeholder="' + esc(ph || "") + '" spellcheck="false" autocomplete="off"' + (extra || "") + ">"; }
   function chk(k, v, label) { return '<label class="if-chk"><input type="checkbox" class="tw-check" data-k="' + k + '"' + (v ? " checked" : "") + "> " + esc(label) + "</label>"; }
 
-  function netFields(prefix, n, kind) {
-    var h = "";
-    if (kind !== "lan") h += field("Name", inp(prefix + ".name", n.name, "e.g. IoT"));
+  function ariaIn(html, label) { return html.replace(/^<(input|select)/, '<$1 aria-label="' + esc(label) + '"'); }
+  function chkOnly(k, v, label) { return '<input type="checkbox" class="tw-check" data-k="' + k + '"' + (v ? " checked" : "") + ' aria-label="' + esc(label) + '" title="' + esc(label) + '">'; }
+  var NONE = '<span class="muted">—</span>';
+  var ED_COLS = ["Network", "Port", "Name", "Address / prefix", "DHCP", "DHCP pool", "IPv6", "Subnet ID", "Policy preset", ""];
+  // one editor row (td cells in ED_COLS order) for the LAN or an OPT/VLAN
+  function netCells(prefix, n, kind) {
+    var c = [];
     if (n.vlan != null && kind === "opt") {
-      h += field("Parent port", '<select class="tw-select if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>");
-      h += field("VLAN id", inp(prefix + ".vlan", n.vlan, "1-4094", ' inputmode="numeric"'));
+      c.push('<span class="if-ed-pair">' + ariaIn('<select class="tw-select if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>", "Parent port") +
+        ariaIn(inp(prefix + ".vlan", n.vlan, "VLAN", ' inputmode="numeric" title="VLAN id (1-4094)"'), "VLAN id").replace('class="if-in"', 'class="if-in if-ed-vid"') + "</span>");
     } else {
-      h += field("Port", '<select class="tw-select if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>");
+      c.push(ariaIn('<select class="tw-select if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>", "Port"));
     }
-    var sid = v6Sid(prefix, n);
-    h += sid ? field("Address / prefix · IPv6 subnet ID", '<span class="if-v6-addr">' + inp(prefix + ".address", n.address, "192.168.20.1/24") + sid + "</span>")
-      : field("Address / prefix", inp(prefix + ".address", n.address, "192.168.20.1/24"));
-    h += '<div class="if-f if-f-row">' + chk(prefix + ".dhcp", n.dhcp, state.data.ipv6 ? "DHCP" : "DHCP server") + v6Field(prefix, n) + "</div>";
-    if (n.dhcp) h += field("DHCP pool", inp(prefix + ".pool", n.pool, "first-last (blank = automatic)"));
-    return h;
+    c.push(kind !== "lan" ? ariaIn(inp(prefix + ".name", n.name, "e.g. IoT"), "Name") : NONE);
+    c.push(ariaIn(inp(prefix + ".address", n.address, "192.168.20.1/24"), "Address / prefix"));
+    c.push(chkOnly(prefix + ".dhcp", n.dhcp, "DHCP server"));
+    c.push(n.dhcp ? ariaIn(inp(prefix + ".pool", n.pool, "first-last (blank = automatic)", ' title="DHCP pool: first-last (blank = automatic)"'), "DHCP pool") : NONE);
+    c.push(v6Field(prefix, n));
+    c.push(v6Sid(prefix, n) || NONE);
+    return c;
+  }
+  function edRow(cells, cls, attrs) {
+    return '<tr' + (cls ? ' class="' + cls + '"' : "") + (attrs || "") + ">" + cells.map(function (x, i) {
+      return '<td data-label="' + esc(ED_COLS[i] || "") + '">' + x + "</td>"; }).join("") + "</tr>";
   }
 
   function v6Field(prefix, n) {
@@ -483,29 +492,35 @@
     var box = $("#if-ed");
     if (!box || !state.data) return;
     var d = draft();
-    var cards = [];
+    var rows = [];
     var w = d.wan || {};
-    cards.push('<div class="if-ed-card"><div class="if-ed-head">' + roleChip("wan", "WAN") + ' <span class="if-sub">internet uplink</span></div>' +
-      field("Port", '<select class="tw-select if-in" data-k="wan.device">' + nicOptions(w.device, false) + "</select>") +
-      field(v6WanField(w) ? "Mode · IPv6 prefix" : "Mode", '<span class="if-v6-addr"><select class="tw-select if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") + '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>" + v6WanField(w) + "</span>") +
-      (w.mode === "static" ? field("Address / prefix", inp("wan.address", w.address, "203.0.113.2/24")) + field("Gateway", inp("wan.gateway", w.gateway, "203.0.113.1")) : "") +
-      v6WanNotes() + "</div>");
-    cards.push('<div class="if-ed-card">' + '<div class="if-ed-head">' + roleChip("lan", "LAN") + ' <span class="if-sub">main network</span></div>' + netFields("lan", d.lan || {}, "lan") + "</div>");
+    var head = function (role, label, sub, extra) {
+      return '<span class="if-ed-net">' + roleChip(role, label) + (sub ? ' <span class="if-sub">' + esc(sub) + "</span>" : "") + (extra || "") + "</span>";
+    };
+    var mode = ariaIn('<select class="tw-select if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") +
+      '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>", "WAN mode");
+    rows.push(edRow([head("wan", "WAN", "uplink"),
+      ariaIn('<select class="tw-select if-in" data-k="wan.device">' + nicOptions(w.device, false) + "</select>", "WAN port"), NONE,
+      w.mode === "static" ? '<span class="if-ed-pair">' + mode + ariaIn(inp("wan.address", w.address, "203.0.113.2/24"), "WAN address / prefix") +
+        ariaIn(inp("wan.gateway", w.gateway, "203.0.113.1", ' title="Gateway"'), "WAN gateway") + "</span>" : mode,
+      NONE, NONE, v6WanField(w) || NONE, NONE, NONE, ""], "", ' data-ed-row="wan"'));
+    var notes = v6WanNotes();
+    if (notes) rows.push('<tr class="if-ed-note"><td colspan="' + ED_COLS.length + '">' + notes + "</td></tr>");
+    rows.push(edRow([head("lan", "LAN", "main")].concat(netCells("lan", d.lan || {}, "lan"), [NONE, ""]), "", ' data-ed-row="lan"'));
     (d.opt || []).forEach(function (o, k) {
       var isNew = !o.id || !(state.data.topology.opt || []).some(function (x) { return x.id === o.id; });
-      cards.push('<div class="if-ed-card' + (isNew ? " is-new" : "") + (state.focusOpt === o ? " if-focus" : "") + '" data-opt-card="' + k + '"><div class="if-ed-head">' + roleChip("opt", (o.id || "new").toUpperCase()) +
-        (o.vlan != null ? ' <span class="if-sub">VLAN</span>' : "") + (isNew ? ' <span class="if-new">new</span>' : "") +
-        '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" data-rm-opt="' + k + '">Remove</button></div>' +
-        netFields("opt." + k, o, "opt") +
-        field("Policy preset", '<select class="tw-select if-in" data-preset-new="' + k + '"><option value="">' + (isNew ? "Internet only (IoT) — default" : "keep current rules") + "</option>" +
-          Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '"' + (o.__preset === p ? " selected" : "") + ">" + esc(PRESETS[p]) + "</option>"; }).join("") + "</select>") +
-        "</div>");
+      var preset = ariaIn('<select class="tw-select if-in" data-preset-new="' + k + '"><option value="">' + (isNew ? "Internet only (IoT) — default" : "keep current rules") + "</option>" +
+        Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '"' + (o.__preset === p ? " selected" : "") + ">" + esc(PRESETS[p]) + "</option>"; }).join("") + "</select>", "Policy preset");
+      rows.push(edRow([head("opt", (o.id || "new").toUpperCase(), o.vlan != null ? "VLAN" : "", isNew ? ' <span class="if-new">new</span>' : "")]
+        .concat(netCells("opt." + k, o, "opt"), [preset, '<button type="button" class="btn btn-sm" data-rm-opt="' + k + '">Remove</button>']),
+        (isNew ? "is-new" : "") + (state.focusOpt === o ? " if-focus" : ""), ' data-opt-card="' + k + '"'));
     });
     (d.vpn || []).forEach(function (v) {
-      cards.push('<div class="if-ed-card is-ro"><div class="if-ed-head">' + roleChip("vpn", "VPN") + ' <span class="if-sub">' + esc(v.device) + " · managed on the WireGuard page</span></div>" +
-        '<div class="if-role-meta">' + esc(v.name || "") + " " + esc(v.address || "") + "</div></div>");
+      rows.push('<tr class="is-ro"><td data-label="Network">' + head("vpn", "VPN") + '</td><td data-label="Port"><span class="if-dev">' + esc(v.device) + "</span></td>" +
+        '<td colspan="' + (ED_COLS.length - 2) + '" class="if-sub">' + esc([v.name, v.address].filter(Boolean).join(" · ")) + " · managed on the WireGuard page</td></tr>");
     });
-    box.innerHTML = cards.join("");
+    box.innerHTML = '<table class="if-nic-table if-ed-table"><thead><tr>' + ED_COLS.map(function (c) { return "<th>" + esc(c) + "</th>"; }).join("") +
+      "</tr></thead><tbody>" + rows.join("") + "</tbody></table>";
   }
 
   function setPath(k, val) {
