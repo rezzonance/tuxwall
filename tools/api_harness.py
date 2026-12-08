@@ -344,6 +344,9 @@ class Harness:
     def _fixtures(self):
         mod, s = self.mod, self.scratch
         mod.AUTH_FILE = os.path.join(s, "auth.json")
+        # the tuxwall.org collector's alert types depend on the host having
+        # /opt/tuxwall-collector: never on a test run
+        mod.COLLECTOR_PATHS = (os.path.join(s, "no-collector"),)
         mod.INTERNAL_TOKEN_FILE = os.path.join(s, "internal-token")
         mod.CANARY_TOKEN_FILE = os.path.join(s, "canary-token")
         mod.AGENT_API_TOKEN_DIR = os.path.join(s, "agent")

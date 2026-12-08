@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily backup of the TuxWall community ban collector database
+
+[Timer]
+OnCalendar=*-*-* 03:40
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

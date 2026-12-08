@@ -727,6 +727,19 @@ class Store:
                 pass
         return out
 
+    def db_health(self, now=None):
+        """{"ok", "last_ingest"}: a cached PRAGMA quick_check (at most every
+        10 minutes) plus the newest accepted report's time."""
+        now = now or time.time()
+        with self.lock:
+            cached = getattr(self, "_qc", None)
+            if cached is None or now - cached[0] > 600:
+                res = self._conn.execute("PRAGMA quick_check(1)").fetchone()
+                cached = (now, bool(res) and res[0] == "ok")
+                self._qc = cached
+            last = self._conn.execute("SELECT MAX(ts) FROM report_events").fetchone()[0]
+        return {"ok": cached[1], "last_ingest": last}
+
     def _new_keys_today(self, now):
         """Keys registered in the last 24 h. Caller holds the lock."""
         return self._conn.execute(
@@ -1437,6 +1450,12 @@ class Handler(BaseHTTPRequestHandler):
             self._ok_json(service="tuxwall-collector",
                           stats=_store().stats())
             return
+        if path == "/health":
+            # Monitoring (the router's collector alert): loopback only -
+            # nginx does not proxy it. Aggregates only, no key material.
+            data = _health()
+            self._json(200 if data["status"] != "error" else 503, data)
+            return
         if path == "/api/public/bans/more":
             self._public_bans_more(params)
             return
@@ -1994,6 +2013,38 @@ class Handler(BaseHTTPRequestHandler):
 
 
 _QUERY_RE = re.compile(r"\?[^\s'\"]*")
+
+
+HEALTH_STALE_SECONDS = 6 * 3600   # no accepted report for this long = stale
+
+
+def _health(now=None):
+    """/health: status ok | degraded (ingestion stale, list cut) | error
+    (database unusable)."""
+    now = now or time.time()
+    out = {"service": "tuxwall-collector", "status": "ok", "db_ok": False,
+           "last_ingest_age_s": None, "stale_after_s": HEALTH_STALE_SECONDS,
+           "list_size": None, "list_cap": INTERNAL_BANS_MAX, "truncated": None}
+    try:
+        db = _store().db_health(now)
+        out["db_ok"] = db["ok"]
+        if db["last_ingest"]:
+            out["last_ingest_age_s"] = int(max(0, now - db["last_ingest"]))
+    except Exception:
+        out["db_ok"] = False
+    if not out["db_ok"]:
+        out["status"] = "error"
+        return out
+    try:
+        _gen, bans, truncated = PUBLIC_CACHE.view_full(min_rank=1)
+        out["list_size"], out["truncated"] = len(bans), truncated
+    except Exception:
+        out["status"] = "error"
+        return out
+    age = out["last_ingest_age_s"]
+    if age is None or age > HEALTH_STALE_SECONDS or out["truncated"]:
+        out["status"] = "degraded"
+    return out
 
 
 def _list_headers(truncated, rows):
@@ -2911,8 +2962,53 @@ IP_DETAIL_TEMPLATE = (IP_DETAIL_TEMPLATE.replace("__NAV__", NAV_HTML)
                       .replace("__NAV_JS__", NAV_JS))
 
 
+def backup_db(dest_dir, keep=7, src=None, now=None):
+    """Consistent online copy of the live DB (SQLite backup API: safe while
+    the service writes) into dest_dir as reports-<UTC stamp>.db (0600,
+    self-contained: rollback journal, integrity-checked), keeping the
+    newest `keep`. Run by tuxwall-collector-backup.timer as the service
+    user. -> path of the new copy."""
+    src = src or DB_PATH
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    stamp = datetime.fromtimestamp(now or time.time(), timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    final = os.path.join(dest_dir, "reports-%s.db" % stamp)
+    tmp = final + ".part"
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+    old_umask = os.umask(0o077)
+    try:
+        s_conn = sqlite3.connect(src, timeout=60)
+        d_conn = sqlite3.connect(tmp)
+        try:
+            s_conn.backup(d_conn)
+            d_conn.execute("PRAGMA journal_mode=DELETE")
+            res = d_conn.execute("PRAGMA integrity_check").fetchone()
+        finally:
+            d_conn.close()
+            s_conn.close()
+    finally:
+        os.umask(old_umask)
+    if not res or res[0] != "ok":
+        os.unlink(tmp)
+        raise RuntimeError("backup integrity check failed: %r" % (res,))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, final)
+    copies = sorted(n for n in os.listdir(dest_dir)
+                    if re.fullmatch(r"reports-\d{8}T\d{6}Z\.db", n))
+    for name in copies[:-keep] if keep > 0 else []:
+        os.unlink(os.path.join(dest_dir, name))
+    return final
+
+
 def main():
     global STORE, LOG, _ingest_count
+    import sys
+    if len(sys.argv) >= 3 and sys.argv[1] == "--backup":
+        keep = int(sys.argv[sys.argv.index("--keep") + 1]) if "--keep" in sys.argv else 7
+        path = backup_db(sys.argv[2], keep=keep)
+        print("backup written: %s (%d bytes); keeping the newest %d"
+              % (path, os.path.getsize(path), keep), flush=True)
+        return
     STORE = Store(DB_PATH)
     LOG = queue.Queue(maxsize=500)
     _ingest_count = 0

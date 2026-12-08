@@ -1,0 +1,48 @@
+[Unit]
+Description=TuxWall community ban collector: daily database backup
+# Consistent online copy through SQLite's backup API (safe while the
+# collector writes), integrity-checked, 0600, newest 7 kept in
+# /var/lib/tuxwall-collector-backup (0700, service user). Restore:
+# docs/collector-ops.md.
+After=tuxwall-collector.service
+ConditionPathExists=/var/lib/tuxwall-collector/reports.db
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/tuxwall-collector/tuxwall-collector.py --backup /var/lib/tuxwall-collector-backup --keep 7
+User=tuxwall-collector
+Group=tuxwall-collector
+StateDirectory=tuxwall-collector tuxwall-collector-backup
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+
+# Sandbox (same as the collector; no network needed)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateNetwork=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=256M
+TimeoutStartSec=10min

@@ -674,7 +674,44 @@ st, _, d = req("POST", "/report", {"key": RAW2, "ip": "45.83.64.130", "source": 
 check(st == 200 and d.get("accepted"), "new key accepted")
 lg = logs()
 check(RAW not in lg and RAW2 not in lg, "no raw key anywhere in the collector log")
+# /health (2026-12-08): loopback monitoring for the router's collector alert
+col.PUBLIC_CACHE.clear()
+st, _, d = req("GET", "/health")
+check(st == 200 and d["status"] == "ok" and d["db_ok"] is True and d["list_size"] >= 1
+      and d["truncated"] is False and 0 <= d["last_ingest_age_s"] < 60,
+      "/health ok: db, fresh ingest, list size (%s)" % {k: d.get(k) for k in ("status", "list_size")})
+check(not any(x in json.dumps(d) for x in (KID[:16], RAW, "reporter")), "/health carries no key data")
+with col.STORE.lock:
+    col.STORE._conn.execute("UPDATE report_events SET ts = ts - 7 * 3600")
+    col.STORE._conn.commit()
+st, _, d = req("GET", "/health")
+check(st == 200 and d["status"] == "degraded" and d["last_ingest_age_s"] > col.HEALTH_STALE_SECONDS,
+      "/health degraded when no report was accepted for > 6 h")
+real_qc = col.Store.db_health
+col.Store.db_health = lambda self, now=None: {"ok": False, "last_ingest": None}
+try:
+    st, _, d = req("GET", "/health")
+    check(st == 503 and d["status"] == "error", "/health 503 when the database check fails")
+finally:
+    col.Store.db_health = real_qc
 srv.shutdown()
+
+print("Daily backup (SQLite online backup API)")
+bdir = os.path.join(tempfile.mkdtemp(prefix="tw-collector-bak-"), "backups")
+src_db = os.path.join(http_dir, "reports.db")
+made = [col.backup_db(bdir, keep=2, src=src_db, now=now + i * 86400) for i in range(3)]
+left = sorted(os.listdir(bdir))
+check(left == sorted(os.path.basename(m) for m in made[1:]), "keeps the newest 2 copies: %s" % left)
+check(oct(os.stat(bdir).st_mode & 0o777) == "0o700" and
+      all(oct(os.stat(os.path.join(bdir, n)).st_mode & 0o777) == "0o600" for n in left),
+      "backup dir 0700, copies 0600")
+bc = sqlite3.connect(made[-1])
+n_src = sqlite3.connect(src_db).execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+check(bc.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+      and bc.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == n_src
+      and bc.execute("PRAGMA journal_mode").fetchone()[0] == "delete",
+      "copy is consistent, complete and self-contained (%d reports)" % n_src)
+bc.close()
 
 if len(sys.argv) > 1:
     print("Audit of %s" % sys.argv[1])

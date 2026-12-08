@@ -157,6 +157,19 @@ CORE_TYPES = (
        ("warning", "critical")),
 )
 
+# The tuxwall.org community ban collector (2026-12-08): only on a router
+# that runs the collector itself (/opt/tuxwall-collector or its unit), so
+# normal installs never list these types. api_server._collector_conditions
+# polls the collector's loopback /health.
+COLLECTOR_TYPES = (
+    _t("collector-down", ("collector:down",), "Community ban collector is down",
+       "The local tuxwall.org collector (tuxwall-collector.service) does not answer its health check or its "
+       "database check fails (after 4 failed checks in a row, about 2 minutes).", "services", ("critical",)),
+    _t("collector-stale", ("collector:stale",), "Community ban collector: no new reports",
+       "The collector runs but accepted no report for more than 6 hours (reporting installs, nginx or the "
+       "network path may be broken).", "services", ("warning",), default="dashboard"),
+)
+
 # The tripwire's own pushes (tuxwall-tripwire notify(), 3.4.3): it runs as
 # its own service and reads the mode of these ids from alerts.json "types"
 # itself; "Dashboard only" keeps the push off the phone (the event stays in
@@ -324,13 +337,16 @@ def plugin_types(pid, name, declared=()):
     return out
 
 
-def compose(plugins=(), units=None):
+def compose(plugins=(), units=None, collector=False):
     """The registry: core + service + device types, then for every plugin
     that may run (installed, enabled, not blocked) its types. plugins:
-    [{"id", "name", "types": [declared]}] - the caller filters.
+    [{"id", "name", "types": [declared]}] - the caller filters. collector:
+    this router runs the tuxwall.org collector (adds COLLECTOR_TYPES).
     -> [type dict] (with source_label)."""
     out = []
     core = service_types(units) + list(CORE_TYPES) + list(TRIPWIRE_TYPES)
+    if collector:
+        core += list(COLLECTOR_TYPES)
     # grouped by source (stable: list order within a group), "Other core alerts" last in Core
     core.sort(key=lambda t: (SOURCE_ORDER.index(t["source"]), t["id"] == "core-other"))
     for t in core + list(DEVICE_TYPES):

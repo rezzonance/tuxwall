@@ -1302,6 +1302,40 @@ def t_canary_fast():
     RUN.canary_fail, RUN.cscli_delay, RUN.canary_rows = set(), 0.0, {}
 
 
+def t_collector_alert():
+    """2026-12-08: collector:down / collector:stale only where the collector
+    runs, debounced."""
+    saved = (A.COLLECTOR_PATHS, A._collector_health)
+    try:
+        A.COLLECTOR_PATHS = (os.path.join(TMP, "no-such-collector"),)
+        A._collector_health = lambda: (None, "refused")
+        check(all(A._collector_conditions() == [] for _ in range(6)),
+              "no local collector: never a collector alert (normal installs)")
+        marker = os.path.join(TMP, "tuxwall-collector.py")
+        open(marker, "w").close()
+        A.COLLECTOR_PATHS = (marker,)
+        A._COLLECTOR_WATCH.update(fails=0, detail="")
+        runs = [A._collector_conditions() for _ in range(4)]
+        check(runs[:3] == [[], [], []] and runs[3] and runs[3][0][0] == "collector:down"
+              and runs[3][0][1] == "critical", "down only after 4 failed checks in a row")
+        A._collector_health = lambda: ({"status": "ok", "db_ok": True, "last_ingest_age_s": 120}, "")
+        check(A._collector_conditions() == [], "healthy again: resolves, counter reset")
+        A._collector_health = lambda: (None, "refused")
+        check(A._collector_conditions() == [], "a single failed check (restart) raises nothing")
+        A._collector_health = lambda: ({"status": "error", "db_ok": False}, "HTTP 503")
+        for _ in range(3):
+            last = A._collector_conditions()
+        check(last and "database" in last[0][3], "database check failure counts as down")
+        A._collector_health = lambda: ({"status": "degraded", "db_ok": True,
+                                        "last_ingest_age_s": 7 * 3600}, "")
+        r = A._collector_conditions()
+        check(len(r) == 1 and r[0][0] == "collector:stale" and r[0][1] == "warning",
+              "no accepted report for > 6 h: collector:stale (warning)")
+    finally:
+        A.COLLECTOR_PATHS, A._collector_health = saved
+        A._COLLECTOR_WATCH.update(fails=0, detail="")
+
+
 def t_load():
     """Sandboxed tarpit on 127.0.0.2 (never the WAN listeners): one client
     opens 60 connections; the per-IP cap holds and fds stay bounded."""
@@ -1392,6 +1426,7 @@ def main():
     try:
         for t in (t_ttl_map, t_slots, t_threshold, t_listener, t_lan_guard, t_guard_paths,
                   t_guard_recheck, t_categories, t_reporting, t_community_settings, t_community_pages,
+                  t_collector_alert,
                   t_canary_fw, t_canary_wan, t_canary_fast, t_canary_log, t_load):
             t()
         bad = [c for c in RUN.calls if os.path.basename(c[0]) == "cscli"

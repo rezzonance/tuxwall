@@ -5,6 +5,10 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /opt/tuxwall-collector/tuxwall-collector.py
+# Restart=always covers on-failure (crash, OOM kill, non-zero exit) and a
+# clean exit alike; RestartSec=3 keeps it under the default start limit
+# (5 starts in 10 s), so it is retried indefinitely. Down/stale ingestion
+# raises a router alert (System > Alerts: "Community ban collector ...").
 Restart=always
 RestartSec=3
 

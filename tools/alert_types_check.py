@@ -108,6 +108,18 @@ def t_registry():
           and any(t["id"] == "service-x" for t in T.compose([], units=(("x.service", "X", "critical"),))),
           "service types come from core_services.incident_units()")
     check(not [t for t in T.compose([]) if t["source"].startswith("plugin:")], "no plugin -> no plugin types")
+    # 2026-12-08: the community ban collector's types exist only where it runs
+    check(not [t for t in T.compose([]) if t["id"].startswith("collector-")],
+          "no local collector -> no collector alert types (normal installs)")
+    col = {t["id"]: t for t in T.compose([], collector=True) if t["id"].startswith("collector-")}
+    check(set(col) == {"collector-down", "collector-stale"}
+          and col["collector-down"]["default"] == "push" and col["collector-down"]["severities"] == ("critical",)
+          and col["collector-stale"]["default"] == "dashboard"
+          and col["collector-stale"]["severities"] == ("warning",),
+          "collector types: down = Push + dashboard (critical), stale = Dashboard only (warning)")
+    idx = T.Index(T.compose([], collector=True))
+    check(idx.type_id("collector:down") == "collector-down" and idx.type_id("collector:stale") == "collector-stale",
+          "collector incident keys map to their types")
 
 
 def t_core_keys_covered():

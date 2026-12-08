@@ -27190,7 +27190,7 @@ def _alert_registry(fresh=False):
         units = _cs.incident_units() if _cs is not None else None
     except Exception:
         units = None
-    reg = _at.compose(_alert_registry_plugins(), units)
+    reg = _at.compose(_alert_registry_plugins(), units, collector=_collector_local())
     index = _at.Index(reg)
     with _ALERT_REGISTRY_LOCK:
         _ALERT_REGISTRY.update(at=now, reg=reg, index=index)
@@ -27764,6 +27764,66 @@ def _wan_watch_conditions(now, route_dev):
 _INCIDENT_CHECK_ERRORS = set()
 
 
+# tuxwall.org community ban collector (2026-12-08). Only on the router that
+# runs it (the tuxwall.org server): every other install returns nothing here
+# and never lists the two alert types (alert_types.COLLECTOR_TYPES).
+# collector:down (critical, Push + dashboard): /health unanswered or its DB
+# check failed COLLECTOR_DOWN_AFTER checks in a row (a restart takes ~3 s).
+# collector:stale (warning, Dashboard only): it answers but accepted no
+# report for COLLECTOR_STALE_SECONDS.
+COLLECTOR_PATHS = ("/opt/tuxwall-collector/tuxwall-collector.py",
+                   "/etc/systemd/system/tuxwall-collector.service")
+COLLECTOR_HEALTH_URL = "http://127.0.0.1:8009/health"
+COLLECTOR_DOWN_AFTER = 4
+COLLECTOR_STALE_SECONDS = 6 * 3600
+_COLLECTOR_WATCH = {"fails": 0, "detail": ""}
+
+
+def _collector_local():
+    return any(os.path.exists(p) for p in COLLECTOR_PATHS)
+
+
+def _collector_health():
+    """-> (health dict or None, error text)."""
+    try:
+        with urllib.request.urlopen(COLLECTOR_HEALTH_URL, timeout=4) as resp:
+            return json.loads(resp.read(65536).decode("utf-8", "replace")), ""
+    except urllib.error.HTTPError as exc:
+        try:
+            return json.loads(exc.read(65536).decode("utf-8", "replace")), "HTTP %d" % exc.code
+        except Exception:
+            return None, "HTTP %d" % exc.code
+    except Exception as exc:
+        return None, str(exc)[:160]
+
+
+def _collector_conditions(now=None):
+    """[(key, severity, title, detail)] for the incident monitor."""
+    if not _collector_local():
+        _COLLECTOR_WATCH.update(fails=0, detail="")
+        return []
+    data, err = _collector_health()
+    if not isinstance(data, dict) or data.get("status") == "error" or not data.get("db_ok"):
+        _COLLECTOR_WATCH["fails"] += 1
+        _COLLECTOR_WATCH["detail"] = ("its database check failed" if isinstance(data, dict)
+                                      else "no answer from %s (%s)" % (COLLECTOR_HEALTH_URL, err or "?"))
+        if _COLLECTOR_WATCH["fails"] >= COLLECTOR_DOWN_AFTER:
+            return [("collector:down", "critical", "Community ban collector is down",
+                     "tuxwall-collector: %s, %d checks in a row. Reports from installs are refused "
+                     "and the public ban list is not served. Check: systemctl status tuxwall-collector; "
+                     "journalctl -u tuxwall-collector." % (_COLLECTOR_WATCH["detail"], _COLLECTOR_WATCH["fails"]))]
+        return []
+    _COLLECTOR_WATCH.update(fails=0, detail="")
+    age = data.get("last_ingest_age_s")
+    if age is None or (isinstance(age, (int, float)) and age > COLLECTOR_STALE_SECONDS):
+        when = "never" if age is None else "%.1f h ago" % (age / 3600.0)
+        return [("collector:stale", "warning", "Community ban collector: no new reports",
+                 "The collector runs, but the last report it accepted was %s (threshold %d h). Check this "
+                 "router's own reporting (Security > Deception > Community), nginx (/report) and "
+                 "journalctl -u tuxwall-collector." % (when, COLLECTOR_STALE_SECONDS // 3600))]
+    return []
+
+
 def _incident_conditions():
     now = time.time()
     desired = {}
@@ -28238,6 +28298,14 @@ def _incident_conditions():
     except Exception as exc:
         _INCIDENT_CHECK_ERRORS.add("ddns:*")
         print("[incidents] ddns: %r" % (exc,), flush=True)
+
+    # --- tuxwall.org community ban collector (only where it is installed) ---
+    try:
+        for key, severity, title, detail in _collector_conditions(now):
+            add(key, severity, title, detail)
+    except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("collector:*")
+        print("[incidents] collector: %r" % (exc,), flush=True)
 
     # --- Plugin incidents (WiFi APs, certificates, ...; "plugin blocked") ----
     # Restored in 3.4.1 (dropped in 3.2.7): the checks run in the background,
