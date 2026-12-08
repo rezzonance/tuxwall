@@ -127,6 +127,12 @@ INFRA_NETS = (
     "208.67.222.0/24", "208.67.220.0/24", # OpenDNS
     "162.159.200.0/24",                   # Cloudflare NTP
     "216.239.32.0/19",                    # Google NTP backends
+    # 2026-12-08 audit (F3): the IPv6 resolvers were missing (Cloudflare's
+    # 2606:4700:4700::1111 is inside 2606:4700::/32 below)
+    "2001:4860:4860::/64",                # Google DNS (::8888, ::8844)
+    "2620:fe::/48",                       # Quad9 (::fe, ::9, ::10, ::11)
+    "2620:119:35::/64", "2620:119:53::/64",  # OpenDNS
+    "2001:4860:4806::/48",                # Google NTP (time.google.com)
 )
 PROTECTED_NETS = tuple(ipaddress.ip_network(n) for n in (
     "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "104.16.0.0/13",
@@ -1762,8 +1768,10 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {"ok": False, "error": "Invalid IP"})
             return
-        if not addr.is_global:
-            self._json(400, {"ok": False, "error": "Refusing private/reserved IP"})
+        if not addr.is_global or addr.is_multicast:
+            # is_global is True for most multicast (224/4, ff0e::/16, even
+            # ff02::1): never a real attack source
+            self._json(400, {"ok": False, "error": "Refusing private/reserved/multicast IP"})
             return
         matched = _protected_match(addr)
         if matched:
@@ -1774,7 +1782,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             self._json(400, {"ok": False, "error":
-                "Refusing protected infrastructure IP (Cloudflare edge / model API): publishing it would let one reporter cut the community off from shared infrastructure"})
+                "Refusing protected infrastructure IP (Cloudflare edge, public DNS/NTP, model API): publishing it would let one reporter cut the community off from shared infrastructure"})
             return
         ip = str(addr)
 
@@ -1919,7 +1927,7 @@ def _public_ip_or_none(raw):
         addr = _plain_ip(ipaddress.ip_address(urllib.parse.unquote(raw or "")))
     except ValueError:
         return None
-    if getattr(addr, "scope_id", None) or not addr.is_global:
+    if getattr(addr, "scope_id", None) or not addr.is_global or addr.is_multicast:
         return None
     return addr
 

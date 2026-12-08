@@ -3963,6 +3963,19 @@ PROTECTED_NETS = tuple(ipaddress.ip_network(n) for n in (
     "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
     "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 ))
+# Public DNS / NTP (the collector's INFRA_NETS): remote community intel and
+# the deception layer never ban or report them - a forged feed entry would
+# cut DNS for every client that uses them directly. 2026-12-08: also local,
+# so this no longer depends on the collector-published list, and the IPv6
+# resolvers were missing on both sides. Not part of PROTECTED_NETS: the
+# admin's own banlist and allowlist checks keep their meaning.
+COMMUNITY_INFRA_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "1.1.1.0/24", "1.0.0.0/24", "8.8.8.0/24", "8.8.4.0/24",
+    "9.9.9.0/24", "149.112.112.0/24", "208.67.222.0/24", "208.67.220.0/24",
+    "162.159.200.0/24", "216.239.32.0/19",
+    "2001:4860:4860::/64", "2620:fe::/48", "2620:119:35::/64", "2620:119:53::/64",
+    "2001:4860:4806::/48",
+))
 
 
 def _ip_in_published(value, networks):
@@ -3974,12 +3987,15 @@ def _ip_in_published(value, networks):
     return any(addr in net for net in networks)
 
 
-def _ip_in_protected(value):
+def _ip_in_protected(value, community=False):
+    """In PROTECTED_NETS (CDN / model API); community=True: also the public
+    DNS / NTP ranges (COMMUNITY_INFRA_NETS) - remote feed and deception."""
     try:
         addr = _plain_ip(ipaddress.ip_address(str(value)))
     except ValueError:
         return False
-    return any(addr in net for net in PROTECTED_NETS)
+    nets = PROTECTED_NETS + COMMUNITY_INFRA_NETS if community else PROTECTED_NETS
+    return any(addr in net for net in nets)
 
 
 def _plain_ip(addr):
@@ -4121,7 +4137,7 @@ class CommunityAutoWorker(threading.Thread):
             if str(b.get("severity") or "low").lower() in ("low", "info"):
                 skipped_low += 1
                 continue
-            if _ip_in_protected(b["ip"]):
+            if _ip_in_protected(b["ip"], community=True):
                 skipped_cf += 1     # never ban protected infra from remote intel
                 continue
             if published and _ip_in_published(b["ip"], published):
@@ -5398,7 +5414,7 @@ def _report_payload(ip, hits=0, reason="", source="", category="", suricata=None
         addr = ipaddress.ip_address((ip or "").strip())
     except ValueError:
         return None
-    if not addr.is_global:
+    if not addr.is_global or addr.is_multicast:
         return None
     payload = {
         "ip": str(addr),
@@ -6621,13 +6637,13 @@ def _deception_guard(ip):
     allowed = _allowlist_match(addr)
     if allowed:
         return "CrowdSec allowlist %s" % allowed
-    if not addr.is_global:
+    if not addr.is_global or addr.is_multicast:
         return "non-global address"
     if _honey_is_lan(s):
         return "LAN/VLAN/VPN address (incl. the delegated IPv6 prefix)"
     if _honey_is_self(s) or _is_own_or_recent_wan(s):
         return "this router's own (or recent) WAN address"
-    if _ip_in_protected(s):
+    if _ip_in_protected(s, community=True):
         return "protected infrastructure range"
     pub = _community_published_protected()
     if pub and _ip_in_published(s, pub):

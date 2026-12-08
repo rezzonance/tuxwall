@@ -446,6 +446,10 @@ def t_guard_paths():
         WAN4: "own", WAN6: "own", CF: "protected", "2606:4700::1": "protected",
         "93.184.215.14": "published", NTP: "infrastructure", "198.51.100.77": "non-global",
         "::ffff:" + CF: "protected",
+        # 2026-12-08 (F3/F4): public v6 DNS and multicast
+        "2001:4860:4860::8888": "protected (Google DNS v6)", "2620:fe::fe": "protected (Quad9 v6)",
+        "2620:119:35::35": "protected (OpenDNS v6)", "8.8.8.8": "protected (Google DNS)",
+        "224.0.0.1": "multicast", "ff0e::1": "multicast",
     }
     with open(A.RECENT_WAN_FILE, "w") as f:
         json.dump(["71.1.2.3"], f)
@@ -514,6 +518,24 @@ def t_guard_paths():
     check(A.REPORT_Q["items"][-1]["payload"]["category"] == "scan"
           and "telnet probe on 23/tcp" in A.REPORT_Q["items"][-1]["payload"]["reason"],
           "auto_ban off: still reported (telnet -> scan)")
+    # 2026-12-08 (F3): community-auto never bans public DNS/NTP (v4 or v6)
+    # from the remote feed, even at medium+, while the admin's own banlist
+    # keeps its narrower PROTECTED_NETS meaning
+    check(A._ip_in_protected("2620:fe::fe", community=True) and A._ip_in_protected("8.8.4.4", community=True)
+          and not A._ip_in_protected("8.8.4.4"), "public DNS: protected for community intel only")
+    banned = []
+    saved = (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips)
+    try:
+        A.build_community_bans = lambda: {"ok": True, "protected": [], "bans": [
+            {"ip": ip, "severity": "medium"} for ip in ("2001:4860:4860::8888", "2620:fe::fe", "9.9.9.9",
+                                                         "2620:119:53::53", ATTACKER)]}
+        A.build_crowdsec = lambda: {"ok": True, "decisions": []}
+        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False: banned.append(ip) or {"ok": True}
+        A._community_never_ban_ips = lambda: set()
+        A.CommunityAutoWorker()._pass()
+    finally:
+        (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips) = saved
+    check(banned == [ATTACKER], "community-auto skips public DNS v4/v6 feed entries (%s)" % banned)
     with A.COMMUNITY_BANS_LOCK:
         A.COMMUNITY_BANS_CACHE["data"] = None
 

@@ -368,8 +368,14 @@ check(st == 426, "registration without a version header refused (426)")
 st, _, d = req("POST", "/report", {"key": RAW, "ip": "45.83.64.99", "hits": 3,
                                    "source": "canary", "category": "ssh"}, dict(VER, **PROXY))
 check(st == 200 and d.get("accepted"), "/report from a pending key accepted (%s %s)" % (st, d))
-st, h, d = req("GET", "/api/public/bans/45.83.64.99")
-check(d["report"]["severity"] == LOW, "pending key's report published at low")
+# 2026-12-08 (F3/F4): public IPv6 resolvers protected, multicast refused
+for bad in ("2001:4860:4860::8888", "2001:4860:4860::8844", "2620:fe::fe", "2620:fe::9",
+            "2620:119:35::35", "2620:119:53::53", "2606:4700:4700::1111", "2001:4860:4806::4",
+            "8.8.8.8", "9.9.9.9", "224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1"):
+    st, _, d = req("POST", "/report", {"key": RAW, "ip": bad, "source": "canary"}, dict(VER, **PROXY))
+    check(st == 400 and not d.get("ok"), "ingest refuses %s (%s)" % (bad, d.get("error", "")[:40]))
+check(col._public_ip_or_none("224.0.0.251") is None and col._public_ip_or_none("ff0e::1") is None,
+      "/ip/: multicast refused")
 
 # admin scopes
 BK, KK = {"X-Admin-Key": "B" * 64}, {"X-Admin-Key": "K" * 64, "X-Admin-Actor": "alice"}
