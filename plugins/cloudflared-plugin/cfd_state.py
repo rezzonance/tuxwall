@@ -2,17 +2,30 @@
 debounce clocks.
 
 The plugin directory is root-owned and content-pinned, and the worker runs
-unprivileged: the only place it can write is tuxwall.service's private
-temporary area. STATE_DIR survives between polls and is cleared when the
-TuxWall service restarts (the debounce clocks then start again, and the
-weekly update reminder may repeat once).
+unprivileged. On TuxWall 3.5.3+ it runs as its own account with a private
+home: STATE_DIR is $HOME/state and survives restarts. Older cores: the
+service's private temporary area, cleared when the TuxWall service restarts
+(the debounce clocks then start again, the weekly update reminder may
+repeat once).
 """
 import fcntl
 import json
 import os
 import stat
 
-STATE_DIR = "/var/tmp/tuxwall-cloudflared"
+PLUGIN_HOME_BASE = "/var/lib/tuxwall/plugin-home/"
+
+
+def _default_state_dir():
+    """TuxWall 3.5.3+: the plugin's own, persistent home (twp-cloudflared).
+    Older cores: tuxwall.service's private /var/tmp, as in 0.1.0."""
+    home = os.environ.get("HOME") or ""
+    if home.startswith(PLUGIN_HOME_BASE) and os.path.isdir(home):
+        return os.path.join(home, "state")
+    return "/var/tmp/tuxwall-cloudflared"
+
+
+STATE_DIR = _default_state_dir()
 STATE_FILE = "state.json"
 
 

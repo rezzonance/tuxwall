@@ -83,7 +83,7 @@ def helper_call(cfg, verb, args=None, timeout=15):
     except ValueError:
         return {"ok": False, "helper": "error", "error": "The helper returned no valid answer."}
     if out.get("auth") is False:
-        out["helper"] = "key-mismatch"
+        out["helper"] = "peer-refused" if "account" in str(out.get("error")) else "key-mismatch"
     return out if isinstance(out, dict) else {"ok": False, "error": "bad helper answer"}
 
 
@@ -251,6 +251,7 @@ def build_status(cfg, sysm=None, now=None, use_helper=True):
     return {
         "ok": True, "generated": int(now), "summary": summary, "package": pkg, "repo": det.get("repo") or [],
         "tunnels": tunnels, "findings": findings, "setup": setup, "privileged": privileged,
+        "foreign_processes": det.get("foreign_processes") or [], "untrusted_units": det.get("untrusted_units") or [],
         "verify_seconds": _int_setting(cfg, "verify_seconds", core.VERIFY_SECONDS, 15, 300),
     }
 
@@ -364,6 +365,18 @@ def build_findings(det, tunnels, local_ips):
                         "title": "Unused tunnel file: %s" % f["path"],
                         "detail": "No running tunnel references it (an old credentials file or token?). Remove "
                                   "it if it belongs to a deleted tunnel."})
+    for p in det.get("foreign_processes") or []:
+        out.append({"id": "foreign-process", "severity": "info", "pid": p["pid"],
+                    "title": "cloudflared process outside systemd (pid %d, uid %d%s)" % (
+                        p["pid"], p["uid"], ", " + p["unit"] if p.get("unit") else ""),
+                    "detail": "Started by hand, cron or a container - or another program named cloudflared. Its "
+                              "arguments, files and metrics are not read, and it does not block the plugin's own "
+                              "tunnel."})
+    for u in det.get("untrusted_units") or []:
+        out.append({"id": "untrusted-unit", "severity": "warning", "unit": u,
+                    "title": "Unit file not root-only: %s (ignored)" % u,
+                    "detail": "A cloudflared unit that a non-root user can edit is never trusted: make it "
+                              "root:root 0644 (and its drop-ins)."})
     rank = {"critical": 0, "warning": 1, "info": 2}
     out.sort(key=lambda f: (rank.get(f["severity"], 3), f["id"] == "outbound-only"))
     return out

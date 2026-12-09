@@ -190,7 +190,7 @@
     const ok = h.state === "ok";
     $("#cfd-helper-state").innerHTML = ok ? `<span class="badge badge-ok">installed ${esc(h.version)}</span>` : '<span class="badge">not active</span>';
     $("#cfd-helper").innerHTML = `
-      <p class="muted bl-note">Reading the status needs no privileges. Installing, adopting, restarting, updating and token changes go through a small root helper that you install once (the dashboard cannot use sudo). The AI assistant may only read the status (<code>sudo tuxwall-cloudflared-helper status</code>).</p>
+      <p class="muted bl-note">Reading the status needs no privileges. Installing, adopting, restarting, updating and token changes go through a small root helper that you install once (the dashboard cannot use sudo). The AI assistant may only read the status (<code>sudo tuxwall-diag cloudflared</code>). Needs TuxWall 3.5.3+: only the plugin's own account may talk to the helper.</p>
       ${ok ? (h.outdated ? `<div class="vl-info">The helper (${esc(h.version)}) is older than the plugin: run the setup command again.</div>` : "")
         : `<div class="vl-info">${h.error ? esc(h.error) + "<br>" : ""}Install it in a root shell on the router:<br><code>${esc(h.setup)}</code><br>Remove it again with <code>${esc(h.setup)} --remove</code>.</div>`}`;
   }

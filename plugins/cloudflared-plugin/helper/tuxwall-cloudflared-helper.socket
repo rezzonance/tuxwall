@@ -1,5 +1,6 @@
 # TuxWall Cloudflare Tunnel plugin: the root helper's socket (installed by
-# setup-helper.sh). Every request must carry the helper key.
+# setup-helper.sh). Only root and the plugin's own account twp-cloudflared may
+# connect (group + SO_PEERCRED); every request must also carry the helper key.
 [Unit]
 Description=TuxWall Cloudflare Tunnel plugin helper socket
 

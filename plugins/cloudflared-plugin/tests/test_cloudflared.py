@@ -82,9 +82,15 @@ RestartSec=10
 class Fake(core.System):
     """A host: files under a temp root, commands answered from memory."""
 
+    root_uid = os.getuid()          # files the test creates count as root-owned
+
     def __init__(self, root):
         super().__init__(root)
         self.t = time.time()
+        self.metric_uid = {}            # port -> uid owning the listener (default 0)
+        self.gpg_keys = [core.KEY_FPRS[0]]
+        self.account = (4321, 4321)
+        self.chowns = []
         self.calls = []
         self.units = {}
         self.metrics = {}
@@ -92,7 +98,6 @@ class Fake(core.System):
         self.pkg = None                 # installed version or None
         self.candidate = None
         self.token_file_flag = True
-        self.fpr = core.KEY_FPRS[0]
         self.on_start = None            # unit -> metrics text (or None) after start/restart
         self.helper = None
 
@@ -119,6 +124,7 @@ class Fake(core.System):
                 argv = core.split_exec(execs[-1].split("=", 1)[1])
             self.put("/proc/%d/cmdline" % pid, "\0".join(argv) + "\0")
             self.put("/proc/%d/comm" % pid, "cloudflared\n")
+            self.put("/proc/%d/status" % pid, "Name:\tcloudflared\nUid:\t0\t0\t0\t0\n")
             self.put("/proc/%d/cgroup" % pid, "0::/system.slice/%s\n" % name)
         if port:
             self.metrics[port] = metrics_text(conns, reg=reg)
@@ -129,6 +135,24 @@ class Fake(core.System):
         self.put("/usr/bin/cloudflared", "#!/bin/false\n", 0o755)
 
     # host
+    def read(self, path, limit=1 << 20):
+        if path in ("/proc/net/tcp", "/proc/net/tcp6"):
+            if path.endswith("6"):
+                return "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid\n"
+            lines = ["  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid"]
+            for i, port in enumerate(sorted(self.metrics)):
+                lines.append("   %d: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %5d"
+                             % (i, port, self.metric_uid.get(port, 0)))
+            return "\n".join(lines) + "\n"
+        return super().read(path, limit)
+
+    def plugin_account(self):
+        return self.account
+
+    def chown(self, path, uid, gid):
+        self.chowns.append((path, uid, gid))
+        return True
+
     def now(self):
         return self.t
 
@@ -173,7 +197,10 @@ class Fake(core.System):
                 ex = core.analyze_exec(core.split_exec(ln.split("=", 1)[1]))
                 self.put("/proc/%d/cmdline" % pid, "\0".join(core.split_exec(ln.split("=", 1)[1])) + "\0")
                 self.put("/proc/%d/comm" % pid, "cloudflared\n")
+                self.put("/proc/%d/status" % pid, "Name:\tcloudflared\nUid:\t61234\t61234\t61234\t61234\n")
                 port = int(ex["metrics"].rsplit(":", 1)[1]) if ex["metrics"] else None
+                if port:
+                    self.metric_uid[port] = 61234
         if port:
             res = self.on_start(unit) if self.on_start else metrics_text(4)
             if res is None:
@@ -228,7 +255,15 @@ class Fake(core.System):
         if a[0] == "ip":
             return 0, json.dumps([{"addr_info": [{"local": "192.0.2.1"}, {"local": "127.0.0.1"}]}]), ""
         if a[0] == "gpg":
-            return 0, "pub:-:4096:1:X:1::::\nfpr:::::::::%s:\n" % self.fpr, ""
+            if "--show-keys" in a:
+                path = a[-1]
+                fprs = ([open(path).read().split(":", 1)[1]] if path.endswith("export.gpg") else self.gpg_keys)
+                return 0, "".join("pub:-:4096:1:X:1::::\nfpr:::::::::%s:\n" % f for f in fprs), ""
+            if "--export" in a:
+                with open(a[a.index("--output") + 1], "w") as f:
+                    f.write("exported:" + a[-1])
+                return 0, "", ""
+            return 0, "", ""
         if a[0] == "systemd-run":
             self.helper.run_job(a[-1])
             return 0, "", ""
@@ -236,6 +271,8 @@ class Fake(core.System):
             if a[1] == "update":
                 return 0, "", ""
             if a[1] == "install":
+                if "--allow-downgrades" in a and getattr(self, "downgrade_fails", False):
+                    return 100, "", "E: Version '2025.9.1' for 'cloudflared' was not found"
                 if "--only-upgrade" in a:
                     self.pkg = self.candidate
                 elif any(x.startswith("cloudflared=") for x in a):
@@ -255,6 +292,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="cfd-test-")
         self.fake = Fake(os.path.join(self.tmp, "root"))
         os.makedirs(self.fake.p("/etc/cloudflared"))
+        os.chmod(self.fake.p("/etc/cloudflared"), 0o755)
         os.makedirs(self.fake.p("/proc"))
         os.makedirs(self.fake.p("/etc/systemd/system"))
         self._state_dir = cfd_state.STATE_DIR
@@ -408,10 +446,11 @@ class DetectionTests(Base):
         self.assertEqual(by["cloudflared-a.service"]["metrics"]["address"], "127.0.0.1:20241")
         self.assertEqual(by["cloudflared-b.service"]["metrics"]["address"], "127.0.0.1:20242")
         self.assertEqual(by["cloudflared-b.service"]["state"], "degraded")
-        q = by["cloudflared (pid 5003)"]
-        self.assertEqual((q["ownership"], q["auth"], q["quick_url"]), ("process", "quick", "http://localhost:8080"))
-        self.assertEqual(q["metrics"]["address"], "127.0.0.1:20243")
-        self.assertFalse(q["can"]["adopt"])
+        # a cloudflared started outside systemd is listed, never inspected (M2)
+        self.assertNotIn("cloudflared (pid 5003)", by)
+        det = core.detect(self.fake)
+        self.assertEqual([p["pid"] for p in det["foreign_processes"]], [5003])
+        self.assertEqual(v["foreign_processes"][0]["pid"], 5003)
 
     def test_no_restart_and_hand_made_unit_name(self):
         self.fake.install_pkg()
@@ -511,11 +550,27 @@ class InstallTests(Base):
         self.assertEqual(self.status()["summary"]["state"], "not-configured")
 
     def test_install_refuses_unknown_key(self):
-        self.fake.fpr = "0" * 40
+        self.fake.gpg_keys = ["0" * 40]
         job = self.job("install-package", {})
         self.assertEqual(job["state"], "failed")
-        self.assertIn("unexpected fingerprint", job["error"])
+        self.assertIn("instead of exactly Cloudflare's pinned key", job["error"])
         self.assertFalse(self.fake.isfile(core.REPO_LIST) or self.fake.isfile(core.KEYRING))
+
+    def test_install_refuses_appended_key_m1(self):
+        """M1 (review poc5): the real key with another key appended -> refused, nothing written."""
+        self.fake.gpg_keys = [core.KEY_FPRS[0], "FC3652D6A133BB88CABFCE0BB9A28EDA3E324870"]
+        job = self.job("install-package", {})
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("holds 2 key(s)", job["error"])
+        self.assertFalse(self.fake.isfile(core.REPO_LIST) or self.fake.isfile(core.KEYRING))
+
+    def test_keyring_is_the_exported_pinned_key_only(self):
+        self.fake.candidate = "2025.9.1"
+        self.assertEqual(self.job("install-package", {})["state"], "ok")
+        self.assertEqual(self.fake.read(core.KEYRING), "exported:" + core.KEY_FPRS[0])
+        exports = [c for c in self.fake.calls if c[0] == "gpg" and "--export" in c]
+        self.assertEqual(len(exports), 1)
+        self.assertEqual(exports[0][-1], core.KEY_FPRS[0])
 
     def test_create_service_connects(self):
         self.fake.install_pkg()
@@ -523,7 +578,13 @@ class InstallTests(Base):
         self.assertEqual(job["state"], "ok", job)
         unit = self.fake.read("/etc/systemd/system/cloudflared.service")
         self.assertIn(core.UNIT_MARKER, unit)
-        self.assertIn("run --token-file /etc/cloudflared/token", unit)
+        self.assertIn("LoadCredential=token:/etc/cloudflared/token", unit)
+        self.assertIn("run --token-file %d/token", unit)
+        for line in ("DynamicUser=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes",
+                     "PrivateDevices=yes", "CapabilityBoundingSet=\n", "SystemCallFilter=@system-service",
+                     "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK"):
+            self.assertIn(line, unit, "M3 hardening: %s" % line)
+        self.assertNotIn("User=root", unit)
         self.assertIn("--metrics 127.0.0.1:20241", unit)
         v = self.status()
         t = v["tunnels"][0]
@@ -536,10 +597,12 @@ class InstallTests(Base):
         job = self.job("create-service", {"token": TOKEN})
         self.assertEqual(job["state"], "ok", job)
         unit = self.fake.read("/etc/systemd/system/cloudflared.service")
-        self.assertIn("EnvironmentFile=/etc/cloudflared/tunnel.env", unit)
-        self.assertNotIn("TUNNEL_TOKEN", unit)
-        self.assertEqual(self.fake.read(core.ENV_FILE), "TUNNEL_TOKEN=%s\n" % TOKEN)
-        self.assertEqual(self.status()["tunnels"][0]["auth"], "token-env-file")
+        self.assertIn("ExecStart=/bin/sh -c 'TUNNEL_TOKEN=$$(cat %d/token) exec /usr/bin/cloudflared", unit)
+        self.assertIn("DynamicUser=yes", unit)
+        self.assertNotIn(TOKEN, unit)
+        self.assertEqual(self.fake.read(core.TOKEN_FILE), TOKEN + "\n")
+        t = self.status()["tunnels"][0]
+        self.assertEqual((t["auth"], t["token_file"], t["ownership"]), ("token-file", core.TOKEN_FILE, "plugin"))
 
     def test_fake_token_fails_cleanly_with_reason(self):
         self.fake.install_pkg()
@@ -780,6 +843,183 @@ class AlertTests(Base):
         self.assertEqual(types["tunnel-down"].get("default", "push"), "push")
         self.assertEqual(types["tunnel-degraded"]["default"], "dashboard")
         self.assertEqual(types["update-available"]["default"], "dashboard")
+
+
+# ── the security review's findings (H1, M1-M3, L1-L5) ───────────────────────
+
+class ReviewFixTests(Base):
+    def test_m2_foreign_process_is_never_inspected(self):
+        """review poc2: a process named cloudflared (any user) with --config / --token-file of its choosing."""
+        self.owner_setup()
+        self.fake.put("/root/secret.yml", "tunnel: ROOT-ONLY-VALUE\ningress:\n  - hostname: x\n    service: y\n", 0o600)
+        self.fake.put("/root/.ssh/id_ed25519", "k", 0o600)
+        argv = ["/tmp/cloudflared", "tunnel", "--config", "/root/secret.yml", "--metrics", "127.0.0.1:20242",
+                "run", "--token-file", "/root/.ssh/id_ed25519"]
+        self.fake.put("/proc/6000/cmdline", "\0".join(argv) + "\0")
+        self.fake.put("/proc/6000/comm", "cloudflared\n")
+        self.fake.put("/proc/6000/status", "Uid:\t1001\t1001\t1001\t1001\n")
+        self.fake.metrics[20242] = metrics_text(4)
+        self.fake.metric_uid[20242] = 1001
+        det = core.detect(self.fake, privileged=True)
+        dumped = json.dumps(det)
+        self.assertNotIn("ROOT-ONLY-VALUE", dumped)
+        self.assertNotIn("id_ed25519", dumped)
+        self.assertNotIn("/root", dumped)
+        self.assertEqual(det["foreign_processes"], [{"pid": 6000, "uid": 1001, "unit": ""}])
+        self.assertEqual([t["unit"] for t in det["tunnels"]], ["cloudflared.service"])
+        # and it never blocks install/update of the plugin's own tunnel
+        v = self.status()
+        self.assertEqual(v["setup"]["blocked_reason"].count("pid"), 0)
+
+    def test_m2_fifo_symlink_and_foreign_config_refused(self):
+        """review poc3: a FIFO as --config never blocks; symlinks and writable files outside /etc/cloudflared are refused."""
+        self.fake.install_pkg()
+        os.mkfifo(self.fake.p("/etc/cloudflared/fifo.yml"))
+        os.symlink("/etc/shadow", self.fake.p("/etc/cloudflared/link.yml"))
+        self.fake.put("/opt/cfg.yml", "tunnel: x\n", 0o666)
+        for i, cfg in enumerate(("/etc/cloudflared/fifo.yml", "/etc/cloudflared/link.yml", "/opt/cfg.yml")):
+            self.fake.add_unit("cf%d.service" % i, "[Service]\nExecStart=/usr/bin/cloudflared --config %s tunnel run\n"
+                               % cfg, pid=7100 + i, port=None)
+        t0 = time.time()
+        det = core.detect(self.fake)
+        self.assertLess(time.time() - t0, 5)
+        why = {t["unit"]: (t["config_info"] or {}).get("reason", "") for t in det["tunnels"]}
+        self.assertEqual(why["cf0.service"], "not a regular file")
+        self.assertIn("cannot open", why["cf1.service"])
+        self.assertIn("not a root-owned file", why["cf2.service"])
+
+    def test_m2_yaml_alias_bomb_and_oversize_refused(self):
+        bomb = "a: &a [x,x,x,x,x,x,x,x,x]\n" + "".join(
+            "%s: &%s [*%s,*%s,*%s,*%s,*%s,*%s,*%s,*%s,*%s]\n" % ((chr(98 + i), chr(98 + i)) + (chr(97 + i),) * 9)
+            for i in range(8)) + "ingress:\n  - service: *i\n"
+        t0 = time.time()
+        got = core.parse_config_yaml(bomb)
+        self.assertLess(time.time() - t0, 3)
+        self.assertLess(len(json.dumps(got)), 5000)
+        self.assertTrue(got.get("unreadable") or all(len(r["service"]) <= 512 for r in got["ingress"]))
+        self.assertTrue(core.parse_config_yaml("x" * (core.SAFE_READ_MAX + 1)).get("unreadable"))
+        self.fake.put("/etc/cloudflared/big.yml", "#" * (core.SAFE_READ_MAX + 10))
+        self.assertEqual(self.fake.safe_read("/etc/cloudflared/big.yml")[0], None)
+        r = core.parse_config_yaml("ingress:\n  - hostname: [1, 2]\n    service: {a: b}\n  - hostname: " + "h" * 400
+                                   + "\n    service: http://localhost\n")
+        self.assertEqual(r["ingress"][0]["hostname"], "")
+        self.assertEqual(len(r["ingress"][1]["hostname"]), 253)
+
+    def test_m2_untrusted_unit_ignored(self):
+        self.fake.install_pkg()
+        self.fake.add_unit("evil.service", "[Service]\nExecStart=/usr/bin/cloudflared --config /root/x.yml tunnel run\n",
+                           pid=7200, port=None)
+        os.chmod(self.fake.p("/etc/systemd/system/evil.service"), 0o666)
+        det = core.detect(self.fake)
+        self.assertEqual(det["tunnels"], [])
+        self.assertEqual(det["untrusted_units"], ["evil.service"])
+
+    def test_m2_metrics_only_from_the_tunnels_own_listener(self):
+        self.owner_setup()
+        self.fake.metric_uid[20241] = 1000          # someone else holds 20241 with fake numbers
+        t = self.status()["tunnels"][0]
+        self.assertEqual(t["metrics"]["address"], "")
+        self.assertIsNone(t["connections"])
+        self.assertEqual(t["state"], "unknown")
+
+    def test_h1_only_root_and_the_plugin_account(self):
+        req = {"auth": "k", "verb": "ping"}
+        self.assertTrue(self.helper.handle(req, "k", peer_uid=0)["ok"])
+        self.assertTrue(self.helper.handle(req, "k", peer_uid=4321)["ok"])
+        r = self.helper.handle(req, "k", peer_uid=65534)
+        self.assertFalse(r["ok"])
+        self.assertIn("not the cloudflared plugin's account", r["error"])
+        self.assertFalse(self.helper.handle(req, "wrong", peer_uid=4321)["ok"], "the key stays a second factor")
+        self.fake.account = None
+        self.assertFalse(self.helper.handle(req, "k", peer_uid=4321)["ok"], "account gone: root only")
+
+    def test_h1_serve_refuses_a_foreign_peer_before_reading(self):
+        a, b = socket.socketpair()
+        try:
+            t0 = time.time()
+            with mock.patch.object(core.System, "plugin_account", return_value=None), \
+                    mock.patch("sys.stderr"):
+                core.serve(fd=a.fileno())
+            self.assertLess(time.time() - t0, 2, "no 5 s wait for a request it never reads")
+            ans = json.loads(b.recv(65536).decode())
+            self.assertFalse(ans["ok"])
+            self.assertIs(ans["auth"], False)
+        finally:
+            a.close()
+            b.close()
+
+    def test_l1_non_ascii_auth_does_not_crash(self):
+        r = self.helper.handle({"auth": "\u00fc" * 8, "verb": "ping"}, "k", peer_uid=0)
+        self.assertFalse(r["ok"])
+        self.assertFalse(self.helper.handle({"auth": ["x"], "verb": "ping"}, "k", peer_uid=0)["ok"])
+
+    def test_l2_job_limits_and_job_file_access(self):
+        self.fake.install_pkg()
+        self.job("create-service", {"token": TOKEN})
+        run = [c for c in self.fake.calls if c[0] == "systemd-run"][0]
+        self.assertIn("--property=RuntimeMaxSec=1800", run)
+        self.assertIn("--property=MemoryMax=512M", run)
+        self.assertEqual(run[run.index("/usr/bin/python3") + 1], "-I")
+        jf = [f for f in self.fake.listdir(core.JOBS_DIR) if f.endswith(".json")][0]
+        self.assertEqual(oct(os.stat(self.fake.p(core.JOBS_DIR + "/" + jf)).st_mode & 0o777), "0o640")
+        self.assertIn((core.JOBS_DIR + "/" + jf, -1, 4321), self.fake.chowns)
+
+    def test_l2_stale_request_file_removed(self):
+        self.fake.makedirs(core.JOBS_DIR)
+        self.fake.put(core.JOBS_DIR + "/1-deadbeef.req", json.dumps({"verb": "x", "args": {"token": TOKEN}}), 0o600)
+        old = time.time() - 3600
+        os.utime(self.fake.p(core.JOBS_DIR + "/1-deadbeef.req"), (old, old))
+        self.fake.install_pkg()
+        self.job("install-package", {})
+        self.assertFalse(self.fake.lstat(core.JOBS_DIR + "/1-deadbeef.req"))
+
+    def test_l2_rollback_failure_is_reported(self):
+        self.fake.install_pkg("2025.9.1")
+        self.job("create-service", {"token": TOKEN})
+        self.fake.candidate = "2025.10.0"
+        self.fake.downgrade_fails = True
+        self.fake.on_start = lambda unit: metrics_text(0)
+        job = self.job("update", {})
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("ROLLBACK FAILED", job["error"])
+        self.assertNotIn("Rolled back to", job["error"])
+
+    def test_l2_adopt_recorded_only_after_verify(self):
+        self.owner_setup()
+        plan = core.adopt_plan(core.detect(self.fake)["tunnels"][0])
+        seen = []
+        orig = self.helper.verify
+
+        def verify(unit, since, seconds=None):
+            seen.append(dict(core.load_adoptions(self.fake)))
+            return orig(unit, since, seconds)
+        self.helper.verify = verify
+        job = self.job("adopt", {"unit": "cloudflared.service", "plan_hash": plan["plan_hash"]})
+        self.assertEqual(job["state"], "ok", job)
+        self.assertEqual(seen, [{}])
+        self.assertIn("cloudflared.service", core.load_adoptions(self.fake))
+
+    def test_l5_shred_never_follows_a_symlink(self):
+        self.fake.put("/victim", "keep me")
+        os.symlink(self.fake.p("/victim"), self.fake.p("/etc/cloudflared/token"))
+        self.assertFalse(self.fake.shred("/etc/cloudflared/token"))
+        self.assertEqual(self.fake.read("/victim"), "keep me")
+
+    def test_l5_insecure_cloudflared_dir_refused(self):
+        self.fake.install_pkg()
+        os.chmod(self.fake.p("/etc/cloudflared"), 0o777)
+        job = self.job("create-service", {"token": TOKEN})
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("only root can write", job["error"])
+        self.assertFalse(self.fake.isfile(core.TOKEN_FILE))
+
+    def test_l3_shebang_isolated(self):
+        with open(os.path.join(PLUGIN, "helper", "tuxwall_cloudflared_helper.py")) as f:
+            self.assertEqual(f.readline().strip(), "#!/usr/bin/python3 -I")
+        with open(os.path.join(PLUGIN, "helper", "setup-helper.sh")) as f:
+            setup = f.read()
+        self.assertNotIn("NOPASSWD", setup.replace("# no NOPASSWD", ""))
+        self.assertIn("--rotate", setup)
 
 
 # ── the socket: worker <-> helper ───────────────────────────────────────────

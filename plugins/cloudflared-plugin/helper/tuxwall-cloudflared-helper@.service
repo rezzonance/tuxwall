@@ -1,15 +1,20 @@
 # TuxWall Cloudflare Tunnel plugin: one helper request (socket-activated).
 # Long actions (install, adopt, update ...) run as separate
-# tuxwall-cloudflared-job-* units started with systemd-run.
+# tuxwall-cloudflared-job-* units started with systemd-run (RuntimeMaxSec,
+# MemoryMax). The peer is checked (SO_PEERCRED: root or twp-cloudflared)
+# before anything is read.
 [Unit]
 Description=TuxWall Cloudflare Tunnel plugin helper request
 CollectMode=inactive-or-failed
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/python3 /usr/local/sbin/tuxwall-cloudflared-helper serve
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/tuxwall-cloudflared-helper serve
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=60
+MemoryMax=256M
+ProtectHome=read-only
+PrivateTmp=yes
 UMask=0022

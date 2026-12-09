@@ -4,6 +4,30 @@ Status, security checks and alerts for **cloudflared** (Cloudflare Tunnel),
 plus an opt-in way to install a new tunnel. It works next to a tunnel you
 already run without touching it.
 
+## What's new in 0.1.1 (security review fixes)
+
+- **Helper access**: only root and the plugin's own account (`twp-cloudflared`,
+  TuxWall 3.5.3+) may connect (`SO_PEERCRED`); the key stays as a second factor
+  and is rotated by every setup run. Non-ASCII keys no longer crash a request;
+  a request must arrive within 5 s.
+- **apt key**: the download must hold exactly Cloudflare's pinned key; the
+  keyring apt trusts is `gpg --export` of that one key.
+- **Detection**: only root-owned unit files (and drop-ins) count, and paths,
+  config and metrics come from the unit, never from a process's arguments.
+  Other processes named `cloudflared` are listed but not inspected. Config and
+  credential files are read without following symlinks, never from a FIFO or
+  device, at most 256 KiB, and outside `/etc/cloudflared` only when root-owned;
+  YAML anchors/aliases are refused, fields length-capped. Metrics are read only
+  from a listener owned by the tunnel process's uid.
+- **New tunnels run sandboxed**: `DynamicUser=yes`, the token handed over by
+  systemd (`LoadCredential`, the file stays root 0600), `ProtectSystem=strict`,
+  no capabilities, `@system-service` system calls.
+- Update rollback checks apt's result and the reconnect again (and keeps the
+  old `.deb`); jobs have time and memory limits; an adoption is recorded only
+  after its check; token files are never followed through symlinks; an
+  `/etc/cloudflared` others can write is refused.
+- State in the plugin's own home on TuxWall 3.5.3+ (survives restarts).
+
 ## What's in 0.1.0
 
 - **Detection** of every cloudflared on the router: the apt package or a
@@ -27,9 +51,10 @@ already run without touching it.
      `/usr/share/keyrings/cloudflare-public-v2.gpg`, its fingerprint checked
      against the one built into the plugin) and the `cloudflared` package;
   2. paste the tunnel token from the Zero Trust dashboard. It is stored
-     root-only (0600) in `/etc/cloudflared/token` and read with
-     `--token-file` (an EnvironmentFile on cloudflared versions without
-     that flag) - never on a command line, never shown again;
+     root-only (0600) in `/etc/cloudflared/token`, handed to the service by
+     systemd (`LoadCredential`) and read with `--token-file` (through the
+     environment on cloudflared versions without that flag) - never on a
+     command line, never shown again;
   3. `cloudflared.service` is written (metrics on `127.0.0.1:20241`-`20245`),
      enabled and started, and the plugin waits for an edge connection. A
      token Cloudflare rejects fails cleanly: the service is stopped and
@@ -71,28 +96,29 @@ sudo sh /etc/tuxwall/plugins/cloudflared/helper/setup-helper.sh            # ins
 sudo sh /etc/tuxwall/plugins/cloudflared/helper/setup-helper.sh --remove   # remove
 ```
 
-It installs `/usr/local/sbin/tuxwall-cloudflared-helper`,
+The helper needs **TuxWall 3.5.3+**: the plugin worker then runs as its own
+account `twp-cloudflared`, and only that account and root may connect.
+
+It installs `/usr/local/sbin/tuxwall-cloudflared-helper` (only when the
+plugin's files match their integrity pin, all root-owned),
 `tuxwall-cloudflared-helper.socket` (+ `@.service`, one root process per
-request, `/run/tuxwall-cloudflared-helper.sock`, mode 0660 for the plugin
-worker's group) and a random key in `/etc/tuxwall/cloudflared-helper.key`
-and the plugin's root-only `config.json`. A request without that key is
-refused, so other local users and other plugins cannot use the helper.
-Long actions run as `tuxwall-cloudflared-job-*` units (`systemd-run`); their
-progress is in `/run/tuxwall-cloudflared/jobs/` (no secrets).
+request, `/run/tuxwall-cloudflared-helper.sock`, `root:twp-cloudflared` 0660)
+and a new random key on every run (`/etc/tuxwall/cloudflared-helper.key` and
+the plugin's root-only `config.json`, which the dashboard hands only to the
+plugin's own worker). The helper checks the peer (`SO_PEERCRED`: root or
+`twp-cloudflared`) before reading anything, then the key. Long actions run as
+`tuxwall-cloudflared-job-*` units (`systemd-run`, at most 30 min and 512 MB);
+their progress is in `/run/tuxwall-cloudflared/jobs/` (no secrets; root and
+the plugin's group only). `--remove` also stops running jobs and deletes the
+key from the config.
 
-**AI assistant**: when the `tuxwall-agent` user exists, the setup adds
-`/etc/sudoers.d/tuxwall-cloudflared` with exactly one line (sudo-rs matches
-arguments exactly):
-
-```
-tuxwall-agent ALL=(root) NOPASSWD: /usr/local/sbin/tuxwall-cloudflared-helper status
-```
-
-The assistant can read the status (as JSON, no secrets); it cannot install,
-adopt, change tokens or restart. It has no helper key.
+**AI assistant**: `sudo tuxwall-diag cloudflared` (TuxWall 3.5.3+) shows the
+helper's read-only status, or "helper not installed". The setup no longer
+adds a sudoers line of its own (it removes the one 0.1.0 added). The
+assistant cannot install, adopt, change tokens or restart.
 
 Re-run the setup after reinstalling the plugin (uninstalling a plugin
-deletes its config, including the key).
+deletes its config and its account).
 
 ## Settings
 
@@ -107,12 +133,12 @@ deletes its config, including the key).
 
 | Path | Written by | |
 |---|---|---|
-| `/etc/cloudflared/token` | helper (install) | root 0600 |
+| `/etc/cloudflared/token` | helper (install) | root 0600, handed to the dynamic-user service by `LoadCredential` |
 | `/etc/systemd/system/cloudflared.service` | helper (install) | carries the line `# tuxwall-cloudflared-plugin: managed` |
 | `/etc/systemd/system/<unit>.d/90-tuxwall-cloudflared.conf` | helper (adopt, only when needed) | |
 | `/etc/tuxwall/cloudflared/adopted.json` | helper (adopt) | unit names + checksums, no secrets |
 | `/var/backups/tuxwall/cloudflared/` | helper (adopt) | unit backups, 0700 |
-| `/var/tmp/tuxwall-cloudflared/` | plugin worker | metrics samples and alert clocks (private to tuxwall.service) |
+| `/var/lib/tuxwall/plugin-home/cloudflared/state/` | plugin worker (`twp-cloudflared`) | metrics samples and alert clocks (TuxWall 3.5.3+; older: tuxwall.service's private /var/tmp) |
 
 ## Tests
 

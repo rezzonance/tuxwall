@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """tuxwall-cloudflared-helper - the root side of the TuxWall Cloudflare
 Tunnel plugin, and the detection code the unprivileged plugin worker
 imports from this same file.
@@ -29,17 +29,20 @@ import hashlib
 import hmac
 import json
 import os
+import pwd
 import re
 import secrets
 import shlex
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
 
-HELPER_VERSION = "0.1.0"
+HELPER_VERSION = "0.1.1"
 HELPER_PATH = "/usr/local/sbin/tuxwall-cloudflared-helper"
 SOCKET_PATH = "/run/tuxwall-cloudflared-helper.sock"
 KEY_FILE = "/etc/tuxwall/cloudflared-helper.key"
@@ -64,6 +67,36 @@ REPO_LINE = "deb [signed-by=%s] https://pkg.cloudflare.com/cloudflared any main\
 # as published with the instructions on pkg.cloudflare.com.
 KEY_FPRS = ("CC94B39C77AE7342A68B89628A682D308D4E5E73",)
 DEFAULT_METRICS_PORTS = (20241, 20242, 20243, 20244, 20245)
+PLUGIN_ID = "cloudflared"
+PLUGIN_ACCOUNT = "twp-cloudflared"        # the plugin worker's own account (TuxWall 3.5.3+, plugin_accounts.py)
+# directories whose files and listings the detection may read; elsewhere only root-owned regular files
+CONFIG_DIRS = ("/etc/cloudflared", "/usr/local/etc/cloudflared", "/root/.cloudflared")
+SAFE_READ_MAX = 256 * 1024
+YAML_FIELD_MAX = {"tunnel": 64, "credentials-file": 256, "metrics": 64, "hostname": 253, "service": 512,
+                  "path": 256}
+HARDENING = """NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+"""
 DEFAULT_CONFIGS = ("/etc/cloudflared/config.yml", "/etc/cloudflared/config.yaml",
                    "/usr/local/etc/cloudflared/config.yml", "/root/.cloudflared/config.yml")
 EXPECTED_CONNECTIONS = 4
@@ -148,8 +181,36 @@ def validate_token(token):
 # ── host access (one object, so tests can answer from a temp root) ─────────
 
 class System:
+    root_uid = 0            # tests: the uid that counts as root for file ownership checks
+
     def __init__(self, root=""):
         self.root = root.rstrip("/")
+
+    def trusted(self, st):
+        """A file root can rely on: owned by root, not writable by group/others."""
+        return bool(st) and st.st_uid == self.root_uid and not st.st_mode & 0o022
+
+    def safe_read(self, path, limit=SAFE_READ_MAX, require_root=False):
+        """-> (text, "") or (None, why). Never follows a symlink, never blocks
+        on a FIFO or device, never reads more than limit; with require_root
+        the file must be root-owned unless it sits in CONFIG_DIRS."""
+        try:
+            fd = os.open(self.p(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError as exc:
+            return None, "cannot open (%s)" % (exc.strerror or exc)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None, "not a regular file"
+            if st.st_size > limit:
+                return None, "larger than %d KiB" % (limit // 1024)
+            in_dirs = any(path.startswith(d + "/") for d in CONFIG_DIRS)
+            if require_root and not in_dirs and not self.trusted(st):
+                return None, "not a root-owned file outside %s" % ", ".join(CONFIG_DIRS)
+            data = f.read(limit + 1)
+        if len(data) > limit:
+            return None, "larger than %d KiB" % (limit // 1024)
+        return data.decode("utf-8", "replace"), ""
 
     def p(self, path):
         return self.root + path if self.root else path
@@ -218,6 +279,21 @@ class System:
     def now(self):
         return time.time()
 
+    def plugin_account(self):
+        """(uid, gid) of the plugin worker's own account, None when missing."""
+        try:
+            pw = pwd.getpwnam(PLUGIN_ACCOUNT)
+        except KeyError:
+            return None
+        return (pw.pw_uid, pw.pw_gid) if pw.pw_uid != 0 else None
+
+    def chown(self, path, uid, gid):
+        try:
+            os.chown(self.p(path), uid, gid)
+            return True
+        except OSError:
+            return False
+
     def sleep(self, s):
         time.sleep(s)
 
@@ -256,17 +332,19 @@ class System:
             return False
 
     def shred(self, path):
-        """Overwrite, then remove (best effort on journaling file systems)."""
-        st = self.lstat(path)
-        if not st or not stat.S_ISREG(st.st_mode):
-            return False
+        """Overwrite, then remove. Never follows a symlink (O_NOFOLLOW), only a
+        regular file with one link (best effort on journaling file systems)."""
         try:
-            with open(self.p(path), "r+b") as f:
-                f.write(b"\0" * st.st_size)
-                f.flush()
-                os.fsync(f.fileno())
+            fd = os.open(self.p(path), os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError:
-            pass
+            return False
+        with os.fdopen(fd, "r+b") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return False
+            f.write(b"\0" * st.st_size)
+            f.flush()
+            os.fsync(f.fileno())
         return self.unlink(path)
 
 
@@ -355,6 +433,12 @@ def analyze_exec(argv):
            "no_autoupdate": False, "is_cloudflared": False, "is_tunnel": False}
     if not argv:
         return out
+    if os.path.basename(argv[0]) in ("sh", "dash", "bash") and len(argv) >= 3 and argv[1] == "-c" \
+            and " exec " in " " + argv[2]:
+        # the plugin's wrapper for cloudflared without --token-file: sh -c '... exec cloudflared ...'
+        inner = analyze_exec(split_exec(argv[2].split("exec ", 1)[1]))
+        inner["token_inline"] = inner["token_inline"] or looks_like_token(argv[2])
+        return inner
     out["is_cloudflared"] = os.path.basename(argv[0]).startswith("cloudflared")
     i = 1
     positional = []
@@ -491,28 +575,59 @@ def version_tuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or ""))
 
 
-def parse_config_yaml(text):
-    """config.yml -> {"tunnel", "credentials_file", "metrics", "ingress":
-    [{hostname, service, path, access}]}. PyYAML when available, else a
-    small reader for the usual layout."""
-    data = None
+def _safe_yaml(text):
+    """PyYAML safe_load that refuses anchors/aliases (no alias bombs); None
+    when PyYAML is missing or the text is refused."""
     try:
         import yaml  # noqa: PLC0415
-        data = yaml.safe_load(text or "")
     except Exception:
-        data = None
+        return None
+
+    class Loader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                raise yaml.YAMLError("aliases are not accepted")
+            ev = self.peek_event()
+            if getattr(ev, "anchor", None):
+                raise yaml.YAMLError("anchors are not accepted")
+            return super().compose_node(parent, index)
+    try:
+        return yaml.load(text, Loader=Loader)  # noqa: S506 - SafeLoader subclass
+    except Exception:
+        return {"_refused": True}
+
+
+def _scalar(value, field):
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    return str(value)[:YAML_FIELD_MAX.get(field, 256)]
+
+
+def parse_config_yaml(text):
+    """config.yml -> {"tunnel", "credentials_file", "metrics", "ingress":
+    [{hostname, service, path, access}]}. Size-capped by the caller, no
+    YAML anchors/aliases, scalar strings only, each field length-capped.
+    PyYAML when available, else a small reader for the usual layout."""
+    if text is None or len(text) > SAFE_READ_MAX:
+        return {"unreadable": True, "reason": "too large"}
+    data = _safe_yaml(text)
+    if isinstance(data, dict) and data.get("_refused"):
+        return {"unreadable": True, "reason": "YAML refused (anchors/aliases or invalid)"}
     if not isinstance(data, dict):
-        data = _mini_yaml(text or "")
+        data = _mini_yaml(text)
     ingress = []
-    for rule in data.get("ingress") or []:
+    rules = data.get("ingress") if isinstance(data.get("ingress"), list) else []
+    for rule in rules[:200]:
         if not isinstance(rule, dict):
             continue
         orq = rule.get("originRequest") if isinstance(rule.get("originRequest"), dict) else {}
         acc = orq.get("access") if isinstance(orq.get("access"), dict) else {}
-        ingress.append({"hostname": str(rule.get("hostname") or ""), "service": str(rule.get("service") or ""),
-                        "path": str(rule.get("path") or ""), "access": bool(acc.get("required"))})
-    return {"tunnel": str(data.get("tunnel") or ""), "credentials_file": str(data.get("credentials-file") or ""),
-            "metrics": str(data.get("metrics") or ""), "ingress": ingress}
+        ingress.append({"hostname": _scalar(rule.get("hostname"), "hostname"),
+                        "service": _scalar(rule.get("service"), "service"),
+                        "path": _scalar(rule.get("path"), "path"), "access": acc.get("required") is True})
+    return {"tunnel": _scalar(data.get("tunnel"), "tunnel"),
+            "credentials_file": _scalar(data.get("credentials-file"), "credentials-file"),
+            "metrics": _scalar(data.get("metrics"), "metrics"), "ingress": ingress}
 
 
 def _mini_yaml(text):
@@ -603,7 +718,9 @@ def explain_failure(lines):
 # ── detection ────────────────────────────────────────────────────────────────
 
 def _unit_files(sysm, unit, show):
-    """[(path, text)] fragment first, then drop-ins."""
+    """[(path, text)] fragment first, then drop-ins - only files root owns and
+    only root can write (a unit anyone else can edit is never trusted).
+    None when the fragment itself is not trusted."""
     out = []
     frag = show.get("FragmentPath") or ""
     if not frag:
@@ -611,8 +728,14 @@ def _unit_files(sysm, unit, show):
             if sysm.isfile(d + "/" + unit):
                 frag = d + "/" + unit
                 break
-    if frag:
-        out.append((frag, sysm.read(frag) or ""))
+    if not frag:
+        return []
+    if not sysm.trusted(sysm.lstat(frag)):
+        return None
+    text, _why = sysm.safe_read(frag, 65536)
+    if text is None:
+        return None
+    out.append((frag, text))
     drops = (show.get("DropInPaths") or "").split()
     if not drops and not show:
         for d in UNIT_DIRS:
@@ -620,7 +743,11 @@ def _unit_files(sysm, unit, show):
                 if f.endswith(".conf"):
                     drops.append(d + "/" + unit + ".d/" + f)
     for p in drops:
-        out.append((p, sysm.read(p) or ""))
+        if not sysm.trusted(sysm.lstat(p)):
+            continue
+        text, _why = sysm.safe_read(p, 65536)
+        if text is not None:
+            out.append((p, text))
     return out
 
 
@@ -642,9 +769,9 @@ def candidate_units(sysm):
             if not f.endswith(".service") or f.endswith("@.service") or f in names:
                 continue
             st = sysm.lstat(d + "/" + f)
-            if not st or not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            if not st or not stat.S_ISREG(st.st_mode) or st.st_size > 65536 or not sysm.trusted(st):
                 continue
-            text = sysm.read(d + "/" + f) or ""
+            text = sysm.safe_read(d + "/" + f, 65536)[0] or ""
             if re.search(r"^\s*ExecStart\s*=.*cloudflared", text, re.M):
                 names.append(f)
     return names
@@ -666,6 +793,11 @@ def _proc_start(sysm, pid):
         return int(btime.group(1)) + ticks // os.sysconf("SC_CLK_TCK") if btime else 0
     except (IndexError, ValueError):
         return 0
+
+
+def _proc_uid(sysm, pid):
+    m = re.search(r"^Uid:\s+(\d+)", sysm.read("/proc/%d/status" % pid, 8192) or "", re.M)
+    return int(m.group(1)) if m else -1
 
 
 def _proc_unit(sysm, pid):
@@ -696,7 +828,8 @@ def load_adoptions(sysm):
 def detect(sysm, privileged=False):
     """Everything about cloudflared on this host, no secrets. privileged=True
     (the root helper) adds journal counters and exact metrics mapping."""
-    det = {"package": {}, "tunnels": [], "repo": [], "files": [], "privileged": privileged}
+    det = {"package": {}, "tunnels": [], "repo": [], "files": [], "privileged": privileged,
+           "untrusted_units": [], "foreign_processes": []}
     # package / binary
     rc, out, _ = sysm.run(["dpkg-query", "-W", "-f=${db:Status-Status} ${Version}\n", "cloudflared"], timeout=10)
     pkg_installed = rc == 0 and out.startswith("installed ")
@@ -738,6 +871,9 @@ def detect(sysm, privileged=False):
         if show.get("LoadState") == "not-found" and show.get("ActiveState") != "active":
             continue
         files = _unit_files(sysm, unit, show)
+        if files is None:
+            det["untrusted_units"].append(unit)
+            continue
         parsed = [parse_unit_text(t) for _, t in files]
         eff = merge_units(parsed)
         execs = eff.get("ExecStart") or []
@@ -755,21 +891,17 @@ def detect(sysm, privileged=False):
         env = parse_env_assignments(eff.get("Environment"))
         t = _tunnel_entry(sysm, unit, show, files, parsed, eff, ex, proc, env, adoptions)
         det["tunnels"].append(t)
-    # cloudflared processes outside the units above (started by hand, cron, docker...)
+    # cloudflared processes outside the units above (started by hand, cron, a
+    # container, or anyone naming a program "cloudflared"): listed with pid,
+    # uid and cgroup only. Their arguments are never used for file reads,
+    # listings or metrics, and they never block install or update.
     for pid in sysm.pids():
         if pid in seen_pids:
             continue
         comm = (sysm.read("/proc/%d/comm" % pid, 64) or "").strip()
         if comm != "cloudflared":
             continue
-        proc = analyze_exec(_proc_argv(sysm, pid))
-        if not proc["is_tunnel"]:
-            continue
-        t = _tunnel_entry(sysm, "", {"MainPID": str(pid), "ActiveState": "active"}, [], [], {}, proc, proc, {},
-                          adoptions)
-        t["process_unit"] = _proc_unit(sysm, pid)
-        t["started_at"] = _proc_start(sysm, pid)
-        det["tunnels"].append(t)
+        det["foreign_processes"].append({"pid": pid, "uid": _proc_uid(sysm, pid), "unit": _proc_unit(sysm, pid)})
     _attach_metrics(sysm, det["tunnels"], privileged)
     if privileged:
         for t in det["tunnels"]:
@@ -782,24 +914,44 @@ def detect(sysm, privileged=False):
     return det
 
 
+def _is_hardened(eff):
+    """The unit drops root (DynamicUser/User) and sandboxes the file system."""
+    user = (eff.get("User") or [""])[-1]
+    dyn = (eff.get("DynamicUser") or [""])[-1].lower() in ("yes", "true", "1")
+    strict = (eff.get("ProtectSystem") or [""])[-1] == "strict"
+    return bool((dyn or (user and user != "root")) and strict)
+
+
 def _tunnel_entry(sysm, unit, show, files, parsed, eff, ex, proc, env, adoptions):
-    src = proc if proc and proc["is_tunnel"] else ex
+    # paths and addresses come from the root-owned unit only; the running
+    # process (the unit's MainPID) only tells whether a token is on its command line
+    src = ex if ex["is_tunnel"] else proc
     token_inline = bool(ex["token_inline"] or (proc and proc["token_inline"]))
     token_unit_env = "TUNNEL_TOKEN" in env
-    token_file = src["token_file"] or ex["token_file"] or env.get("TUNNEL_TOKEN_FILE", "")
+    token_file = src["token_file"] or env.get("TUNNEL_TOKEN_FILE", "")
+    creds_map = {}
+    for v in eff.get("LoadCredential") or []:
+        cid, _, cpath = v.partition(":")
+        if cid and cpath:
+            creds_map[cid.strip()] = cpath.strip()
+    m = re.match(r"^(?:%d|\$\{CREDENTIALS_DIRECTORY\}|\$CREDENTIALS_DIRECTORY)/(.+)$", token_file or "")
+    if m:
+        token_file = creds_map.get(m.group(1), "")
+    if not token_file and "token" in creds_map:
+        token_file = creds_map["token"]            # the plugin's sh wrapper (cloudflared without --token-file)
     env_files = [v.lstrip("-") for v in (eff.get("EnvironmentFile") or [])]
-    config = src["config"] or ex["config"]
-    creds = src["credentials_file"] or ex["credentials_file"]
+    config = src["config"]
+    creds = src["credentials_file"]
     if not config and not token_file and not token_inline and not token_unit_env and not src["url"] \
-            and not env_files:
+            and not env_files and not creds_map:
         for c in DEFAULT_CONFIGS:
             if sysm.lstat(c):
                 config = c
                 break
     cfg = None
     if config:
-        text = sysm.read(config, 262144)
-        cfg = parse_config_yaml(text) if text is not None else {"unreadable": True}
+        text, why = sysm.safe_read(config, SAFE_READ_MAX, require_root=True)
+        cfg = parse_config_yaml(text) if text is not None else {"unreadable": True, "reason": why}
         if cfg and not creds:
             creds = cfg.get("credentials_file", "")
     if token_inline:
@@ -845,6 +997,7 @@ def _tunnel_entry(sysm, unit, show, files, parsed, eff, ex, proc, env, adoptions
         "env_files": env_files, "config": config, "config_info": cfg, "credentials_file": creds,
         "tunnel_name": src["tunnel_name"], "quick_url": src["url"] if auth == "quick" else "",
         "metrics_flag": src["metrics"] or (cfg or {}).get("metrics", "") or env.get("TUNNEL_METRICS", ""),
+        "proc_uid": _proc_uid(sysm, pid) if pid > 0 else -1, "hardened": _is_hardened(eff),
         "restart_policy": restart,
         "fragment": files[0][0] if files else "", "fragment_sha256": sha256_text(frag_text) if files else "",
         "dropins": [{"path": p, "sha256": sha256_text(t), "plugin": bool(pp["dropin_marker"])}
@@ -853,19 +1006,50 @@ def _tunnel_entry(sysm, unit, show, files, parsed, eff, ex, proc, env, adoptions
     }
 
 
+def tcp_listeners(sysm):
+    """{port: set(uid)} of loopback/any TCP listeners from /proc/net/tcp(6)
+    (readable by every user; the uid column says who owns the socket)."""
+    out = {}
+    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+        for line in (sysm.read(f, 4 << 20) or "").splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 8 or parts[3] != "0A":
+                continue
+            addr, _, port = parts[1].rpartition(":")
+            if addr not in ("0100007F", "00000000", "00000000000000000000000001000000",
+                            "00000000000000000000000000000000"):
+                continue
+            try:
+                out.setdefault(int(port, 16), set()).add(int(parts[7]))
+            except ValueError:
+                continue
+    return out
+
+
 def _attach_metrics(sysm, tunnels, privileged):
-    """Read each tunnel's metrics endpoint: its --metrics address, else the
-    default ports 20241-20245 (cloudflared binds the first free one, so
-    without root the ports go to the tunnels in start order)."""
-    claimed = {}
+    """Each tunnel's metrics endpoint, only from what its unit says: the
+    --metrics address, else cloudflared's default ports 20241-20245 - and
+    only a listener owned by the tunnel process's own uid (another user
+    cannot fake the numbers by squatting a port). Without root the default
+    ports go to the tunnels in start order; the helper maps them exactly."""
+    listeners = tcp_listeners(sysm)
+    claimed = set()
+
+    def owned(port, t):
+        return t["proc_uid"] >= 0 and t["proc_uid"] in listeners.get(port, set())
+
     for t in tunnels:
         t["metrics"] = {"address": "", "source": "", "exposed": False}
-        url = metrics_url(t["metrics_flag"])
         if t["metrics_flag"]:
             t["metrics"]["exposed"] = metrics_exposed(t["metrics_flag"])
-        if url:
-            t["metrics"].update(address=url.split("//")[1].split("/")[0], source="flag")
-            claimed[url] = t
+        url = metrics_url(t["metrics_flag"])
+        if url and t["active_state"] == "active":
+            port = int(url.rsplit(":", 1)[1].split("/")[0])
+            if owned(port, t):
+                t["metrics"].update(address=url.split("//")[1].split("/")[0], source="flag")
+                claimed.add(port)
+            else:
+                t["metrics"]["source"] = "flag (listener not owned by the tunnel - ignored)"
     pid_ports = {}
     if privileged:
         rc, out, _ = sysm.run(["ss", "-ltnpH"], timeout=10)
@@ -873,34 +1057,29 @@ def _attach_metrics(sysm, tunnels, privileged):
             m = re.search(r"\s(127\.0\.0\.1|\[::1\]|\*|0\.0\.0\.0|\[::\]):(\d+)\s.*pid=(\d+)", line)
             if m and "cloudflared" in line:
                 pid_ports.setdefault(int(m.group(3)), []).append(int(m.group(2)))
-    free = [t for t in tunnels if not t["metrics"]["source"] and t["active_state"] == "active" and t["pid"]]
+    free = [t for t in tunnels if not t["metrics_flag"] and t["active_state"] == "active" and t["pid"]]
     free.sort(key=lambda t: (t["started_at"] or float("inf"), t["pid"]))
     for t in free:
-        ports = [p for p in pid_ports.get(t["pid"], []) if p in DEFAULT_METRICS_PORTS] or pid_ports.get(t["pid"], [])
+        ports = [p for p in pid_ports.get(t["pid"], []) if p in DEFAULT_METRICS_PORTS and p not in claimed]
         if ports:
-            url = "http://127.0.0.1:%d/metrics" % ports[0]
             t["metrics"].update(address="127.0.0.1:%d" % ports[0], source="listening socket")
-            claimed[url] = t
+            claimed.add(ports[0])
     for t in free:
         if t["metrics"]["source"]:
             continue
         for port in DEFAULT_METRICS_PORTS:
-            url = "http://127.0.0.1:%d/metrics" % port
-            if url in claimed:
+            if port in claimed or not owned(port, t):
                 continue
-            status, body = sysm.http_get(url)
-            if status == 200 and "cloudflared_tunnel_ha_connections" in body:
-                t["metrics"].update(address="127.0.0.1:%d" % port,
-                                    source="default port" if len(free) == 1 else "default port (start order)")
-                claimed[url] = t
-                t["_metrics_body"] = body
-                break
+            t["metrics"].update(address="127.0.0.1:%d" % port,
+                                source="default port" if len(free) == 1 else "default port (start order)")
+            claimed.add(port)
+            break
     for t in tunnels:
-        body = t.pop("_metrics_body", None)
-        if t["metrics"]["address"] and body is None and t["active_state"] == "active":
+        body = ""
+        if t["metrics"]["address"]:
             status, body = sysm.http_get("http://%s/metrics" % t["metrics"]["address"])
             body = body if status == 200 else ""
-        t["stats"] = parse_metrics(body or "")
+        t["stats"] = parse_metrics(body)
 
 
 BACKUP_NAME_RE = re.compile(r"(\.bak|\.old|\.orig|\.save|\.sav|~|\.dpkg-[a-z]+|\.backup|\.copy|-backup|\.swp|"
@@ -916,7 +1095,9 @@ def _scan_files(sysm, tunnels):
         for p in [t["token_file"], t["credentials_file"], t["config"]] + list(t["env_files"]):
             if p:
                 referenced.add(p)
-                dirs.add(os.path.dirname(p))
+                # only these directories are ever listed (never one named by a process or a config)
+                if os.path.dirname(p) in CONFIG_DIRS:
+                    dirs.add(os.path.dirname(p))
     for p in DEFAULT_CONFIGS + (CFD_DIR + "/cert.pem",):
         if sysm.lstat(p):
             referenced.add(p)
@@ -1028,9 +1209,17 @@ class Helper:
             return
         try:
             self.sys.makedirs(JOBS_DIR)
-            self.sys.write("%s/%s.json" % (JOBS_DIR, self.job["id"]), json.dumps(self.job), 0o644)
+            path = "%s/%s.json" % (JOBS_DIR, self.job["id"])
+            self.sys.write(path, json.dumps(self.job), 0o640)
+            self._job_group(path)
         except OSError:
             pass
+
+    def _job_group(self, path):
+        """Job files: root and the plugin's own account (its group) only."""
+        acc = self.sys.plugin_account()
+        if acc:
+            self.sys.chown(path, -1, acc[1])
 
     def systemctl(self, *args, check=True, timeout=60):
         rc, out, err = self.sys.run(["systemctl"] + list(args), timeout=timeout)
@@ -1094,24 +1283,23 @@ class Helper:
         if det["package"]["binary"]:
             raise Failed("cloudflared is already installed at %s (not from apt). Remove it first or keep using it; "
                          "the plugin does not install a second copy." % det["package"]["binary"])
+        repo_file = REPO_LIST
         if not det["repo"]:
             self.log("Downloading Cloudflare's package signing key from %s ..." % KEY_URL)
             try:
                 data = self.sys.fetch(KEY_URL)
             except Exception as exc:
-                raise Failed("Could not download the signing key: %s" % exc)
-            fprs = self._key_fingerprints(data)
-            if not fprs or not set(fprs) & set(KEY_FPRS):
-                raise Failed("The downloaded key has an unexpected fingerprint (%s); nothing was installed. "
-                             "Check https://pkg.cloudflare.com/ and update the plugin." % (", ".join(fprs) or "none"))
+                raise Failed("Could not download the signing key: %s" % exc) from None
+            keyring, fpr = self._pinned_keyring(data)
             self.sys.makedirs("/usr/share/keyrings")
             self.sys.makedirs(os.path.dirname(REPO_LIST))
-            self.sys.write(KEYRING, data, 0o644)
+            self.sys.write(KEYRING, keyring, 0o644)
             self.sys.write(REPO_LIST, REPO_LINE, 0o644)
-            self.log("Added %s (signed-by %s, key %s)." % (REPO_LIST, KEYRING, fprs[0]))
+            self.log("Added %s (signed-by %s, only key %s)." % (REPO_LIST, KEYRING, fpr))
         else:
-            self.log("Cloudflare's apt repository is already configured (%s)." % det["repo"][0]["file"])
-        self._apt_update()
+            repo_file = det["repo"][0]["file"]
+            self.log("Cloudflare's apt repository is already configured (%s)." % repo_file)
+        self._apt_update(repo_file)
         self.log("Installing cloudflared ...")
         rc, out, err = self.sys.run(["apt-get", "install", "-y", "--no-install-recommends", "cloudflared"],
                                     timeout=600, env={"DEBIAN_FRONTEND": "noninteractive"})
@@ -1121,20 +1309,51 @@ class Helper:
         self.log("Installed cloudflared %s." % det["package"]["version"])
         return {"version": det["package"]["version"]}
 
-    def _key_fingerprints(self, data):
+    def _gpg(self, home, *args):
+        return self.sys.run(["gpg", "--homedir", home, "--batch", "--no-tty", "--quiet"] + list(args), timeout=30)
+
+    def _pinned_keyring(self, data):
+        """The downloaded key file -> (keyring with ONLY the pinned key, fpr).
+        Refused unless the download holds exactly one public key, its
+        fingerprint is pinned, and no secret key; the keyring apt gets is
+        `gpg --export <fpr>` from a temporary keyring, never the download."""
         with tempfile.TemporaryDirectory(prefix="cfd-key-") as tmp:
-            path = os.path.join(tmp, "key")
+            os.chmod(tmp, 0o700)
+            path = os.path.join(tmp, "download")
             with open(path, "wb") as f:
                 f.write(data)
-            rc, out, _ = self.sys.run(["gpg", "--homedir", tmp, "--batch", "--show-keys", "--with-colons", path],
-                                      timeout=20)
-        if rc != 0:
-            return []
-        return [ln.split(":")[9] for ln in out.splitlines() if ln.startswith("fpr:")][:1]
+            rc, out, _ = self._gpg(tmp, "--show-keys", "--with-colons", path)
+            recs = [ln.split(":") for ln in (out or "").splitlines()]
+            pubs = [r for r in recs if r[0] == "pub"]
+            fprs = []
+            for i, r in enumerate(recs):
+                if r[0] == "pub":
+                    nxt = [x for x in recs[i + 1:] if x[0] in ("fpr", "pub")]
+                    if nxt and nxt[0][0] == "fpr":
+                        fprs.append(nxt[0][9])
+            if rc != 0 or any(r[0] in ("sec", "ssb") for r in recs):
+                raise Failed("The downloaded key file could not be read as public keys; nothing was installed.")
+            if len(pubs) != 1 or len(fprs) != 1 or fprs[0] not in KEY_FPRS:
+                raise Failed("The downloaded key file holds %d key(s) (%s) instead of exactly Cloudflare's pinned key "
+                             "%s; nothing was installed. Check https://pkg.cloudflare.com/ and update the plugin."
+                             % (len(pubs), ", ".join(fprs) or "none", KEY_FPRS[0]))
+            fpr = fprs[0]
+            rc, _o, err = self._gpg(tmp, "--import", path)
+            if rc != 0:
+                raise Failed("gpg could not import the key: %s" % redact(err.strip())[-200:])
+            out_path = os.path.join(tmp, "export.gpg")
+            rc, _o, err = self._gpg(tmp, "--output", out_path, "--export", fpr)
+            exported = open(out_path, "rb").read() if rc == 0 and os.path.isfile(out_path) else b""
+            rc2, out2, _ = self._gpg(tmp, "--show-keys", "--with-colons", out_path) if exported else (1, "", "")
+            pubs2 = [ln.split(":")[0] for ln in (out2 or "").splitlines() if ln.startswith(("pub:", "sec:"))]
+            fprs2 = [ln.split(":")[9] for ln in (out2 or "").splitlines() if ln.startswith("fpr:")]
+            if rc2 != 0 or pubs2 != ["pub"] or not fprs2 or fprs2[0] != fpr:
+                raise Failed("Exporting the pinned key failed; nothing was installed.")
+        return exported, fpr
 
-    def _apt_update(self):
+    def _apt_update(self, repo_file=REPO_LIST):
         self.log("Refreshing the cloudflared package list ...")
-        rc, out, err = self.sys.run(["apt-get", "update", "-o", "Dir::Etc::sourcelist=" + REPO_LIST,
+        rc, out, err = self.sys.run(["apt-get", "update", "-o", "Dir::Etc::sourcelist=" + repo_file,
                                      "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0"],
                                     timeout=180, env={"DEBIAN_FRONTEND": "noninteractive"})
         if rc != 0:
@@ -1153,23 +1372,40 @@ class Helper:
         raise Failed("Ports 20241-20245 are all in use; free one for the metrics endpoint.")
 
     def unit_text(self, binary, metrics_port, token_file_flag):
-        auth = ("--token-file %s" % TOKEN_FILE) if token_file_flag else ""
-        env = "" if token_file_flag else "EnvironmentFile=%s\n" % ENV_FILE
+        """The plugin's cloudflared.service: not root (DynamicUser), the token
+        handed over by systemd (LoadCredential: the file stays root 0600),
+        a read-only, sandboxed system. Older cloudflared without --token-file:
+        the token goes into its environment through sh (never on a command line)."""
+        base = "%s --no-autoupdate tunnel --metrics 127.0.0.1:%d run" % (binary, metrics_port)
+        if token_file_flag:
+            execstart = base + " --token-file %d/token"
+        else:
+            execstart = "/bin/sh -c 'TUNNEL_TOKEN=$$(cat %%d/token) exec %s'" % base
         return ("%s\n# Written by the TuxWall Cloudflare Tunnel plugin. Remove the tunnel on the plugin's Setup tab;\n"
                 "# delete the marker line above to take it over by hand (it then shows as managed outside).\n"
                 "[Unit]\nDescription=Cloudflare Tunnel (TuxWall)\nAfter=network-online.target\n"
-                "Wants=network-online.target\n\n[Service]\nType=notify\nTimeoutStartSec=0\n%s"
-                "ExecStart=%s --no-autoupdate tunnel --metrics 127.0.0.1:%d run %s\n"
-                "Restart=on-failure\nRestartSec=5s\n\n[Install]\nWantedBy=multi-user.target\n"
-                % (UNIT_MARKER, env, binary, metrics_port, auth)).replace(" \n", "\n")
+                "Wants=network-online.target\n\n[Service]\nType=notify\nTimeoutStartSec=0\n"
+                "DynamicUser=yes\nLoadCredential=token:%s\nExecStart=%s\n"
+                "Restart=on-failure\nRestartSec=5s\n%s\n[Install]\nWantedBy=multi-user.target\n"
+                % (UNIT_MARKER, TOKEN_FILE, execstart, HARDENING))
 
-    def _write_token(self, token, token_file_flag):
-        self.sys.makedirs(CFD_DIR)
-        if token_file_flag:
-            self.sys.write(TOKEN_FILE, token + "\n", 0o600)
-            return TOKEN_FILE
-        self.sys.write(ENV_FILE, "TUNNEL_TOKEN=%s\n" % token, 0o600)
-        return ENV_FILE
+    def _cfd_dir_ok(self):
+        """/etc/cloudflared must be a real directory only root can write."""
+        st = self.sys.lstat(CFD_DIR)
+        if st is None:
+            self.sys.makedirs(CFD_DIR)
+            st = self.sys.lstat(CFD_DIR)
+        if not st or not stat.S_ISDIR(st.st_mode) or not self.sys.trusted(st):
+            raise Failed("%s is not a directory that only root can write; fix that first (chown root:root, "
+                         "chmod 755) - nothing was written." % CFD_DIR)
+
+    def _write_token(self, token, path=TOKEN_FILE):
+        self._cfd_dir_ok()
+        if path.endswith(".env"):
+            self.sys.write(path, "TUNNEL_TOKEN=%s\n" % token, 0o600)
+        else:
+            self.sys.write(path, token + "\n", 0o600)
+        return path
 
     def create_service(self, args):
         token, why = validate_token(args.get("token"))
@@ -1192,12 +1428,13 @@ class Helper:
             raise Failed("cloudflared is not installed: run step 1 (Install cloudflared) first.")
         token_file_flag = self._token_flag_supported(binary)
         port = self._free_metrics_port()
-        where = self._write_token(token, token_file_flag)
-        self.log("Stored the token in %s (root, 0600)%s." % (
-            where, "" if token_file_flag else "; this cloudflared has no --token-file, so it is read from "
-            "an EnvironmentFile"))
+        where = self._write_token(token)
+        self.log("Stored the token in %s (root, 0600); systemd hands it to cloudflared (LoadCredential)%s." % (
+            where, "" if token_file_flag else "; this cloudflared has no --token-file, so it reaches it through "
+            "its environment"))
         self.sys.write("/etc/systemd/system/" + PLUGIN_UNIT, self.unit_text(binary, port, token_file_flag), 0o644)
-        self.log("Wrote /etc/systemd/system/%s (metrics on 127.0.0.1:%d)." % (PLUGIN_UNIT, port))
+        self.log("Wrote /etc/systemd/system/%s (own dynamic user, sandboxed; metrics on 127.0.0.1:%d)."
+                 % (PLUGIN_UNIT, port))
         self.systemctl("daemon-reload")
         since = self.sys.now()
         self.systemctl("enable", PLUGIN_UNIT)
@@ -1226,7 +1463,7 @@ class Helper:
         old = self.sys.read_bytes(path, 16384)
         if old:
             self._secrets.append(old.decode("utf-8", "replace").strip().replace("TUNNEL_TOKEN=", ""))
-        self._write_token(token, path == TOKEN_FILE or bool(t["token_file"]))
+        self._write_token(token, path)
         self.log("Stored the new token in %s (root 0600)." % path)
         since = self.sys.now()
         self.systemctl("enable", PLUGIN_UNIT)
@@ -1279,6 +1516,7 @@ class Helper:
         if not cand or version_tuple(cand) <= version_tuple(old):
             self.log("cloudflared %s is the latest version." % old)
             return {"version": old, "updated": False}
+        kept_deb = self._keep_deb(old)
         self.log("Updating cloudflared %s -> %s ..." % (old, cand))
         rc, out, err = self.sys.run(["apt-get", "install", "-y", "--only-upgrade", "cloudflared"], timeout=600,
                                     env={"DEBIAN_FRONTEND": "noninteractive"})
@@ -1292,12 +1530,36 @@ class Helper:
                 self.verify(unit, since)
         except Failed as exc:
             self.log("The tunnel did not reconnect on %s: going back to %s ..." % (cand, old))
-            self.sys.run(["apt-get", "install", "-y", "--allow-downgrades", "cloudflared=" + old], timeout=600,
-                         env={"DEBIAN_FRONTEND": "noninteractive"})
-            for unit in managed:
-                self.systemctl("restart", "--no-block", unit, check=False)
-            raise Failed("%s Rolled back to cloudflared %s." % (exc, old))
+            target = kept_deb or "cloudflared=" + old
+            rc, out, err = self.sys.run(["apt-get", "install", "-y", "--allow-downgrades", target], timeout=600,
+                                        env={"DEBIAN_FRONTEND": "noninteractive"})
+            if rc != 0:
+                raise Failed("%s ROLLBACK FAILED: apt-get could not reinstall cloudflared %s (%s); cloudflared %s "
+                             "stays installed." % (exc, old, redact((err or out).strip()[-200:]), cand)) from None
+            try:
+                for unit in managed:
+                    since = self.sys.now()
+                    self.systemctl("restart", "--no-block", unit)
+                    self.verify(unit, since)
+            except Failed as exc2:
+                raise Failed("%s Rolled back to cloudflared %s, but the tunnel did not reconnect either: %s"
+                             % (exc, old, exc2)) from None
+            raise Failed("%s Rolled back to cloudflared %s; the tunnel is connected again." % (exc, old)) from None
         return {"version": cand, "updated": True}
+
+    def _keep_deb(self, version):
+        """Copy the installed version's .deb (apt's cache) aside for a rollback
+        that does not depend on the repository still offering it."""
+        for name in self.sys.listdir("/var/cache/apt/archives"):
+            if name.startswith("cloudflared_%s_" % version.replace(":", "%3a")) and name.endswith(".deb"):
+                data = self.sys.read_bytes("/var/cache/apt/archives/" + name, 200 << 20)
+                if data:
+                    self.sys.makedirs(BACKUP_DIR, 0o700)
+                    dst = "%s/%s" % (BACKUP_DIR, name)
+                    self.sys.write(dst, data, 0o600)
+                    self.log("Kept %s for a rollback." % dst)
+                    return self.sys.p(dst)
+        return ""
 
     def adopt(self, args):
         unit = str(args.get("unit") or "")
@@ -1323,15 +1585,17 @@ class Helper:
                            0o644)
             self.systemctl("daemon-reload")
             self.log("Added %s and reloaded systemd (the tunnel keeps running)." % plan["dropin_path"])
-        record = load_adoptions(self.sys)
-        record[unit] = {"adopted_at": int(self.sys.now()), "dropin": plan["dropin_path"], "backup": bdir,
-                        "fragment_sha256": t["fragment_sha256"]}
-        self._save_adoptions(record)
         try:
             self.verify(unit, self.sys.now())
         except Failed as exc:
             self._undo_adopt(unit, plan["dropin_path"])
-            raise Failed("%s The adoption was undone." % exc)
+            raise Failed("%s The adoption was undone." % exc) from None
+        # recorded only once the tunnel is verified (a job killed during the
+        # check leaves at most the harmless Restart= drop-in, never a record)
+        record = load_adoptions(self.sys)
+        record[unit] = {"adopted_at": int(self.sys.now()), "dropin": plan["dropin_path"], "backup": bdir,
+                        "fragment_sha256": t["fragment_sha256"]}
+        self._save_adoptions(record)
         self.log("Adopted %s." % unit)
         return {"unit": unit, "backup": bdir, "dropin": plan["dropin_path"]}
 
@@ -1400,6 +1664,10 @@ class Helper:
         self.sys.makedirs(JOBS_DIR)
         now = self.sys.now()
         for f in self.sys.listdir(JOBS_DIR):
+            st = self.sys.lstat(JOBS_DIR + "/" + f)
+            if f.endswith(".req") and st and now - st.st_mtime > 600:
+                self.sys.shred(JOBS_DIR + "/" + f)          # a request whose job never ran (holds a token)
+                continue
             if f.endswith(".json"):
                 try:
                     j = json.loads(self.sys.read(JOBS_DIR + "/" + f) or "{}")
@@ -1413,9 +1681,11 @@ class Helper:
         self.sys.write("%s/%s.req" % (JOBS_DIR, jid), json.dumps({"verb": verb, "args": args}), 0o600)
         job = {"id": jid, "verb": verb, "state": "queued", "started": int(now), "steps": [], "result": None,
                "error": ""}
-        self.sys.write("%s/%s.json" % (JOBS_DIR, jid), json.dumps(job), 0o644)
+        self.sys.write("%s/%s.json" % (JOBS_DIR, jid), json.dumps(job), 0o640)
+        self._job_group("%s/%s.json" % (JOBS_DIR, jid))
         rc, out, err = self.sys.run(["systemd-run", "--unit", JOB_UNIT_PREFIX + jid, "--collect", "--quiet",
-                                     "--no-block", "--property=TimeoutStopSec=30", sys.executable,
+                                     "--no-block", "--property=TimeoutStopSec=30", "--property=RuntimeMaxSec=1800",
+                                     "--property=MemoryMax=512M", "/usr/bin/python3", "-I",
                                      HELPER_PATH, "run-job", jid], timeout=20)
         if rc != 0:
             self.sys.unlink("%s/%s.req" % (JOBS_DIR, jid))
@@ -1460,10 +1730,24 @@ class Helper:
         return self.job
 
     # ── one socket request ──
-    def handle(self, req, key):
+    def peer_allowed(self, uid):
+        """Only root and the cloudflared plugin's own worker account
+        (twp-cloudflared, resolved now) may talk to the helper."""
+        if uid == 0:
+            return True
+        acc = self.sys.plugin_account()
+        return bool(acc) and uid == acc[0]
+
+    def handle(self, req, key, peer_uid=None):
+        if peer_uid is not None and not self.peer_allowed(peer_uid):
+            return {"ok": False, "error": "connection refused: not the cloudflared plugin's account", "auth": False}
         if not isinstance(req, dict):
             return {"ok": False, "error": "bad request"}
-        if not key or not hmac.compare_digest(str(req.get("auth") or ""), key):
+        try:
+            good = bool(key) and hmac.compare_digest(str(req.get("auth") or "").encode("utf-8"), key.encode("utf-8"))
+        except (TypeError, ValueError, UnicodeError):
+            good = False
+        if not good:
             return {"ok": False, "error": "helper key mismatch: run setup-helper.sh again", "auth": False}
         verb = str(req.get("verb") or "")
         args = req.get("args") if isinstance(req.get("args"), dict) else {}
@@ -1505,6 +1789,50 @@ def status_view(sysm):
     return detect(sysm, privileged=True)
 
 
+def serve(fd=0):
+    """One socket connection (systemd Accept=yes: the socket is fd 0/1).
+    The peer is checked (SO_PEERCRED) before anything is read; the request
+    line must arrive within 5 s."""
+    h = Helper()
+    sock = socket.socket(fileno=os.dup(fd))
+    try:
+        cred = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        peer_pid, peer_uid, _gid = struct.unpack("3i", cred)
+    except OSError:
+        peer_pid, peer_uid = 0, -1
+    req = None
+    out = None
+    if not h.peer_allowed(peer_uid):
+        out = h.handle(None, "", peer_uid=peer_uid)
+    else:
+        sock.settimeout(5)
+        buf = b""
+        try:
+            while b"\n" not in buf and len(buf) < 65536:
+                chunk = sock.recv(65536 - len(buf))
+                if not chunk:
+                    break
+                buf += chunk
+            req = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            req = None
+        out = h.handle(req, read_key(h.sys), peer_uid=peer_uid)
+    try:
+        sock.settimeout(10)
+        sock.sendall(json.dumps(out).encode() + b"\n")
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    verb = req.get("verb") if isinstance(req, dict) else None
+    if not out.get("ok") and out.get("auth") is False:
+        print("refused peer uid %d pid %d: %s" % (peer_uid, peer_pid, out.get("error")), file=sys.stderr)
+    elif verb not in (None, "ping", "status", "job"):
+        print("request %s: %s" % (verb, "ok" if out.get("ok") else redact(out.get("error", ""))[:200]),
+              file=sys.stderr)
+    return 0
+
+
 def read_key(sysm):
     data = sysm.read(KEY_FILE, 4096)
     return (data or "").strip()
@@ -1526,20 +1854,7 @@ def main(argv):
         print(json.dumps(status_view(System()), indent=2, sort_keys=True))
         return 0
     if cmd == "serve" and len(argv) == 2:
-        line = sys.stdin.buffer.readline(65536)
-        try:
-            req = json.loads(line.decode("utf-8"))
-        except ValueError:
-            req = None
-        h = Helper()
-        out = h.handle(req, read_key(h.sys))
-        sys.stdout.write(json.dumps(out) + "\n")
-        sys.stdout.flush()
-        verb = (req or {}).get("verb") if isinstance(req, dict) else None
-        if verb not in (None, "ping", "status", "job"):
-            print("request %s: %s" % (verb, "ok" if out.get("ok") else redact(out.get("error", ""))[:200]),
-                  file=sys.stderr)
-        return 0
+        return serve()
     if cmd == "run-job" and len(argv) == 3:
         job = Helper().run_job(argv[2])
         print("job %s %s: %s" % (job.get("id"), job.get("verb"), job.get("state")), file=sys.stderr)
