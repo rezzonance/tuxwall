@@ -420,7 +420,7 @@ The dashboard is served over HTTPS by default (new installs and upgrades). Each 
 
 ## Plugins
 
-Plugins add a view, an API surface, or an alert source without changing the core dashboard. Each backend runs as an isolated unprivileged worker; credentials stay on the router in `/etc/tuxwall/plugins/<id>/config.json` and are never committed.
+Plugins add a view, an API surface, or an alert source without changing the core dashboard. Each backend runs as an isolated unprivileged worker under its own system account (`twp-<id>`, created when the plugin is installed or enabled and removed with it; since 3.5.3), with a private home `/var/lib/tuxwall/plugin-home/<id>` (0700, `HOME`, `TMPDIR` = its `tmp/`) as the only place it can write - keep plugin state in `$HOME/state`. Workers start as `python3 -I`; a plugin whose account cannot be created does not run. Credentials stay on the router in `/etc/tuxwall/plugins/<id>/config.json` (root 0600, passed to the worker on stdin) and are never committed.
 
 Install and update plugins from **System → Plugins → Available Plugins**, or browse the source in [`plugins/`](plugins).
 

@@ -2,11 +2,12 @@
 
 The plugin directory is root-owned and content-pinned by TuxWall (any file
 written there would break the integrity pin), and the worker runs as an
-unprivileged user. The only location it can write is the service's private
-temporary area, so state lives in STATE_DIR (0700, owned by the worker).
-That area survives between polls but is cleared when the TuxWall service
-restarts; host-key pins are therefore also mirrored into the plugin config
-(`host_keys`, root-only 0600) by the dashboard — see README.
+unprivileged user. TuxWall 3.5.3+ gives the plugin its own account and home
+(/var/lib/tuxwall/plugin-home/openwrt): state lives in its state/ (0700),
+which survives restarts. Older cores: the service's private temporary area
+(cleared when the TuxWall service restarts). Host-key pins are also
+mirrored into the plugin config (`host_keys`, root-only 0600) by the
+dashboard — see README.
 """
 import base64
 import fcntl
@@ -18,7 +19,20 @@ import time
 
 from owrt_stats import HOST_RE, KEYTYPE_RE, B64_RE
 
-STATE_DIR = "/var/tmp/tuxwall-openwrt"
+PLUGIN_HOME_BASE = "/var/lib/tuxwall/plugin-home/"
+
+
+def _default_state_dir():
+    """TuxWall 3.5.3+ runs each plugin as its own account with a private,
+    persistent home: state survives service restarts there. Older cores:
+    the service's private /var/tmp, as before."""
+    home = os.environ.get("HOME") or ""
+    if home.startswith(PLUGIN_HOME_BASE) and os.path.isdir(home):
+        return os.path.join(home, "state")
+    return "/var/tmp/tuxwall-openwrt"
+
+
+STATE_DIR = _default_state_dir()
 STATE_FILE = "state.json"
 KNOWN_HOSTS = "known_hosts"
 AUDIT_MAX = 200

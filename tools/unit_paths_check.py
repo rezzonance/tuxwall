@@ -180,6 +180,7 @@ READ_ONLY = {
     "/usr/bin/aide", "/usr/bin/avahi-browse", "/usr/bin/cscli", "/usr/bin/dig", "/usr/bin/fastfetch",
     "/usr/bin/ssh", "/usr/bin/ssh-keyscan", "/usr/bin/sshpass", "/usr/sbin/sshd", "/usr/sbin/nft", "/usr/sbin/ip", "/usr/share/ieee-data/oui.csv",
     "/usr/share/ieee-data/oui.txt",  # devicewatch.py vendor lookup (the engine's own unit, read-only)
+    "/usr/sbin/nologin",  # plugin_accounts.py: the plugin accounts' login shell (useradd runs via systemd-run)
     "/usr/bin:/bin", "/usr/bin:/bin:/usr/local/bin", "/usr/sbin:/usr/bin:/sbin:/bin",
     "/usr/lib/systemd/system/tuxwall-agent.service.d/20-local-config.conf",
     "/usr/local/share/tuxwall/scripts/zeek-site-setup.sh",  # executed by the Zeek checksum switch

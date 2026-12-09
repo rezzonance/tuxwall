@@ -1170,7 +1170,10 @@ def _unstable(flaps, drops):
 #      Shelly, ESPHome, HomeKit, printers…). Cached ~60s to keep refreshes fast.
 #   3. Reverse DNS via unbound (usually empty on stock setups).
 
-MDNS_CACHE = "/tmp/tuxwall-openwrt-mdns.json"
+# the plugin's own home on TuxWall 3.5.3+ (no file another plugin could plant), else /tmp as before
+MDNS_CACHE = (os.path.join(os.environ["HOME"], "mdns-cache.json")
+              if (os.environ.get("HOME") or "").startswith("/var/lib/tuxwall/plugin-home/")
+              else "/tmp/tuxwall-openwrt-mdns.json")
 MDNS_TTL = 60
 KEA_LEASE_PATHS = ("/var/lib/tuxwall/kea-leases.csv", "/var/lib/kea/kea-leases4.csv")
 

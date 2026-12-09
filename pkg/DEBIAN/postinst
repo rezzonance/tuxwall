@@ -1232,6 +1232,17 @@ plugins_dir_perms() {       # plugins_dir_perms [DIR] [OWNER] -> one status line
   echo "plugins: $dir $owner 0755 (was $was); plugin dirs 0755, files 0644, settings/pin/secrets 0600"
 }
 
+# Plugin accounts (3.5.3): twp-<id> + /var/lib/tuxwall/plugin-home/<id> for
+# every installed plugin (useradd --system, nologin), and the pre-3.5.3
+# /var/tmp state copied once into its home. A plugin without its account is
+# refused by the API (no shared fallback). Never fails the postinst.
+plugin_accounts_setup() {
+  local helper=${1:-/var/www/html/includes/plugin_accounts.py} line
+  [[ -f $helper ]] || { echo "   plugin accounts: $helper missing - plugins will not run"; return 0; }
+  while IFS= read -r line; do echo "   $line"; done < <(python3 -B "$helper" ensure-all 2>&1 || true)
+  return 0
+}
+
 # rsyslog drop rule for unbound's always_nxdomain notices (3.3.5). It was a
 # plain package file under /etc until 3.3.4: dpkg overwrote local edits,
 # never restarted rsyslog on a change, and the API's self-heal after a delete
@@ -1983,6 +1994,12 @@ PY
     fi
     # plugin code root-only before the API (re)starts and verifies the pins
     echo "   $(plugins_dir_perms)"
+    # one system account per plugin (3.5.3, includes/plugin_accounts.py)
+    # before the API restarts. Their pre-3.5.3 /var/tmp state is copied only
+    # while the old service still runs (a manual deploy): on a package
+    # upgrade the old prerm has stopped it, and that state never survived a
+    # restart anyway; plugin settings (config.json) are always kept.
+    plugin_accounts_setup
     echo "   $(webroot_dir_perms)"
     echo "   $(alerts_json_perms)"
     echo "   $(ddns_json_perms)"

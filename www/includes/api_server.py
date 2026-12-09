@@ -123,6 +123,11 @@ try:
 except Exception as _exc:  # DNS > Dynamic DNS answers 503 without it
     print("tuxwall: ddns module unavailable: %r" % _exc, flush=True)
     _ddns = None
+try:
+    import plugin_accounts as _pa
+except Exception as _exc:  # no plugin runs without it (never a shared fallback account)
+    print("tuxwall: plugin_accounts module unavailable: %r" % _exc, flush=True)
+    _pa = None
 
 
 def _topo(fn, default=""):
@@ -22100,7 +22105,13 @@ class Handler(BaseHTTPRequestHandler):
             pid, action = m.group(1), m.group(2)
             try:
                 if action == "enable":
-                    self._send(200, _plugin_save_config(pid, {"enabled": bool(body.get("enabled"))}))
+                    res = _plugin_save_config(pid, {"enabled": bool(body.get("enabled"))})
+                    if body.get("enabled") and os.geteuid() == 0:
+                        try:
+                            _plugin_account(pid)       # its own account now, not at the first run
+                        except ValueError as exc:
+                            res["warning"] = str(exc)
+                    self._send(200, res)
                 elif action == "config":
                     self._send(200, _plugin_save_config(pid, body))
                 elif action == "uninstall":
@@ -26032,6 +26043,7 @@ sys.path.insert(0, pdir)
 try:
     import resource
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))   # no core dumps of config/credentials
+    resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))   # a runaway plugin cannot take the router's memory
 except Exception:
     pass
 try:
@@ -26563,6 +26575,11 @@ def install_plugin_from_github(body, who=""):
             }}
             if updating:
                 out["updated"] = True
+            if os.geteuid() == 0:
+                try:
+                    _plugin_account(pid)
+                except ValueError as exc:
+                    out["warning"] = str(exc)
             return out
         finally:
             if stage:
@@ -26836,10 +26853,17 @@ def list_plugins(include_config=False):
                         "content_sha256": pin.get("pinned_sha256") or "",
                         "pinned_by": pin.get("pinned_by") or ""},
             }
+            if _pa is not None:
+                entry["account"] = _pa.account_name(pid)
+            acc_err = _PLUGIN_ACCOUNT_ERRORS.get(pid) or ("" if _pa is not None else "plugin_accounts module "
+                                                                                       "unavailable")
             if pin.get("state") != "ok":
                 # refused to run: no nav entry, no assets, toggle disabled
                 _plugin_pin_log(pid, pin)
                 entry["error"] = pin.get("error") or "integrity check failed"
+                entry["enabled"] = False
+            elif acc_err:
+                entry["error"] = "Plugin %s refused: couldn't create its isolated account (%s)" % (pid, acc_err)
                 entry["enabled"] = False
             if include_config:
                 entry["config"] = _plugin_config_public(pid, manifest)
@@ -26871,14 +26895,66 @@ def _plugin_lease_names():
         return {}
 
 
-def _plugin_worker_identity():
-    for name in ("tuxwall-plugin", "nobody"):
+# One system account per plugin (3.5.3, plugin_accounts.py): twp-<id>, home
+# /var/lib/tuxwall/plugin-home/<id> (0700). Workers of different plugins no
+# longer share a uid, so one plugin cannot read another's state, config on
+# stdin (/proc/<pid>/fd/0) or plant code in a shared HOME. No fallback: a
+# plugin whose account cannot be created does not run.
+_PLUGIN_ACCOUNTS = {}           # pid -> (uid, gid, home) once ensured this run
+_PLUGIN_ACCOUNT_ERRORS = {}     # pid -> why its account could not be created
+_PLUGIN_ACCOUNT_LOCK = threading.Lock()
+
+
+def _plugin_account_run(argv, timeout=60):
+    """useradd/userdel outside tuxwall.service's sandbox (ProtectSystem=full
+    keeps /etc read-only here): a transient unit, like _apt_exec."""
+    if shutil.which("systemd-run"):
+        argv = ["systemd-run", "--pipe", "--wait", "--collect", "--quiet", "-p", "TimeoutStopSec=20"] + argv
+    return _pa.default_run(argv, timeout=timeout)
+
+
+def _plugin_account(pid):
+    """-> (uid, gid, home) of the plugin's own account; raises ValueError."""
+    if _pa is None:
+        raise ValueError("Plugin %s refused: couldn't create its isolated account (plugin_accounts module "
+                         "unavailable)" % pid)
+    with _PLUGIN_ACCOUNT_LOCK:
+        cached = _PLUGIN_ACCOUNTS.get(pid)
+        if cached:
+            try:
+                st = os.lstat(cached[2])
+                if st.st_uid == cached[0] and stat_is_dir(st.st_mode):
+                    return cached
+            except OSError:
+                pass
         try:
-            p = pwd.getpwnam(name)
-            return p.pw_uid, p.pw_gid
-        except KeyError:
-            continue
-    return 65534, 65534
+            acc = _pa.ensure(pid, run=_plugin_account_run)
+        except (_pa.AccountError, OSError) as exc:
+            _PLUGIN_ACCOUNT_ERRORS[pid] = str(exc)
+            _PLUGIN_ACCOUNTS.pop(pid, None)
+            print("[plugins] %s: couldn't create isolated account: %s" % (pid, exc), flush=True)
+            raise ValueError("Plugin %s refused: couldn't create its isolated account (%s)" % (pid, exc))
+        _PLUGIN_ACCOUNT_ERRORS.pop(pid, None)
+        _PLUGIN_ACCOUNTS[pid] = acc
+        return acc
+
+
+def stat_is_dir(mode):
+    import stat as _stat
+    return _stat.S_ISDIR(mode)
+
+
+def _plugin_account_forget(pid):
+    """Uninstall: delete the plugin's account and home (best effort, logged)."""
+    with _PLUGIN_ACCOUNT_LOCK:
+        _PLUGIN_ACCOUNTS.pop(pid, None)
+        _PLUGIN_ACCOUNT_ERRORS.pop(pid, None)
+    if _pa is None or os.geteuid() != 0:
+        return
+    try:
+        print("[plugins] %s: %s" % (pid, _pa.remove(pid, run=_plugin_account_run)), flush=True)
+    except Exception as exc:
+        print("[plugins] %s: account removal failed: %r" % (pid, exc), flush=True)
 
 
 def plugin_action(pid, action, payload, timeout=20):
@@ -26892,6 +26968,16 @@ def plugin_action(pid, action, payload, timeout=20):
     refused = _plugin_integrity_error(pid)
     if refused:
         return {"ok": False, "error": refused, "integrity": "refused"}
+    # its own account (never shared, never nobody); a non-root parent
+    # (tests) cannot drop privileges and runs the worker as itself
+    drop = {}
+    home = tempfile.gettempdir()
+    if os.geteuid() == 0:
+        try:
+            uid, gid, home = _plugin_account(pid)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc), "isolation": "failed"}
+        drop = {"user": uid, "group": gid, "extra_groups": []}
     req = {
         "action": action or "",
         "payload": payload if isinstance(payload, dict) else {},
@@ -26902,18 +26988,16 @@ def plugin_action(pid, action, payload, timeout=20):
         "leases": _plugin_lease_names() if manifest.get("uses-leases") else None,
     }
     # Demotion by subprocess itself (no preexec_fn: Python code between
-    # fork and exec is unsafe in this threaded server). A non-root parent
-    # (tests) cannot drop privileges and runs the worker as itself.
-    drop = {}
-    if os.geteuid() == 0:
-        uid, gid = _plugin_worker_identity()
-        drop = {"user": uid, "group": gid, "extra_groups": []}
+    # fork and exec is unsafe in this threaded server). -I: no user site, no
+    # PYTHON* variables, no script dir on sys.path (system site-packages
+    # stay); -B: no __pycache__. HOME, TMPDIR and cwd are the plugin's own.
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", PLUGIN_WORKER_CODE, pdir],
+            [sys.executable, "-I", "-B", "-c", PLUGIN_WORKER_CODE, pdir],
             input=json.dumps(req), capture_output=True, text=True,
-            timeout=timeout, cwd=pdir, umask=0o077,
-            env={"PATH": "/usr/bin:/bin", "HOME": "/tmp", "PYTHONDONTWRITEBYTECODE": "1"},
+            timeout=timeout, cwd=home, umask=0o077,
+            env={"PATH": "/usr/bin:/bin", "HOME": home, "TMPDIR": os.path.join(home, "tmp")
+                 if os.geteuid() == 0 else home, "LANG": "C.UTF-8"},
             **drop,
         )
     except subprocess.TimeoutExpired:
@@ -26946,6 +27030,7 @@ def uninstall_plugin(pid):
     with _PLUGIN_INSTALL_LOCK:
         shutil.rmtree(pdir)
     _plugin_pin_forget(pid)
+    _plugin_account_forget(pid)
     return {"ok": True, "removed": pid}
 
 

@@ -5,6 +5,15 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.5
+
+- **State in the plugin's own home.** On TuxWall 3.5.3+ every plugin runs as
+  its own system account (`twp-openwrt`) with a private home. The 24 h
+  history, counters, learned host keys and the audit log now live in
+  `/var/lib/tuxwall/plugin-home/openwrt/state` and survive TuxWall restarts
+  and upgrades (the upgrade copies the old state over once); the mDNS name
+  cache moved there too. Older TuxWall versions keep the previous locations.
+
 ## What's new in 0.5.4
 
 - **TuxWall's own dialogs.** Every question the WiFi page asks (reboot,
@@ -372,7 +381,8 @@ the plugin reads at `/var/lib/tuxwall/kea-leases.csv`.
 
 ## Hardening options
 
-- The plugin worker runs unprivileged (`tuxwall-plugin` / `nobody`) with a
+- The plugin worker runs unprivileged (its own account `twp-openwrt` on TuxWall
+  3.5.3+, `nobody` before) with a
   20-second timeout and a private /tmp; the private key is written to a
   0600 file inside a 0700 temp directory only for the duration of each
   collection, and SSH runs with `BatchMode`, `IdentitiesOnly`, no user or
