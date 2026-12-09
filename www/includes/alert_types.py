@@ -87,6 +87,12 @@ CORE_TYPES = (
     _t("ddns-failed", ("ddns:failed",), "Dynamic DNS update failed",
        "A Dynamic DNS entry (DNS > Dynamic DNS) failed three runs in a row; resolves with its next successful "
        "update.", "wan", ("warning",), default="dashboard"),
+    # 3.5.3 (audit F5): Automatic community bans hold their removals while the
+    # fetched list looks wrong (fetch failed, truncated, shrank > 20 %)
+    _t("community-removal-held", ("community:removal-held",), "Community ban removals held",
+       "Automatic community bans did not lift delisted IPs because the fetched list looked wrong (fetch "
+       "failed, truncated, empty, or shrank by more than 20 % at once); resolves when the list recovers.",
+       "core", ("warning",), default="dashboard"),
     _t("lan-link", ("lan",), "LAN link down or missing",
        "A LAN interface is down or gone.", "core", ("warning", "critical")),
     _t("vlan-link", ("vlan",), "VLAN link down or missing",

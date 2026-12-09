@@ -2855,6 +2855,7 @@ def _fetch_crowdsec_active_decisions():
             continue
         active.append({
             "ip": d.get("value") or "",
+            "id": d.get("id"),
             "scope": d.get("scope") or "",
             "scenario": (d.get("scenario") or "").replace("crowdsecurity/", ""),
             "type": dtype,
@@ -2983,7 +2984,7 @@ BAN_DURATION_RE = re.compile(r"^\d+[mhd]$")
 BAN_DURATION_SECONDS = {"m": 60, "h": 3600, "d": 86400}
 
 
-def ban_crowdsec_ip(ip, duration="24h", soft_invalidate=False):
+def ban_crowdsec_ip(ip, duration="24h", soft_invalidate=False, owner=None):
     """Ban a single IP locally via `cscli decisions add` (timed local ban).
 
     Never reported to tuxwall.org - community data is deception-only
@@ -2991,7 +2992,10 @@ def ban_crowdsec_ip(ip, duration="24h", soft_invalidate=False):
     ban must never reach every install pulling the community list). Rejects
     non-global (private/reserved) addresses and durations beyond 90 days.
     soft_invalidate: automatic callers (community-auto) keep the decision
-    cache servable, see _invalidate_crowdsec_decisions_cache()."""
+    cache servable, see _invalidate_crowdsec_decisions_cache().
+    owner: "community-auto" for the auto-import worker; any other (manual)
+    ban of an IP takes it out of community-auto's removal record, so a
+    later delisting never lifts a ban the admin made himself."""
     ip = (ip or "").strip()
     try:
         addr = ipaddress.ip_address(ip)
@@ -3026,6 +3030,8 @@ def ban_crowdsec_ip(ip, duration="24h", soft_invalidate=False):
         return {"ok": False, "allowlisted": True,
                 "error": "%s is in a CrowdSec allowlist - not banned (%s)" % (ip, said.strip()[-200:])}
     _invalidate_crowdsec_decisions_cache(soft=soft_invalidate)
+    if owner != "community-auto":
+        _community_auto_forget(ip)
     return {
         "ok": True,
         "ip": ip,
@@ -3053,6 +3059,7 @@ def unban_crowdsec_ip(ip):
     _invalidate_crowdsec_decisions_cache()
     # a deception catch of this IP is no longer "handled": its next hit counts
     _deception_forget(ip)
+    _community_auto_forget(ip)
     return {
         "ok": True,
         "ip": ip,
@@ -3920,7 +3927,9 @@ COMMUNITY_AUTO_LOCK = threading.Lock()
 
 def _load_community_auto():
     state = {"enabled": False, "last_sync": 0, "last_pass_added": 0,
-             "added_total": 0, "pending": 0, "list_truncated": False, "list_size": 0}
+             "added_total": 0, "pending": 0, "list_truncated": False, "list_size": 0,
+             "last_pass_removed": 0, "removed_total": 0, "removal_held": None,
+             "last_good_size": 0, "shrink_since": 0, "tracked": 0}
     try:
         with open(COMMUNITY_AUTO_STATE, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -4080,6 +4089,109 @@ def _community_never_ban_ips():
     return clean
 
 
+# Removals reach installs (2026-12-08, audit F5). community-auto bans use the
+# same reason as the admin's own timed bans (custom/local-ban, origin
+# cscli), so it keeps its own record of what it added
+# (COMMUNITY_AUTO_ADDED: ip -> time added, 0600) and only ever deletes those
+# decisions - by decision id, never `delete --ip` (that would also drop a
+# honeypot/canary, CAPI, engine or manual decision of the same address).
+# An IP leaves the record when the admin bans or unbans it himself. Bans
+# made before the record existed (3.5.3) are not tracked: they expire
+# within their 90 days. Safety: nothing is removed when the list fetch
+# failed (stale copy), came back truncated/partial or empty, or shrank by
+# more than COMMUNITY_AUTO_SHRINK_MAX against the last good size - then the
+# removals are held (journal + a Dashboard-only alert) until the list
+# recovers, or the smaller list has been stable for COMMUNITY_AUTO_SHRINK_HOLD.
+COMMUNITY_AUTO_ADDED = os.path.join(BLOCKLIST_DIR, "community-auto-added.json")
+COMMUNITY_AUTO_SHRINK_MAX = 0.20
+COMMUNITY_AUTO_SHRINK_HOLD = 24 * 3600
+COMMUNITY_AUTO_REMOVE_BATCH = 800
+COMMUNITY_AUTO_CREATED_SLACK = 600   # decision created_at vs record time (s)
+_COMMUNITY_ADDED_LOCK = threading.Lock()
+
+
+def _community_auto_added_load():
+    try:
+        with open(COMMUNITY_AUTO_ADDED) as f:
+            data = json.load(f)
+        ips = data.get("ips") if isinstance(data, dict) else None
+        return {str(k): float(v) for k, v in (ips or {}).items()
+                if isinstance(v, (int, float))}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _community_auto_added_save(ips):
+    _write_private_json(COMMUNITY_AUTO_ADDED, {"version": 1, "ips": ips})
+
+
+def _community_auto_forget(ip):
+    """The admin banned/unbanned `ip` himself: community-auto no longer
+    owns a decision for it."""
+    try:
+        key = str(_plain_ip(ipaddress.ip_address(str(ip).strip())))
+    except ValueError:
+        return
+    with _COMMUNITY_ADDED_LOCK:
+        ips = _community_auto_added_load()
+        if ips.pop(key, None) is not None:
+            _community_auto_added_save(ips)
+
+
+def _cscli_delete_decision(dec_id):
+    try:
+        proc = subprocess.run([CROWDSEC_BIN, "decisions", "delete", "--id", str(int(dec_id))],
+                              capture_output=True, text=True, timeout=CROWDSEC_TIMEOUT)
+    except Exception as exc:
+        return False, str(exc)[:200]
+    return proc.returncode == 0, (proc.stderr or proc.stdout or "").strip()[-200:]
+
+
+def community_auto_removal_plan(data, decisions, keep, state, record, now=None):
+    """Pure: which community-auto decisions to delete this pass.
+    -> {"held": reason | None, "delete": [(ip, decision id)], "drop": [ip],
+        "size": list size, "accept_size": bool}.
+    data: build_community_bans() answer; decisions: active CrowdSec
+    decisions; keep: IPs the current list still wants banned here."""
+    now = now or time.time()
+    bans = data.get("bans") or []
+    size = len(bans)
+    out = {"held": None, "delete": [], "drop": [], "size": size, "accept_size": False}
+    last = int(state.get("last_good_size") or 0)
+    if not data.get("ok") or data.get("stale"):
+        out["held"] = "the community list could not be fetched (serving a stale copy)"
+    elif data.get("truncated") or size >= COMMUNITY_BANS_PAGE * COMMUNITY_BANS_MAX_PAGES:
+        out["held"] = "the community list came back truncated"
+    elif size == 0:
+        out["held"] = "the community list came back empty"
+    elif last and size < last * (1 - COMMUNITY_AUTO_SHRINK_MAX):
+        since = float(state.get("shrink_since") or 0) or now
+        if now - since < COMMUNITY_AUTO_SHRINK_HOLD:
+            out["held"] = ("the community list shrank from %d to %d IPs (more than %d%% in one go)"
+                           % (last, size, int(COMMUNITY_AUTO_SHRINK_MAX * 100)))
+            return out
+        out["accept_size"] = True     # the smaller list has been stable for a day
+    else:
+        out["accept_size"] = True
+    if out["held"]:
+        return out
+    by_ip = {}
+    for d in decisions or []:
+        if (d.get("ip") and d.get("type") == "ban" and d.get("origin") == "cscli"
+                and d.get("scenario") == CUSTOM_LOCAL_BAN_REASON and d.get("id") is not None):
+            by_ip.setdefault(d["ip"], []).append(d)
+    for ip, added in sorted(record.items()):
+        if ip in keep:
+            continue
+        mine = [d for d in by_ip.get(ip, [])
+                if (_parse_iso(d.get("created")) or 0) >= added - COMMUNITY_AUTO_CREATED_SLACK]
+        if mine:
+            out["delete"].extend((ip, d["id"]) for d in mine)
+        elif now - added > 3600:
+            out["drop"].append(ip)      # already gone (expired / removed by hand)
+    return out
+
+
 class CommunityAutoWorker(threading.Thread):
     """Keeps local 90d bans in sync with the community ban list."""
 
@@ -4096,7 +4208,10 @@ class CommunityAutoWorker(threading.Thread):
                 pass
             time.sleep(30)
 
-    def _pass(self):
+    def _pass(self, dry_run=False):
+        """One sync pass: add missing medium+ bans, remove the ones this
+        worker added whose IPs left the list. dry_run: change nothing,
+        return what the pass would do."""
         data = build_community_bans()   # cached (10-min TTL) - shared with UI
         cs = build_crowdsec()
         if not data.get("ok") or not cs.get("ok"):
@@ -4116,6 +4231,7 @@ class CommunityAutoWorker(threading.Thread):
         truncated = bool(data.get("truncated")) or (
             len(data.get("bans") or []) >= COMMUNITY_BANS_PAGE * COMMUNITY_BANS_MAX_PAGES)
         missing = []
+        keep = set()
         skipped_cf = 0
         skipped_low = 0
         skipped_infra = 0
@@ -4154,15 +4270,60 @@ class CommunityAutoWorker(threading.Thread):
             if published and _ip_in_published(b["ip"], published):
                 skipped_cf += 1     # collector-published range (3.2.4)
                 continue
+            keep.add(b["ip"])
             if b["ip"] not in banned:
                 missing.append(b["ip"])
+        with _COMMUNITY_ADDED_LOCK:
+            record = _community_auto_added_load()
+        plan = community_auto_removal_plan(data, cs.get("decisions", []), keep,
+                                           _load_community_auto(), record)
+        if dry_run:
+            return {"would_add": min(len(missing), COMMUNITY_AUTO_BATCH), "missing": len(missing),
+                    "tracked": len(record), "held": plan["held"],
+                    "would_remove_decisions": len(plan["delete"][:COMMUNITY_AUTO_REMOVE_BATCH]),
+                    "would_remove_ips": len({ip for ip, _ in plan["delete"]}),
+                    "would_drop_stale_records": len(plan["drop"]), "list_size": plan["size"]}
         added = 0
+        newly = []
         for ip in missing[:COMMUNITY_AUTO_BATCH]:
-            result = ban_crowdsec_ip(ip, "90d", soft_invalidate=True)
+            result = ban_crowdsec_ip(ip, "90d", soft_invalidate=True, owner="community-auto")
             if result.get("ok"):
                 added += 1
+                newly.append(ip)
+        removed, failed = set(), 0
+        for ip, dec_id in plan["delete"][:COMMUNITY_AUTO_REMOVE_BATCH]:
+            ok, err = _cscli_delete_decision(dec_id)
+            if ok:
+                removed.add(ip)
+            else:
+                failed += 1
+                print("[community-auto] could not remove decision %s: %s" % (dec_id, err), flush=True)
+        if removed:
+            _invalidate_crowdsec_decisions_cache(soft=True)
+            print("[community-auto] removed %d delisted IP(s) this worker had banned" % len(removed),
+                  flush=True)
+        with _COMMUNITY_ADDED_LOCK:
+            record = _community_auto_added_load()
+            t = time.time()
+            for ip in newly:
+                record[ip] = t
+            for ip in list(removed) + plan["drop"]:
+                record.pop(ip, None)
+            _community_auto_added_save(record)
         with COMMUNITY_AUTO_LOCK:
             state = _load_community_auto()
+            if plan["held"] != state.get("removal_held"):
+                print("[community-auto] removals %s" % (
+                    "held: " + plan["held"] if plan["held"] else "resumed"), flush=True)
+            state["removal_held"] = plan["held"]
+            if plan["held"] and "shrank" in plan["held"]:
+                state["shrink_since"] = state.get("shrink_since") or time.time()
+            elif plan["accept_size"]:
+                state["shrink_since"] = 0
+                state["last_good_size"] = plan["size"]
+            state["last_pass_removed"] = len(removed)
+            state["removed_total"] = (state.get("removed_total") or 0) + len(removed)
+            state["tracked"] = len(record)
             state["last_sync"] = time.time()
             state["last_pass_added"] = added
             state["added_total"] = (state.get("added_total") or 0) + added
@@ -5826,6 +5987,10 @@ def community_settings_view(force_status=False):
             "pending": int(auto.get("pending") or 0),
             "list_size": int(auto.get("list_size") or 0),
             "list_truncated": bool(auto.get("list_truncated")),
+            "removed_total": int(auto.get("removed_total") or 0),
+            "last_pass_removed": int(auto.get("last_pass_removed") or 0),
+            "removal_held": auto.get("removal_held") or None,
+            "tracked": int(auto.get("tracked") or 0),
         },
     }
 
@@ -28298,6 +28463,18 @@ def _incident_conditions():
     except Exception as exc:
         _INCIDENT_CHECK_ERRORS.add("ddns:*")
         print("[incidents] ddns: %r" % (exc,), flush=True)
+
+    # --- Automatic community bans: removals held (3.5.3, audit F5) ---------
+    try:
+        auto = _load_community_auto()
+        if auto.get("enabled") and auto.get("removal_held"):
+            add("community:removal-held", "warning", "Community ban removals held",
+                "Automatic community bans did not lift delisted IPs: %s. New bans continue; "
+                "removals resume when the list looks normal again (Security > Deception > Community)."
+                % auto["removal_held"])
+    except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("community:*")
+        print("[incidents] community auto: %r" % (exc,), flush=True)
 
     # --- tuxwall.org community ban collector (only where it is installed) ---
     try:

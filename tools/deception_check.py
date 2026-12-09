@@ -75,11 +75,13 @@ A.CANARY_CONF = os.path.join(TMP, "opencanaryd", "opencanary.conf")
 A.CANARY_LOG = os.path.join(TMP, "opencanary", "opencanary.log")
 A.COMMUNITY_AUTO_STATE = os.path.join(TMP, "etc", "community-auto.json")
 A.COMMUNITY_AUDIT_LOG = os.path.join(TMP, "log", "community-settings-audit.log")
+A.COMMUNITY_AUTO_ADDED = os.path.join(TMP, "lib", "community-auto-added.json")
 for d in ("etc", "lib", "opencanaryd", "opencanary"):
     os.makedirs(os.path.join(TMP, d), exist_ok=True)
 for name in ("REPORTING_CONF_FILE", "REPORT_QUEUE_FILE", "REPORT_PAUSE_FILE", "RECENT_WAN_FILE",
              "HONEY_CONF_FILE",
-             "CANARY_CONF", "CANARY_LOG", "COMMUNITY_AUTO_STATE", "COMMUNITY_AUDIT_LOG"):
+             "CANARY_CONF", "CANARY_LOG", "COMMUNITY_AUTO_STATE", "COMMUNITY_AUDIT_LOG",
+             "COMMUNITY_AUTO_ADDED"):
     assert getattr(A, name).startswith(TMP), name
 
 # ── fixtures: the router (documentation / private ranges) ───────────────────
@@ -235,7 +237,7 @@ A.suricata_alerts_for_ip = lambda ip: []
 A.ufw_evidence_for_ip = lambda ip: None
 A.ufw_evidence_phrase = lambda ev: ""
 A.get_security_monitor = lambda: type("M", (), {"by_ip": {}})()
-A._invalidate_crowdsec_decisions_cache = lambda: None
+A._invalidate_crowdsec_decisions_cache = lambda soft=False: None
 # interfaces.json is read from the real path by the LAN guard; harmless (read
 # only) but keep the fixture authoritative
 A._HONEY_LAN.update(ts=0.0, nets=None)
@@ -530,7 +532,7 @@ def t_guard_paths():
             {"ip": ip, "severity": "medium"} for ip in ("2001:4860:4860::8888", "2620:fe::fe", "9.9.9.9",
                                                          "2620:119:53::53", ATTACKER)]}
         A.build_crowdsec = lambda: {"ok": True, "decisions": []}
-        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False: banned.append(ip) or {"ok": True}
+        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: banned.append(ip) or {"ok": True}
         A._community_never_ban_ips = lambda: set()
         A.CommunityAutoWorker()._pass()
     finally:
@@ -1029,7 +1031,7 @@ def t_community_pages():
     try:
         A.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": True, "protected": []}
         A.build_crowdsec = lambda: {"ok": True, "decisions": []}
-        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False: {"ok": True}
+        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: {"ok": True}
         A._community_never_ban_ips = lambda: set()
         A.CommunityAutoWorker()._pass()
         st = A._load_community_auto()
@@ -1336,6 +1338,107 @@ def t_collector_alert():
         A._COLLECTOR_WATCH.update(fails=0, detail="")
 
 
+def t_community_removals():
+    """3.5.3 (audit F5): community-auto removes exactly the decisions it
+    added once their IPs leave the list; never other origins; holds when the
+    list looks wrong."""
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))  # noqa: E731
+    ips = ["45.95.160.%d" % i for i in range(1, 21)]
+    world = {"list": list(ips), "decisions": [], "next": 100, "stale": False, "truncated": False}
+    added, deleted = [], []
+
+    def fake_ban(ip, dur, soft_invalidate=False, owner=None):
+        added.append((ip, owner))
+        world["next"] += 1
+        world["decisions"].append({"ip": ip, "id": world["next"], "type": "ban", "origin": "cscli",
+                                   "scenario": A.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time())})
+        return {"ok": True}
+
+    def fake_delete(dec_id):
+        deleted.append(dec_id)
+        world["decisions"] = [d for d in world["decisions"] if d["id"] != dec_id]
+        return True, ""
+    saved = (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips,
+             A._cscli_delete_decision)
+    A.build_community_bans = lambda: {"ok": True, "protected": [], "stale": world["stale"],
+                                      "truncated": world["truncated"],
+                                      "bans": [{"ip": ip, "severity": "medium"} for ip in world["list"]]}
+    A.build_crowdsec = lambda: {"ok": True, "decisions": list(world["decisions"])}
+    A.ban_crowdsec_ip, A._cscli_delete_decision = fake_ban, fake_delete
+    A._community_never_ban_ips = lambda: set()
+    for f in (A.COMMUNITY_AUTO_ADDED,):
+        if os.path.exists(f):
+            os.unlink(f)
+    with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+        json.dump({"enabled": True}, f)
+    W = A.CommunityAutoWorker()
+    try:
+        W._pass()
+        rec = A._community_auto_added_load()
+        check(len(added) == 20 and all(o == "community-auto" for _, o in added) and sorted(rec) == sorted(ips),
+              "auto pass adds 20 and records exactly those (owner community-auto)")
+        # other origins for the same addresses + an untracked manual ban
+        X = ips[0]
+        world["decisions"] += [
+            {"ip": X, "id": 1, "type": "ban", "origin": "cscli", "scenario": "honeypot/tarpit", "created": iso(time.time())},
+            {"ip": X, "id": 2, "type": "ban", "origin": "CAPI", "scenario": "ssh-bf", "created": iso(time.time())},
+            {"ip": X, "id": 3, "type": "ban", "origin": "crowdsec", "scenario": "ssh-bf", "created": iso(time.time())},
+            {"ip": "45.95.161.1", "id": 4, "type": "ban", "origin": "cscli",
+             "scenario": A.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time())},
+            {"ip": ips[1], "id": 5, "type": "ban", "origin": "cscli",       # older manual ban, same reason
+             "scenario": A.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time() - 86400)},
+        ]
+        world["list"] = ips[2:]          # X and ips[1] delisted (10 %)
+        dry = W._pass(dry_run=True)
+        check(dry["would_remove_decisions"] == 2 and dry["would_remove_ips"] == 2 and dry["held"] is None
+              and not deleted, "dry run: would remove 2 decisions, changes nothing (%s)" % dry)
+        W._pass()
+        mine = {d["id"] for d in world["decisions"] if d["ip"] in (X, ips[1]) and d["origin"] == "cscli"
+                and d["scenario"] == A.CUSTOM_LOCAL_BAN_REASON and d["id"] > 100}
+        check(len(deleted) == 2 and not mine and {1, 2, 3, 4, 5} <= {d["id"] for d in world["decisions"]},
+              "delisted: only its own 2 decisions deleted by id; honeypot/CAPI/engine/manual untouched")
+        st = A._load_community_auto()
+        rec = A._community_auto_added_load()
+        check(st["removed_total"] == 2 and st["last_pass_removed"] == 2 and X not in rec and len(rec) == 18
+              and A.community_settings_view()["auto_ban"]["removed_total"] == 2,
+              "status: removed 2; record forgets them")
+        # a manual ban takes an IP out of the record
+        A._community_auto_forget(ips[5])
+        check(ips[5] not in A._community_auto_added_load(), "manual ban/unban: the IP leaves the record")
+        # safety holds
+        deleted.clear()
+        for what, change in (("stale fetch", {"stale": True}), ("truncated list", {"truncated": True})):
+            world.update(stale=False, truncated=False, list=ips[2:10])
+            world.update(change)
+            W._pass()
+            st = A._load_community_auto()
+            check(not deleted and st["removal_held"], "%s: removals held (%s)" % (what, st["removal_held"]))
+        world.update(stale=False, truncated=False, list=ips[2:10])    # 18 -> 8: shrank > 20 %
+        W._pass()
+        st = A._load_community_auto()
+        cond = [k for k in A._incident_conditions() if k == "community:removal-held"]
+        check(not deleted and "shrank" in (st["removal_held"] or "") and cond,
+              "list shrank > 20 %%: nothing removed, held + Dashboard alert (%s)" % st["removal_held"])
+        with open(A.COMMUNITY_AUTO_STATE) as f:
+            raw = json.load(f)
+        raw["shrink_since"] = time.time() - A.COMMUNITY_AUTO_SHRINK_HOLD - 5
+        with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+            json.dump(raw, f)
+        W._pass()
+        st = A._load_community_auto()
+        check(len(deleted) == 10 and st["removal_held"] is None and st["last_good_size"] == 8,
+              "smaller list stable for a day: accepted, the 10 delisted tracked IPs removed (%d)" % len(deleted))
+        world["list"] = ips[2:10]
+        deleted.clear()
+        W._pass()
+        check(not deleted and A._load_community_auto()["removal_held"] is None, "steady list: nothing to remove")
+    finally:
+        (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips,
+         A._cscli_delete_decision) = saved
+        with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+            json.dump({"enabled": False}, f)
+
+
 def t_load():
     """Sandboxed tarpit on 127.0.0.2 (never the WAN listeners): one client
     opens 60 connections; the per-IP cap holds and fds stay bounded."""
@@ -1426,7 +1529,7 @@ def main():
     try:
         for t in (t_ttl_map, t_slots, t_threshold, t_listener, t_lan_guard, t_guard_paths,
                   t_guard_recheck, t_categories, t_reporting, t_community_settings, t_community_pages,
-                  t_collector_alert,
+                  t_collector_alert, t_community_removals,
                   t_canary_fw, t_canary_wan, t_canary_fast, t_canary_log, t_load):
             t()
         bad = [c for c in RUN.calls if os.path.basename(c[0]) == "cscli"

@@ -167,11 +167,25 @@ nginx access log records query strings that carry a key.
 
 An approved install that turns hostile can still put single-reporter
 mediums on the feed until it is revoked (revoking removes them from the
-lists at once; installs in Automatic mode keep their local 90-day bans
-until expiry); the protected ranges, each install's own never-ban list and
+lists at once; installs in Automatic mode lift the bans they added on
+their next pass, 3.5.3+, unless the list looks wrong - see
+"Removals reach installs" below); the protected ranges, each install's own never-ban list and
 per-key limits remain the backstop.
 
 ## History: 7-day floor (2026-11-12)
 
 Medium required one key with 7 days of registration history. Superseded by
 admin approval because key age is free to accumulate.
+
+## Removals reach installs (3.5.3, audit F5)
+
+Automatic mode records the bans it adds (`/var/lib/tuxwall/community-auto-added.json`)
+and, on each pass, deletes by decision id the ones whose IPs left the fetched
+medium+ list (admin removal, revoked key, whitelisted range, appeal). It never
+touches other decisions (honeypot/canary, CAPI, engine, the admin's own bans,
+even with the same `custom/local-ban` reason). Removals are held - journal,
+a Dashboard-only alert, "Held" in the Community status - when the fetch
+failed, the list came back truncated or empty, or it shrank by more than 20 %
+at once (accepted after 24 h). Report cards carry a "request a removal" link
+(a pre-filled GitHub issue).
+

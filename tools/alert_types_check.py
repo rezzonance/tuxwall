@@ -66,7 +66,7 @@ def plugin(pid, name=None, types=()):
 
 
 # types added after 3.4.3 that start as "Dashboard only" (no earlier behaviour to keep)
-NEWER_DASHBOARD_TYPES = ("ddns-failed",)
+NEWER_DASHBOARD_TYPES = ("ddns-failed", "community-removal-held")
 
 
 def t_registry():

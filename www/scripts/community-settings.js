@@ -54,6 +54,8 @@
         pending: a.pending || 0,
         list_size: a.list_size || 0,
         list_truncated: !!a.list_truncated,
+        removed_total: a.removed_total || 0,
+        removal_held: a.removal_held || null,
         ts: Date.now(),
       }));
     } catch (_) { /* ignore */ }
@@ -110,6 +112,13 @@
     }
     const parts = [`last sync ${ago(a.last_sync)}`, `${num(a.added_total)} bans added in total`];
     if (a.pending) parts.push(`${num(a.pending)} waiting for the next pass`);
+    parts.push(`${num(a.removed_total)} removed after delisting`);
+    if (a.removal_held) {
+      return {
+        badge: "warn", label: "Held",
+        line: `On — ${parts.join(" · ")}. Removals are held: ${a.removal_held}. New bans continue.`,
+      };
+    }
     if (a.list_truncated) {
       return {
         badge: "warn", label: "Partial",
