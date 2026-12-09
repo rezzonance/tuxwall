@@ -2556,10 +2556,10 @@ def render_ip_page(ip):
         "<a href='https://ipinfo.io/__IP__' target='_blank' rel='noopener nofollow'>ipinfo</a>"
         "<a href='/api/public/bans/__IP__'>JSON</a>"
         "</div>"
-        "<p class='muted appeal'>False positive? This list is built from honeypot and canary catches, "
-        "but if this address is yours and it was listed by mistake, "
-        "<a class='ip-link' href='__APPEAL__' target='_blank' rel='noopener nofollow'>"
-        "request a removal on GitHub</a> (a public issue: post nothing private).</p>"
+        "<div class='appeal-actions'><a class='btn btn-outline appeal-btn' href='__APPEAL__' "
+        "target='_blank' rel='noopener nofollow' aria-label='Request removal of this IP on GitHub "
+        "(opens a public issue)' title='Opens a public GitHub issue — post nothing private'>"
+        "Request for removal</a></div>"
         "<div class='detail-grid'>"
         "<div class='detail-card'><h3>Source / Network</h3>"
         "<div class='kv'><span class='k'>Location</span><span class='v'>__IP_LOCATION__</span></div>"
@@ -2795,7 +2795,55 @@ PAGE_CSS = """\
                       background: linear-gradient(90deg, var(--dimgreen), var(--green)); }
     .cat-row .n { text-align: right; color: var(--muted); font-size: 0.78rem; }
 
+    /* IP report hero and evidence panels */
+    .ip-hero {
+      position: relative; overflow: hidden; margin-bottom: 1.25rem;
+      padding: 1.4rem 1.5rem; border: 1px solid var(--dimgreen); border-radius: 10px;
+      background:
+        radial-gradient(ellipse at 92% 15%, rgba(57,255,20,0.09), transparent 48%),
+        linear-gradient(145deg, rgba(57,255,20,0.025), transparent 55%), var(--card);
+      box-shadow: 0 20px 50px rgba(0,0,0,0.24);
+    }
+    .ip-hero::before {
+      content: ''; position: absolute; inset: 0; pointer-events: none;
+      background-image: linear-gradient(rgba(57,255,20,0.025) 1px, transparent 1px),
+                        linear-gradient(90deg, rgba(57,255,20,0.025) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: linear-gradient(90deg, transparent, #000);
+    }
+    .ip-hero > * { position: relative; }
+    .ip-hero .section-desc { margin: 0.65rem 0 0; }
+    .mono-ip { font-family: var(--mono); letter-spacing: -0.045em; }
+    .ip-head .sev { padding: 0.22rem 0.6rem; font-size: 0.68rem; }
+    .ip-head .copy-btn { background: rgba(57,255,20,0.06); }
+    .ip-head .ip-flag { filter: drop-shadow(0 2px 6px rgba(0,0,0,0.35)); }
+    .stats { margin: 1.25rem 0; }
+    .verdict {
+      position: relative; display: block;
+      padding: 0.85rem 1rem 0.85rem 3rem; border: 1px solid var(--dimgreen);
+      border-left: 3px solid var(--green); border-radius: 8px;
+      background: rgba(57,255,20,0.045); line-height: 1.65;
+    }
+    .verdict::before {
+      content: '✓'; position: absolute; left: 0.85rem; top: 0.85rem;
+      display: grid; place-items: center;
+      width: 1.4rem; height: 1.4rem;
+      border: 1px solid var(--green); border-radius: 50%; color: var(--green);
+      font-family: var(--mono); font-size: 0.75rem;
+    }
+    .verdict.solo { border-color: rgba(240,165,0,0.35); background: rgba(240,165,0,0.05); }
+    .verdict.solo::before { content: '!'; border-color: #f0a500; color: #f0a500; }
+    .lookups a { background: var(--card); padding: 0.35rem 0.7rem; }
+    .lookups a[target='_blank']::after { content: ' ↗'; color: var(--green); font-size: 0.75em; }
+    .detail-card { border-radius: 8px; transition: border-color 0.2s, background 0.2s; }
+    .detail-card:hover { border-color: var(--border-hi, #3b4a3f); background: rgba(57,255,20,0.018); }
+    .detail-card h3 { color: var(--green); }
+    .appeal-actions { margin: 0 0 1.25rem; }
+    .appeal-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
     @media (max-width: 600px) {
+      .ip-hero { padding: 1.1rem; }
+      .ip-head { gap: 0.7rem; }
+      .verdict { padding: 0.8rem; }
       .page-main { padding: 5rem 1.25rem 0; }
       .search { flex: 1 1 100%; }
     }
@@ -2878,7 +2926,37 @@ NAV_JS = """
         })(start);
       });
     })();
+
+    // Shared footer terminal (markup comes from tuxwall.org's footer partial).
+    (function () {
+      const up = document.getElementById('footerUptime');
+      if (!up) return;
+      const t0 = Date.now();
+      function tick() {
+        let s = Math.floor((Date.now() - t0) / 1000);
+        const m = Math.floor(s / 60); s %= 60;
+        up.textContent = ' up ' + (m ? m + 'm ' : '') + s + 's, 1 user, load average: 0.00';
+      }
+      tick();
+      setInterval(tick, 1000);
+    })();
 """
+
+
+# Reuse the public site's actual header/footer markup. The footer script is
+# intentionally excluded: NAV_JS already owns the mobile menu, so loading it
+# twice would open and immediately close the menu on each click.
+def _site_partial(filename):
+    try:
+        with open('/srv/tuxwall-org/partials/' + filename, encoding='utf-8') as f:
+            return f.read()
+    except OSError:
+        return ''
+
+
+NAV_HTML = _site_partial('nav.html') or NAV_HTML
+SITE_FOOTER_HTML = (_site_partial('footer.html').split('\n<script>', 1)[0]
+                    or '<footer>Geo data © DB-IP.com, CC BY 4.0 · <a href="/bans">Community Bans</a></footer>')
 
 
 HTML_TEMPLATE = """<!DOCTYPE html>
@@ -2896,9 +2974,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <meta property="og:url" content="https://tuxwall.org/bans" />
   <meta property="og:image" content="https://tuxwall.org/images/og-image.jpg" />
   <meta name="theme-color" content="#0d0d0d" />
-  <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48 64x64" />
-  <link rel="icon" type="image/png" sizes="60x60" href="/images/tux-logo60.png?v=2" />
-  <link rel="stylesheet" href="/css/style.css?v=20261004-2" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/images/Tux-Shield-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/images/Tux-Shield-180.png" />
+  <link rel="stylesheet" href="/css/style.css?x=20261209-1" />
   <style>
     __PAGE_CSS__
   </style>
@@ -2979,14 +3057,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </section>
   </main>
 
-  <footer>
-    Data generated __GENERATED__ · Geo data © DB-IP.com, CC BY 4.0 ·
-    <a href="/api/public/bans">JSON API</a> ·
-    <a href="/lists/community-bans.txt">Plain-text IP list (medium+)</a>
-    (<a href="/lists/community-bans.txt?severity=high">high severity only</a>)
-    <br /><br />
-    <span style="color:#777;">Built for dedicated Linux gateways.</span>
-  </footer>
+  __SITE_FOOTER__
 
   <script>
     __NAV_JS__
@@ -3097,9 +3168,9 @@ IP_DETAIL_TEMPLATE = """<!DOCTYPE html>
   <meta name="robots" content="index, follow" />
   <link rel="canonical" href="https://tuxwall.org/ip/__IP__" />
   <meta name="theme-color" content="#0d0d0d" />
-  <link rel="icon" href="/favicon.ico?v=2" sizes="16x16 32x32 48x48 64x64" />
-  <link rel="icon" type="image/png" sizes="60x60" href="/images/tux-logo60.png?v=2" />
-  <link rel="stylesheet" href="/css/style.css?v=20261004-2" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/images/Tux-Shield-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/images/Tux-Shield-180.png" />
+  <link rel="stylesheet" href="/css/style.css?x=20261209-1" />
   <style>
     __PAGE_CSS__
   </style>
@@ -3111,25 +3182,21 @@ IP_DETAIL_TEMPLATE = """<!DOCTYPE html>
   <main class="page-main">
     <section class="section" style="padding-top:0;">
       <p class="section-desc" style="margin-bottom:1rem;"><a class="ip-link" href="/bans">← Back to Community Bans</a></p>
-      <p class="section-label">// ip report</p>
-      <div class="ip-head">
-        <h1 class="section-title mono-ip">__IP__</h1>
-        <button class="copy-btn" data-copy="__IP__">Copy</button>
-        __BADGE__
-        <span class="ip-flag">__FLAG__</span>
+      <div class="ip-hero">
+        <p class="section-label">// ip report</p>
+        <div class="ip-head">
+          <h1 class="section-title mono-ip">__IP__</h1>
+          <button class="copy-btn" data-copy="__IP__">Copy</button>
+          __BADGE__
+          <span class="ip-flag">__FLAG__</span>
+        </div>
+        <p class="section-desc">Community abuse report compiled from reports sent by participating TuxWall firewall installs.</p>
       </div>
-      <p class="section-desc" style="margin-top:0.75rem;">Community abuse report compiled from reports sent by participating TuxWall firewall installs.</p>
       __BODY__
     </section>
   </main>
 
-  <footer>
-    Verdicts and categories are self-reported by participating TuxWall installs and are not a guarantee.
-    Geo data © DB-IP.com, CC BY 4.0 ·
-    <a href="/api/public/bans">JSON API</a> · <a href="/bans">Ban list</a>
-    <br /><br />
-    <span style="color:#777;">Built for dedicated Linux gateways.</span>
-  </footer>
+  __SITE_FOOTER__
 
   <script>
     __NAV_JS__
@@ -3139,9 +3206,12 @@ IP_DETAIL_TEMPLATE = """<!DOCTYPE html>
 </html>
 """
 
-HTML_TEMPLATE = HTML_TEMPLATE.replace("__NAV__", NAV_HTML).replace("__NAV_JS__", NAV_JS)
+HTML_TEMPLATE = (HTML_TEMPLATE.replace("__NAV__", NAV_HTML)
+                 .replace("__NAV_JS__", NAV_JS)
+                 .replace("__SITE_FOOTER__", SITE_FOOTER_HTML))
 IP_DETAIL_TEMPLATE = (IP_DETAIL_TEMPLATE.replace("__NAV__", NAV_HTML)
-                      .replace("__NAV_JS__", NAV_JS))
+                      .replace("__NAV_JS__", NAV_JS)
+                      .replace("__SITE_FOOTER__", SITE_FOOTER_HTML))
 
 
 def backup_db(dest_dir, keep=7, src=None, now=None):
