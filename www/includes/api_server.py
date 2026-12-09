@@ -26928,7 +26928,8 @@ def _plugin_account(pid):
             except OSError:
                 pass
         try:
-            acc = _pa.ensure(pid, run=_plugin_account_run)
+            acc = _pa.ensure(pid, run=_plugin_account_run,
+                             kill=lambda uid: _pa.kill_uid(uid, keep_sessions=_plugin_running_sessions(pid)))
         except (_pa.AccountError, OSError) as exc:
             _PLUGIN_ACCOUNT_ERRORS[pid] = str(exc)
             _PLUGIN_ACCOUNTS.pop(pid, None)
@@ -26937,6 +26938,56 @@ def _plugin_account(pid):
         _PLUGIN_ACCOUNT_ERRORS.pop(pid, None)
         _PLUGIN_ACCOUNTS[pid] = acc
         return acc
+
+
+_PLUGIN_WORKERS = {}            # pid -> set of running worker PIDs (= their session ids)
+_PLUGIN_WORKERS_LOCK = threading.Lock()     # never held while calling out (no nesting with the account lock)
+
+
+def _plugin_worker_started(pid, wpid):
+    with _PLUGIN_WORKERS_LOCK:
+        _PLUGIN_WORKERS.setdefault(pid, set()).add(wpid)
+
+
+def _plugin_running_sessions(pid):
+    with _PLUGIN_WORKERS_LOCK:
+        return set(_PLUGIN_WORKERS.get(pid) or ())
+
+
+def _plugin_killpg(wpid):
+    try:
+        os.killpg(wpid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _plugin_kill_leftovers(pid, uid, exclude=None):
+    """Kill the plugin uid's processes outside its running workers' sessions
+    (exclude: a worker being torn down - its session goes too)."""
+    if uid is None or _pa is None:
+        return 0
+    keep = _plugin_running_sessions(pid)
+    keep.discard(exclude)
+    try:
+        return _pa.kill_uid(uid, keep_sessions=keep)
+    except Exception as exc:
+        print("[plugins] %s: cleanup of its processes failed: %r" % (pid, exc), flush=True)
+        return 0
+
+
+def _plugin_worker_done(pid, wpid, uid):
+    """After a worker run: kill what it left behind (its process group, and
+    any process of the plugin's uid outside its other running workers)."""
+    with _PLUGIN_WORKERS_LOCK:
+        _PLUGIN_WORKERS.get(pid, set()).discard(wpid)
+    _plugin_killpg(wpid)
+    if uid is not None and _pa is not None:
+        try:
+            left = _pa.kill_uid(uid, keep_sessions=_plugin_running_sessions(pid))
+            if left:
+                print("[plugins] %s: %d process(es) of its account survived SIGKILL" % (pid, left), flush=True)
+        except Exception as exc:
+            print("[plugins] %s: cleanup of its processes failed: %r" % (pid, exc), flush=True)
 
 
 def stat_is_dir(mode):
@@ -26950,11 +27001,13 @@ def _plugin_account_forget(pid):
         _PLUGIN_ACCOUNTS.pop(pid, None)
         _PLUGIN_ACCOUNT_ERRORS.pop(pid, None)
     if _pa is None or os.geteuid() != 0:
-        return
+        return ""
     try:
-        print("[plugins] %s: %s" % (pid, _pa.remove(pid, run=_plugin_account_run)), flush=True)
+        msg = _pa.remove(pid, run=_plugin_account_run)
     except Exception as exc:
-        print("[plugins] %s: account removal failed: %r" % (pid, exc), flush=True)
+        msg = "account removal failed: %r" % exc
+    print("[plugins] %s: %s" % (pid, msg), flush=True)
+    return msg
 
 
 def plugin_action(pid, action, payload, timeout=20):
@@ -26991,25 +27044,57 @@ def plugin_action(pid, action, payload, timeout=20):
     # fork and exec is unsafe in this threaded server). -I: no user site, no
     # PYTHON* variables, no script dir on sys.path (system site-packages
     # stay); -B: no __pycache__. HOME, TMPDIR and cwd are the plugin's own.
+    # Each worker is its own session; when it ends (or times out) every
+    # process of the plugin's uid outside the sessions of its other running
+    # workers is killed: a plugin cannot leave a daemon behind (long-running
+    # plugin processes are not supported).
+    proc = None
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [sys.executable, "-I", "-B", "-c", PLUGIN_WORKER_CODE, pdir],
-            input=json.dumps(req), capture_output=True, text=True,
-            timeout=timeout, cwd=home, umask=0o077,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            cwd=home, umask=0o077, start_new_session=True,
             env={"PATH": "/usr/bin:/bin", "HOME": home, "TMPDIR": os.path.join(home, "tmp")
                  if os.geteuid() == 0 else home, "LANG": "C.UTF-8"},
             **drop,
         )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "plugin action timed out"}
+        _plugin_worker_started(pid, proc.pid)
+        deadline = time.monotonic() + timeout
+        data = json.dumps(req)
+        while True:
+            try:
+                stdout, stderr = proc.communicate(data, timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                data = None
+                if proc.poll() is not None:
+                    # the worker is done; something it left behind still holds its
+                    # stdout/stderr: kill the leftovers so the pipes close
+                    _plugin_killpg(proc.pid)
+                    _plugin_kill_leftovers(pid, drop.get("user"), exclude=proc.pid)
+                if time.monotonic() >= deadline:
+                    _plugin_killpg(proc.pid)
+                    proc.kill()
+                    _plugin_kill_leftovers(pid, drop.get("user"), exclude=proc.pid)
+                    try:
+                        proc.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    return {"ok": False, "error": "plugin action timed out"}
     except Exception as exc:
+        if proc is not None and proc.poll() is None:
+            _plugin_killpg(proc.pid)
+            proc.kill()
         return {"ok": False, "error": "plugin worker failed: %s" % exc}
+    finally:
+        if proc is not None:
+            _plugin_worker_done(pid, proc.pid, drop.get("user"))
     if proc.returncode != 0:
-        return {"ok": False, "error": (proc.stderr or "plugin worker exited %s" % proc.returncode).strip()[:2000]}
+        return {"ok": False, "error": (stderr or "plugin worker exited %s" % proc.returncode).strip()[:2000]}
     try:
-        out = json.loads(proc.stdout or "{}")
+        out = json.loads(stdout or "{}")
     except ValueError:
-        return {"ok": False, "error": "plugin returned invalid JSON", "detail": proc.stdout[:2000]}
+        return {"ok": False, "error": "plugin returned invalid JSON", "detail": stdout[:2000]}
     if not isinstance(out, dict):
         out = {"ok": True, "data": out}
     return out
@@ -27020,7 +27105,8 @@ def uninstall_plugin(pid):
 
     Deletes the plugin's directory - code, web assets, and its config.json
     (including any credentials the plugin stored). Plugin workers are
-    spawned per request (nothing persistent to stop), so removal is
+    spawned per request (long-running plugin processes are not supported:
+    anything a worker leaves behind is killed), so removal is
     immediate; the install lock prevents racing a concurrent install."""
     if not re.fullmatch(r"[a-z][a-z0-9-]{1,31}", pid or ""):
         raise ValueError("invalid plugin id")
@@ -27030,8 +27116,13 @@ def uninstall_plugin(pid):
     with _PLUGIN_INSTALL_LOCK:
         shutil.rmtree(pdir)
     _plugin_pin_forget(pid)
-    _plugin_account_forget(pid)
-    return {"ok": True, "removed": pid}
+    out = {"ok": True, "removed": pid}
+    msg = _plugin_account_forget(pid)
+    if msg:
+        out["account"] = msg
+        if "KEPT" in msg or "failed" in msg or "exit" in msg:
+            out["warning"] = msg
+    return out
 
 
 def plugin_asset_path(pid, rel):

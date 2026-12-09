@@ -59,8 +59,9 @@ def load_api():
 class FakeUsers:
     """getpwnam + useradd/userdel answered in memory."""
 
-    def __init__(self, fail=False):
+    def __init__(self, fail=False, same_uid=False):
         self.users, self.calls, self.fail, self.next_uid = {}, [], fail, 990
+        self.same_uid = same_uid      # created accounts get the test's own uid (real files can be "theirs")
 
     def getpw(self, name):
         return self.users.get(name)
@@ -73,7 +74,8 @@ class FakeUsers:
             name = argv[-1]
             home = argv[argv.index("--home-dir") + 1]
             shell = argv[argv.index("--shell") + 1]
-            self.users[name] = SimpleNamespace(pw_name=name, pw_uid=self.next_uid, pw_gid=self.next_uid,
+            uid = os.getuid() if self.same_uid else self.next_uid
+            self.users[name] = SimpleNamespace(pw_name=name, pw_uid=uid, pw_gid=os.getgid() if self.same_uid else uid,
                                                pw_dir=home, pw_shell=shell)
             self.next_uid -= 1
             return 0, ""
@@ -111,7 +113,8 @@ def t_ensure():
     try:
         fu = FakeUsers()
         chowns = []
-        uid, gid, home = pa.ensure("alpha", run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: chowns.append((p, u)))
+        uid, gid, home = pa.ensure("alpha", run=fu.run, getpw=fu.getpw,
+                                   chown=lambda fd, u, g: chowns.append((os.fstat(fd).st_ino, u)))
         argv = fu.calls[0]
         check(argv[:2] == ["useradd", "--system"] and "--user-group" in argv and "--no-create-home" in argv
               and argv[argv.index("--shell") + 1] == "/usr/sbin/nologin" and argv[-1] == "twp-alpha",
@@ -119,7 +122,8 @@ def t_ensure():
         check(home == os.path.join(pa.HOME_BASE, "alpha") and stat.S_IMODE(os.lstat(home).st_mode) == 0o700,
               "home 0700")
         check(stat.S_IMODE(os.lstat(os.path.join(home, "tmp")).st_mode) == 0o700, "home/tmp 0700")
-        check((home, uid) in chowns and (os.path.join(home, "tmp"), uid) in chowns, "home owned by the account")
+        check((os.stat(home).st_ino, uid) in chowns and (os.stat(os.path.join(home, "tmp")).st_ino, uid) in chowns,
+              "home and tmp/ chowned to the account (through their fds)")
         uid_b, _g, _h = pa.ensure("beta", run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None)
         check(uid != uid_b, "every plugin its own uid (%d, %d)" % (uid, uid_b))
         n = len(fu.calls)
@@ -137,15 +141,15 @@ def t_ensure():
             check(False, "useradd failure -> AccountError")
         except pa.AccountError as exc:
             check("useradd twp-delta failed" in str(exc), "useradd failure -> AccountError (%s)" % exc)
+        etc_before = os.stat("/etc")
         os.symlink("/etc", os.path.join(pa.HOME_BASE, "eps"))
         fu.users["twp-eps"] = SimpleNamespace(pw_name="twp-eps", pw_uid=900, pw_gid=900,
                                               pw_dir=pa.home_dir("eps"), pw_shell=pa.SHELL)
-        try:
-            pa.ensure("eps", run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None)
-            check(False, "a symlinked home is refused")
-        except pa.AccountError:
-            check(True, "a symlinked home is refused")
-        msg = pa.remove("alpha", run=fu.run, getpw=fu.getpw)
+        pa.ensure("eps", run=fu.run, getpw=fu.getpw, chown=lambda fd, u, g: None, kill=lambda u: 0)
+        h = pa.home_dir("eps")
+        check(not os.path.islink(h) and os.path.isdir(h) and os.stat("/etc").st_mode == etc_before.st_mode,
+              "a symlink in place of a home is replaced by a real directory, never followed")
+        msg = pa.remove("alpha", run=fu.run, getpw=fu.getpw, kill=lambda uid: 0)
         check("twp-alpha" not in fu.users and not os.path.exists(home) and "userdel twp-alpha: ok" in msg,
               "uninstall: userdel + home removed (%s)" % msg)
     finally:
@@ -166,23 +170,31 @@ def t_upgrade_migration():
             f.write("192.0.2.43 ssh-ed25519 AAAA\n")
         os.symlink("/etc/shadow", os.path.join(old, "evil"))
         os.mkfifo(os.path.join(old, "fifo"))
-        fu = FakeUsers()
+        fu = FakeUsers(same_uid=True)
+        fu.users["nobody"] = SimpleNamespace(pw_name="nobody", pw_uid=os.getuid(), pw_gid=os.getgid(),
+                                             pw_dir="/nonexistent", pw_shell="/usr/sbin/nologin")
+        os.chmod(old, 0o700)
         globs = (os.path.join(tmp, "var-tmp", "systemd-private-*-tuxwall.service-*", "tmp", "%s"),)
-        lines = pa.ensure_all(run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None, globs=globs)
-        check(sorted(fu.users) == ["twp-cert-watch", "twp-cloudflared", "twp-openwrt"],
+        lines = pa.ensure_all(run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None, globs=globs, kill=lambda u: 0)
+        check(sorted(u for u in fu.users if u != "nobody") == ["twp-cert-watch", "twp-cloudflared", "twp-openwrt"],
               "upgrade: an account for every installed plugin, none for staging dirs (%s)" % sorted(fu.users))
         st = os.path.join(pa.HOME_BASE, "openwrt", "state")
-        check(sorted(os.listdir(st)) == ["known_hosts", "state.json"], "state migrated, symlink/FIFO skipped")
+        check(sorted(os.listdir(st)) == ["state.json"],
+              "state migrated; symlink, FIFO and the SSH host-key pins (known_hosts, a trust decision) skipped")
         check(open(os.path.join(st, "state.json")).read() == '{"history": [1, 2, 3]}', "state content kept")
         check(stat.S_IMODE(os.lstat(st).st_mode) == 0o700 and
               stat.S_IMODE(os.lstat(os.path.join(st, "state.json")).st_mode) == 0o600, "state 0700 / files 0600")
-        check(any("migrated 2 file(s)" in ln for ln in lines), "postinst line says what was migrated")
+        check(any("migrated 1 file(s)" in ln for ln in lines), "postinst line says what was migrated")
         with open(os.path.join(st, "state.json"), "w") as f:
             f.write('{"history": [1, 2, 3, 4]}')
-        pa.ensure_all(run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None, globs=globs)
+        pa.ensure_all(run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None, globs=globs, kill=lambda u: 0)
         check(open(os.path.join(st, "state.json")).read() == '{"history": [1, 2, 3, 4]}',
               "a re-run never overwrites newer state")
-        fail = pa.ensure_all(run=FakeUsers(fail=True).run, getpw=lambda n: None, chown=lambda p, u, g: None)
+        shutil.rmtree(st)
+        pa.ensure_all(run=fu.run, getpw=fu.getpw, chown=lambda p, u, g: None, globs=globs, kill=lambda u: 0)
+        check(not os.path.exists(st), "N1: no migration for an existing account (state/ deleted by the plugin)")
+        fail = pa.ensure_all(run=FakeUsers(fail=True).run, getpw=lambda n: None, chown=lambda p, u, g: None,
+                             kill=lambda u: 0)
         check(all("NO isolated account" in ln for ln in fail) and len(fail) == 3, "useradd failure: postinst lines")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -264,7 +276,7 @@ def t_api(mod):
         with mock.patch.object(mod.os, "geteuid", return_value=0), \
                 mock.patch.object(mod, "_plugin_integrity_error", return_value=""), \
                 mock.patch.object(mod._pa, "ensure", side_effect=mod._pa.AccountError("useradd failed (exit 1)")), \
-                mock.patch.object(mod.subprocess, "run") as run:
+                mock.patch.object(mod.subprocess, "Popen") as run:
             r = mod.plugin_action("alpha", "x", {})
             check(not r.get("ok") and r.get("isolation") == "failed"
                   and "couldn't create its isolated account" in r.get("error", ""),
@@ -276,10 +288,15 @@ def t_api(mod):
         with mock.patch.object(mod.os, "geteuid", return_value=0), \
                 mock.patch.object(mod, "_plugin_integrity_error", return_value=""), \
                 mock.patch.object(mod._pa, "ensure", return_value=(4242, 4242, home)), \
-                mock.patch.object(mod.subprocess, "run", return_value=SimpleNamespace(
-                    returncode=0, stdout='{"ok": true}', stderr="")) as run:
+                mock.patch.object(mod._pa, "kill_uid", return_value=0), \
+                mock.patch.object(mod.os, "killpg"), \
+                mock.patch.object(mod.subprocess, "Popen") as run:
+            run.return_value.pid = 4243
+            run.return_value.returncode = 0
+            run.return_value.communicate.return_value = ('{"ok": true}', "")
             mod.plugin_action("alpha", "x", {})
             kw = run.call_args.kwargs
+            check(kw.get("start_new_session") is True, "root: each worker its own session (cleanup by session)")
             check(kw.get("user") == 4242 and kw.get("group") == 4242 and kw.get("extra_groups") == []
                   and "preexec_fn" not in kw, "root: demoted to the plugin's own uid/gid, no preexec_fn")
             check(kw["env"]["HOME"] == home and kw["env"]["TMPDIR"] == os.path.join(home, "tmp")
@@ -293,6 +310,253 @@ def t_api(mod):
             check(rm.called and rm.call_args.args[0] == "alpha", "uninstall removes the plugin's account")
         mod._PLUGIN_ACCOUNT_ERRORS.clear()
         shutil.rmtree(home, ignore_errors=True)
+    finally:
+        mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def t_rereview():
+    """N1: root never follows a symlink inside a plugin home (the re-review's race PoCs must fail);
+    N2: processes of the plugin's uid are killed (fake /proc); N3: only the service's private /var/tmp."""
+    import threading
+    tmp = sandbox()
+    try:
+        me = SimpleNamespace(pw_name="twp-racer", pw_uid=os.getuid(), pw_gid=os.getgid(),
+                             pw_dir=pa.home_dir("racer"), pw_shell=pa.SHELL)
+        users = {"twp-racer": me}
+        getpw = users.get
+        victim = os.path.join(tmp, "victim")
+        with open(victim, "w") as f:
+            f.write("root file")
+        os.chmod(victim, 0o644)
+        pa.ensure("racer", run=lambda a, timeout=30: (0, ""), getpw=getpw, chown=lambda fd, u, g: None,
+                  kill=lambda u: 0)
+        home = pa.home_dir("racer")
+        # race 1 (reviewer race_secure_dir.py): the plugin keeps swapping tmp/ for a symlink to a root file
+        stop = []
+
+        def racer():
+            t = os.path.join(home, "tmp")
+            while not stop:
+                try:
+                    os.rename(t, t + ".x")
+                except OSError:
+                    pass
+                try:
+                    os.symlink(victim, t)
+                except OSError:
+                    pass
+                try:
+                    os.unlink(t)
+                except OSError:
+                    pass
+                try:
+                    os.rename(t + ".x", t)
+                except OSError:
+                    pass
+        th = threading.Thread(target=racer, daemon=True)
+        th.start()
+        changed, errors = [], 0
+        for _ in range(300):
+            try:
+                pa.ensure("racer", run=lambda a, timeout=30: (0, ""), getpw=getpw,
+                          chown=lambda fd, u, g: changed.append(os.fstat(fd).st_ino), kill=lambda u: 0)
+            except pa.AccountError:
+                errors += 1
+        stop.append(1)
+        th.join(2)
+        check(stat.S_IMODE(os.stat(victim).st_mode) == 0o644 and os.stat(victim).st_ino not in changed,
+              "N1 race 1: 300 ensure() runs while tmp/ is swapped for a symlink - the root file is never "
+              "chmod/chown'ed (%d refusals)" % errors)
+        # race 2 (reviewer race_migrate.py): state/ swapped for a symlink to "/etc" while root copies
+        fake_etc = os.path.join(tmp, "fake-etc")
+        os.makedirs(fake_etc)
+        legacy = os.path.join(tmp, "pvt", "systemd-private-x-tuxwall.service-y", "tmp", "tuxwall-openwrt")
+        os.makedirs(legacy)
+        os.chmod(legacy, 0o700)
+        big = 8 << 20
+        for name, data in (("a-big", b"x" * big), ("b-big", b"y" * big),
+                           ("ld.so.preload", b"/var/lib/tuxwall/plugin-home/openwrt/evil.so\n")):
+            with open(os.path.join(legacy, name), "wb") as f:
+                f.write(data)
+        users["nobody"] = SimpleNamespace(pw_name="nobody", pw_uid=os.getuid(), pw_gid=os.getgid(),
+                                          pw_dir="/", pw_shell=pa.SHELL)
+        users["twp-openwrt"] = SimpleNamespace(pw_name="twp-openwrt", pw_uid=os.getuid(), pw_gid=os.getgid(),
+                                               pw_dir=pa.home_dir("openwrt"), pw_shell=pa.SHELL)
+        pa.ensure("openwrt", run=lambda a, timeout=30: (0, ""), getpw=getpw, chown=lambda fd, u, g: None,
+                  kill=lambda u: 0)
+        dst = os.path.join(pa.home_dir("openwrt"), "state")
+
+        def racer2():
+            p = os.path.join(dst, "a-big")
+            for _ in range(2000000):
+                try:
+                    if os.stat(p).st_size == big:
+                        break
+                except OSError:
+                    pass
+            try:
+                os.rename(dst, dst + ".old")
+                os.symlink(fake_etc, dst)
+            except OSError:
+                pass
+        th = threading.Thread(target=racer2, daemon=True)
+        th.start()
+        msg = pa.migrate_legacy("openwrt", os.getuid(), os.getgid(),
+                                globs=(os.path.join(tmp, "pvt", "systemd-private-*-tuxwall.service-*", "tmp", "%s"),),
+                                chown=lambda fd, u, g: None, getpw=getpw)
+        th.join(3)
+        check(os.listdir(fake_etc) == [], "N1 race 2: state/ swapped for a symlink to /etc mid-copy - nothing "
+                                          "created there (%s)" % msg)
+        # a home that is not fresh is never written by root
+        for p in (dst, dst + ".old"):
+            if os.path.islink(p):
+                os.unlink(p)
+            elif os.path.isdir(p):
+                shutil.rmtree(p)
+        with open(os.path.join(pa.home_dir("openwrt"), "planted"), "w") as f:
+            f.write("x")
+        check(pa.migrate_legacy("openwrt", os.getuid(), os.getgid(), globs=(os.path.join(
+            tmp, "pvt", "systemd-private-*-tuxwall.service-*", "tmp", "%s"),), chown=lambda fd, u, g: None,
+            getpw=getpw) == "" and not os.path.exists(dst), "N1: no copy into a home that is not empty")
+        # N3: sources
+        check(pa.LEGACY_GLOBS == ("/var/tmp/systemd-private-*-tuxwall.service-*/tmp/%s",),
+              "N3: the host's /var/tmp is never a migration source")
+        os.unlink(os.path.join(pa.home_dir("openwrt"), "planted"))
+        os.chmod(legacy, 0o777)
+        check(pa.migrate_legacy("openwrt", os.getuid(), os.getgid(), globs=(os.path.join(
+            tmp, "pvt", "systemd-private-*-tuxwall.service-*", "tmp", "%s"),), chown=lambda fd, u, g: None,
+            getpw=getpw) == "", "N3: a world-writable source directory is refused")
+        os.chmod(legacy, 0o700)
+        users.pop("nobody")
+        users["twp-openwrt"] = SimpleNamespace(pw_name="twp-openwrt", pw_uid=4999, pw_gid=4999,
+                                               pw_dir=pa.home_dir("openwrt"), pw_shell=pa.SHELL)
+        check(pa.migrate_legacy("openwrt", 4999, 4999, globs=(os.path.join(
+            tmp, "pvt", "systemd-private-*-tuxwall.service-*", "tmp", "%s"),), chown=lambda fd, u, g: None,
+            getpw=getpw) == "", "N3: a source owned by another user is refused")
+        # N2: kill_uid on a fake /proc
+        proc = os.path.join(tmp, "proc")
+        for pid_, uid_, sid in ((101, 4321, 101), (102, 4321, 101), (103, 4321, 103), (104, 1000, 104),
+                                (105, 0, 105)):
+            os.makedirs(os.path.join(proc, str(pid_)))
+            with open(os.path.join(proc, str(pid_), "status"), "w") as f:
+                f.write("Name:\tx\nUid:\t%d\t%d\t%d\t%d\n" % (uid_, uid_, uid_, uid_))
+            with open(os.path.join(proc, str(pid_), "stat"), "w") as f:
+                f.write("%d (py thon) S 1 %d %d 0 -1\n" % (pid_, sid, sid))
+        killed = []
+
+        def fake_kill(p, sig):
+            killed.append(p)
+            shutil.rmtree(os.path.join(proc, str(p)))
+        left = pa.kill_uid(4321, keep_sessions={101}, proc=proc, kill=fake_kill)
+        check(killed == [103] and left == 0, "N2: kills the uid's processes outside running workers' sessions (%s)"
+              % killed)
+        left = pa.kill_uid(4321, proc=proc, kill=fake_kill)
+        check(sorted(killed) == [101, 102, 103] and left == 0, "N2: after the last worker every process of the uid")
+        check(pa.kill_uid(0, proc=proc, kill=fake_kill) == 0 and 105 not in killed and 104 not in killed,
+              "N2: never root, never another uid")
+        check(pa.kill_uid(4321, proc=proc, kill=lambda p, s: None) == 0, "nothing left -> 0")
+        os.makedirs(os.path.join(proc, "107"))
+        with open(os.path.join(proc, "107", "status"), "w") as f:
+            f.write("Name:\tsleep\nState:\tZ (zombie)\nUid:\t4321\t4321\t4321\t4321\n")
+        with open(os.path.join(proc, "107", "stat"), "w") as f:
+            f.write("107 (sleep) Z 1 107 107 0\n")
+        check(pa.kill_uid(4321, proc=proc, kill=lambda p, s: None, rounds=1) == 0, "a zombie is not a survivor")
+        shutil.rmtree(os.path.join(proc, "107"))
+        os.makedirs(os.path.join(proc, "106"))
+        with open(os.path.join(proc, "106", "status"), "w") as f:
+            f.write("Uid:\t4321\t4321\t4321\t4321\n")
+        with open(os.path.join(proc, "106", "stat"), "w") as f:
+            f.write("106 (x) D 1 106 106 0\n")
+        check(pa.kill_uid(4321, proc=proc, kill=lambda p, s: None, rounds=1) == 1, "a survivor is counted")
+        fu = FakeUsers()
+        fu.users["twp-zeta"] = SimpleNamespace(pw_name="twp-zeta", pw_uid=4321, pw_gid=4321,
+                                               pw_dir=pa.home_dir("zeta"), pw_shell=pa.SHELL)
+        os.makedirs(pa.home_dir("zeta"))
+        msg = pa.remove("zeta", run=fu.run, getpw=fu.getpw, kill=lambda uid: 1)
+        check("KEPT" in msg and "twp-zeta" in fu.users and os.path.isdir(pa.home_dir("zeta"))
+              and not [c for c in fu.calls if c[0] == "userdel"],
+              "N2: uninstall with a surviving process: no userdel, account + home kept, reported (%s)" % msg)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def t_api_cleanup(mod):
+    """N2 in the API: every worker run (normal and timeout) ends with the plugin uid's leftovers killed."""
+    tmp = tempfile.mkdtemp(prefix="plugiso-n2-")
+    saved = (mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER)
+    try:
+        mod.PLUGINS_DIR = os.path.join(tmp, "plugins")
+        mod.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
+        os.makedirs(mod.PLUGINS_DIR)
+        write_plugin(mod.PLUGINS_DIR, "beta", "def handle(req):\n    return {'ok': True}\n")
+        mod._plugin_pins_startup()
+
+        class FakePopen:
+            n = 7000
+            mode = "normal"          # normal | timeout | held (worker exited, a leftover holds the pipes)
+            freed = False
+
+            def __init__(self, argv, **kw):
+                FakePopen.n += 1
+                self.pid, self.kw, self.returncode = FakePopen.n, kw, None
+                if FakePopen.mode == "held":
+                    self.returncode = 0
+
+            def communicate(self, data=None, timeout=None):
+                if FakePopen.mode == "timeout" and self.returncode is None:
+                    raise subprocess.TimeoutExpired("w", timeout)
+                if FakePopen.mode == "held" and not FakePopen.freed:
+                    raise subprocess.TimeoutExpired("w", timeout)
+                if self.returncode is None:
+                    self.returncode = 0
+                return ('{"ok": true}', "") if self.returncode == 0 else ("", "")
+
+            def poll(self):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        def fake_kill_uid(uid, keep_sessions=()):
+            calls.append(("uid", uid, set(keep_sessions)))
+            FakePopen.freed = True
+            return 0
+        for mode in ("normal", "timeout", "held"):
+            FakePopen.mode, FakePopen.freed = mode, False
+            calls = []
+            t0 = time.time()
+            with mock.patch.object(mod.os, "geteuid", return_value=0), \
+                    mock.patch.object(mod, "_plugin_integrity_error", return_value=""), \
+                    mock.patch.object(mod._pa, "ensure", return_value=(4321, 4321, tmp)), \
+                    mock.patch.object(mod.subprocess, "Popen", FakePopen), \
+                    mock.patch.object(mod.os, "killpg", side_effect=lambda p, s: calls.append(("killpg", p))), \
+                    mock.patch.object(mod._pa, "kill_uid", side_effect=fake_kill_uid):
+                r = mod.plugin_action("beta", "x", {}, timeout=2)
+            took = time.time() - t0
+            check(r.get("ok") is (mode != "timeout") and ("uid", 4321, set()) in calls
+                  and ("killpg", FakePopen.n) in calls,
+                  "N2: %s run -> process group + every leftover of uid 4321 killed (%s)" % (mode, calls))
+            if mode == "held":
+                check(took < 1.5, "N2: a leftover holding the worker's pipes is killed at once, no wait for the "
+                                  "timeout (%.1fs)" % took)
+        # the account lock is held while ensure() runs; ensure's kill callback reads the running
+        # workers - that must not take the same lock (deadlocked every plugin on the lab VM)
+        import threading
+        mod._PLUGIN_ACCOUNTS.clear()
+
+        def ensure_existing(pid, run=None, kill=None):
+            kill(4321)
+            return (4321, 4321, tmp)
+        done = []
+        with mock.patch.object(mod._pa, "ensure", side_effect=ensure_existing), \
+                mock.patch.object(mod._pa, "kill_uid", return_value=0):
+            th = threading.Thread(target=lambda: done.append(mod._plugin_account("beta")), daemon=True)
+            th.start()
+            th.join(3)
+        check(done == [(4321, 4321, tmp)], "ensure() of an existing account (kill callback) does not deadlock")
+        mod._PLUGIN_ACCOUNTS.clear()
+        mod._PLUGIN_WORKERS.clear()
     finally:
         mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER = saved
         shutil.rmtree(tmp, ignore_errors=True)
@@ -379,7 +643,9 @@ def t_root_poc(mod):
 def main():
     t_names()
     t_ensure()
-    t_upgrade_migration()
+    if os.geteuid() != 0:                 # sandboxed: the test's own uid plays the plugin account
+        t_upgrade_migration()
+        t_rereview()
     t_postinst_fn()
     real = (pa.HOME_BASE, pa.PLUGINS_DIR)
     pa.HOME_BASE, pa.PLUGINS_DIR = "/var/lib/tuxwall/plugin-home", "/etc/tuxwall/plugins"
@@ -391,6 +657,7 @@ def main():
             t_root_poc(mod)
     else:
         t_api(mod)
+        t_api_cleanup(mod)
     if os.geteuid() != 0 or "--root" not in sys.argv:
         print("plugin_isolation_check: real-account PoCs skipped (run as root with --root, lab VM only)")
     pa.HOME_BASE, pa.PLUGINS_DIR = real
