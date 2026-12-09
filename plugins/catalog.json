@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated": 1796793756,
+  "generated": 1796794621,
   "plugins": [
     {
       "id": "cert-watch",
@@ -33,7 +33,7 @@
     {
       "id": "openwrt",
       "name": "OpenWrt Access Points",
-      "version": "0.5.5",
+      "version": "0.5.6",
       "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights with per-band failed-transmission limits (IoT-aware, per-device mute), roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
       "nav": {
         "label": "WiFi",

@@ -163,13 +163,25 @@ def _ssh_argv(cfg, dest, known_hosts, pinned, key_path=""):
             raise RuntimeError("password auth selected but /usr/bin/sshpass is not installed")
         if not cfg["password"]:
             raise RuntimeError("SSH password is not configured")
-        return ["/usr/bin/sshpass", "-p", cfg["password"]] + argv + [target]
+        # -e: the password comes from SSHPASS in sshpass's own environment
+        # (_ssh_env), never from argv - a command line is readable by every
+        # local user, an environment only by the same uid and root
+        return ["/usr/bin/sshpass", "-e"] + argv + [target]
     if not cfg["key"]:
         raise RuntimeError("SSH private key is not configured")
     argv += ["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"]
     if key_path:
         argv += ["-i", key_path]
     return argv + [target]
+
+
+def _ssh_env(cfg):
+    """Environment for the ssh child: SSHPASS only in password mode."""
+    if cfg.get("mode") != "password":
+        return None
+    env = dict(os.environ)
+    env["SSHPASS"] = cfg.get("password") or ""
+    return env
 
 
 def _host_key_failure(stderr):
@@ -193,7 +205,7 @@ def _collect_host(cfg, dest, key_path, script=None, extra_timeout=10):
         argv = _ssh_argv(cfg, dest, known_hosts, bool(pinned), key_path)
         proc = subprocess.run(
             argv, input=script or REMOTE_SCRIPT, capture_output=True, text=True,
-            timeout=cfg["timeout"] + extra_timeout,
+            timeout=cfg["timeout"] + extra_timeout, env=_ssh_env(cfg),
         )
         learned = []
         if proc.returncode == 0 and not pinned:

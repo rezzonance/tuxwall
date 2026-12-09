@@ -465,7 +465,7 @@ class PinTests(StateDirMixin, unittest.TestCase):
     def _fake_ssh(self, behaviour):
         calls = []
 
-        def run(argv, input=None, capture_output=True, text=True, timeout=None):
+        def run(argv, input=None, capture_output=True, text=True, timeout=None, env=None):
             calls.append(argv)
             kh = [a.split("=", 1)[1] for a in argv if a.startswith("UserKnownHostsFile=")][0]
             with open(kh) as f:
@@ -1172,6 +1172,41 @@ class WebPage054(unittest.TestCase):
         self.assertNotRegex(js, r'type="submit"')
         with open(os.path.join(PLUGIN, "web", "plugin.css")) as f:
             self.assertIn("#view-plugin-openwrt .wifi-sr {", f.read())
+
+
+class SshpassTests(unittest.TestCase):
+    """0.5.6: the AP password never appears in argv (sshpass -e, SSHPASS in the child env only)."""
+
+    def test_password_not_in_argv(self):
+        cfg = {"username": "root", "port": 22, "timeout": 5, "mode": "password", "password": "s3cret-Pa55",
+               "key": ""}
+        with mock.patch.object(main.os.path, "exists", return_value=True):
+            argv = main._ssh_argv(cfg, "192.0.2.43", "/nonexistent/known_hosts", True)
+        self.assertEqual(argv[:2], ["/usr/bin/sshpass", "-e"])
+        self.assertNotIn("s3cret-Pa55", " ".join(argv))
+        self.assertNotIn("-p", argv[:3])
+        env = main._ssh_env(cfg)
+        self.assertEqual(env["SSHPASS"], "s3cret-Pa55")
+        self.assertNotIn("SSHPASS", os.environ)
+        self.assertIsNone(main._ssh_env(dict(cfg, mode="key")))
+
+    def test_collect_passes_the_env_to_ssh_only(self):
+        cfg = {"username": "root", "port": 22, "timeout": 5, "mode": "password", "password": "s3cret-Pa55",
+               "key": "", "host_keys": ""}
+        seen = {}
+
+        def fake_run(argv, **kw):
+            seen["argv"], seen["env"] = argv, kw.get("env")
+            return subprocess.CompletedProcess(argv, 255, "", "ssh: connect to host 192.0.2.43 port 22: timed out")
+        with mock.patch.object(main.os.path, "exists", return_value=True), \
+                mock.patch.object(main.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(main.ost, "effective_pins", return_value={}):
+            try:
+                main._collect_host(cfg, "192.0.2.43", "")
+            except Exception:
+                pass
+        self.assertNotIn("s3cret-Pa55", " ".join(seen["argv"]))
+        self.assertEqual((seen["env"] or {}).get("SSHPASS"), "s3cret-Pa55")
 
 
 if __name__ == "__main__":

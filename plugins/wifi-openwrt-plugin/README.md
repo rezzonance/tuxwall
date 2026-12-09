@@ -5,6 +5,12 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.6
+
+- **Password mode keeps the password off the command line.** `sshpass` now
+  reads it from its environment (`sshpass -e`) instead of `-p <password>`,
+  which every local user could briefly see in the process list.
+
 ## What's new in 0.5.5
 
 - **State in the plugin's own home.** On TuxWall 3.5.3+ every plugin runs as
