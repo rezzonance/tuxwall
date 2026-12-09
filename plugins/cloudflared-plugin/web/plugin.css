@@ -1,0 +1,23 @@
+/* Cloudflare Tunnel plugin: layout only. Colours, fonts and components come
+   from the dashboard theme (card, stats-row, fw-subtabs, badge, btn). */
+#view-plugin-cloudflared .cfd-page { display: flex; flex-direction: column; gap: 14px; }
+#view-plugin-cloudflared .cfd-tunnel { padding: 4px 16px 12px; }
+#view-plugin-cloudflared .cfd-tunnel + .cfd-tunnel { border-top: 1px solid var(--border); }
+#view-plugin-cloudflared .cfd-tunnel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+#view-plugin-cloudflared .cfd-tunnel-head h3 { margin: 0; font-size: 15px; }
+#view-plugin-cloudflared table.cfd-kv th { width: 180px; text-align: left; white-space: nowrap; vertical-align: top; }
+#view-plugin-cloudflared .cfd-wrap { white-space: normal; max-width: 640px; }
+#view-plugin-cloudflared .cfd-err { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+#view-plugin-cloudflared .cfd-steps, #view-plugin-cloudflared .cfd-plan, #view-plugin-cloudflared .cfd-job { margin: 8px 16px 14px; padding-left: 20px; line-height: 1.6; }
+#view-plugin-cloudflared .cfd-plan { padding-left: 0; }
+#view-plugin-cloudflared .cfd-plan h3 { font-size: 13px; margin: 10px 0 4px; }
+#view-plugin-cloudflared .cfd-steps li { margin-bottom: 10px; }
+#view-plugin-cloudflared .cfd-token-form { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+#view-plugin-cloudflared .cfd-token-form .fw-field { min-width: 320px; flex: 1; }
+#view-plugin-cloudflared .cfd-actions { padding: 6px 16px 14px; }
+#view-plugin-cloudflared #cfd-remove { padding: 0 16px; }
+#view-plugin-cloudflared #cfd-remove .cfd-actions { padding-left: 0; }
+#view-plugin-cloudflared .alerts-check { display: block; margin: 4px 0; }
+#view-plugin-cloudflared .card > .muted, #view-plugin-cloudflared .card > .vl-info { margin-left: 16px; margin-right: 16px; }
+#view-plugin-cloudflared .cfd-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+#view-plugin-cloudflared #cfd-msg { margin: 0; }

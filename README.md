@@ -120,7 +120,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | **Users and 2FA** | Per-user admin rights, TOTP enrollment with QR codes and replay protection. | Built into the dashboard |
 | **Backups and restore** | Full-system archives, include/exclude lists, single-file restore and sanitized exports. | rsync, tar, systemd |
 | **Themes** | Twelve built-in themes plus custom JSON themes and a profile avatar. | Built into the dashboard |
-| **Plugins** | Isolated extensions for access points, certificates and external exposure checks. | Sandboxed worker processes |
+| **Plugins** | Isolated extensions for access points, certificates, external exposure checks and Cloudflare Tunnel. | Sandboxed worker processes |
 | **System info and updates** | Platform, CPU, memory, storage, network, service controls and package updates. | systemd, apt, `/api/system` |
 | **Diagnostics** | Connectivity checks, service status, logs and firewall safety tools. | Built into the dashboard |
 | **Service health alerts** | Checks what DHCP, DNS and the web server actually do: Kea must hold a socket on every network it serves (an unplugged port is skipped), Unbound must answer a test query on each of its addresses, nginx must answer on the LAN. Two failed checks in a row (once a minute, quiet for 2 minutes after boot or a restart) raise an incident with *What to do* steps in the bell, a push and Home Assistant; a web server outage is sent as a push only (System → Alerts). | Built into the dashboard |
@@ -430,6 +430,7 @@ Install and update plugins from **System → Plugins → Available Plugins**, or
 | [OpenWrt Access Points](plugins/wifi-openwrt-plugin) | OpenWrt AP view and optional management: access points, clients, signal, roaming events, RF channel advisor and SSID management over SSH. |
 | [Certificate Watch](plugins/cert-watch-plugin) | TLS certificate expiry monitoring. Reads the certificate each endpoint actually presents and raises incidents through the dashboard's alert bell, with renewal guidance. |
 | [Perimeter Watch](plugins/perimeter-watch-plugin) | Keyless external exposure audit: what Shodan observes open on your WAN versus what you intend, plus CrowdSec CTI reputation. Alerts through the dashboard's alert bell. |
+| [Cloudflare Tunnel](plugins/cloudflared-plugin) | cloudflared status and checks: detects an existing tunnel and shows it read-only (connections, edge locations, version, uptime, reconnects), flags a token on the command line, readable or stray token files and a dashboard/SSH published without Cloudflare Access, alerts when the tunnel is down; opt-in install, adopt, restart and update through a small root helper. |
 
 Third-party plugins can be installed from any public GitHub folder containing `plugin.json`, `main.py` and an optional `web/` directory. Browse the [bundled plugin source](plugins) for working examples of the worker contract.
 

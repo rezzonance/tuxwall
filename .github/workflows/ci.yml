@@ -176,6 +176,10 @@ jobs:
         # pure tests: config 0600, commit-pinned installs, update preview/confirm, tamper -> refused, TOFU
         run: python3 tools/plugin_security_check.py
 
+      - name: Cloudflare Tunnel plugin (detection per setup style, token secrecy, install/adopt/update/uninstall via the helper, alert debounce; fake host)
+        # pure tests: temp root, systemctl/apt/dpkg/journalctl/ss/gpg/metrics answered in memory, no network
+        run: python3 plugins/cloudflared-plugin/tests/test_cloudflared.py && ruff check --select F821 --isolated plugins/cloudflared-plugin/helper/tuxwall_cloudflared_helper.py plugins/cloudflared-plugin/cfd_state.py
+
       - name: Role gates over HTTP (admin-only logs, no router location before login)
         # loopback server (tools/api_harness.py), scratch users, real sessions
         run: python3 tools/auth_gate_check.py

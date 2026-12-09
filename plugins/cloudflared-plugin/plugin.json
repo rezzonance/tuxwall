@@ -1,0 +1,26 @@
+{
+  "id": "cloudflared",
+  "name": "Cloudflare Tunnel",
+  "version": "0.1.0",
+  "api": 1,
+  "description": "Cloudflare Tunnel (cloudflared): detects an existing tunnel and shows it read-only (connections, edge locations, version, uptime, reconnects), security checks (token on the command line, readable or stray token files, dashboard/SSH published without Access), alerts, and opt-in install / adopt / restart / update through a root helper.",
+  "enabled": true,
+  "alerts": true,
+  "alert_types": [
+    {"type": "tunnel-down", "title": "Cloudflare tunnel down", "description": "A tunnel managed or adopted by the plugin has had no edge connection, or its service has not been running, for 2 minutes.", "severity": "critical"},
+    {"type": "tunnel-degraded", "title": "Cloudflare tunnel degraded", "description": "A tunnel has had fewer than the usual edge connections (4) for more than 10 minutes.", "severity": "warning", "default": "dashboard"},
+    {"type": "update-available", "title": "cloudflared update available", "description": "apt offers a newer cloudflared than the installed one (at most once a week).", "severity": "info", "default": "dashboard"},
+    {"type": "check-error", "title": "Cloudflare Tunnel check failed", "description": "The plugin's check raised an error or timed out.", "severity": "warning"}
+  ],
+  "nav": { "label": "Tunnel", "icon": "globe", "order": 85 },
+  "settings": [
+    { "key": "expected_connections", "label": "Usual edge connections", "type": "text", "default": "4",
+      "help": "cloudflared normally keeps 4 connections to two Cloudflare locations. Fewer for more than 10 minutes is reported as degraded. 1-16." },
+    { "key": "verify_seconds", "label": "Connection check after a change (seconds)", "type": "text", "default": "45",
+      "help": "How long install, token change, adopt, restart and update wait for the tunnel to connect before they report a failure (and revert where they can). 15-300." },
+    { "key": "alert_external", "label": "Also alert for a tunnel managed outside the plugin", "type": "bool", "default": false,
+      "help": "Tunnel down / degraded alerts normally cover only tunnels the plugin created or adopted. Turn this on to watch an existing tunnel without adopting it." },
+    { "key": "helper_key", "label": "Helper key", "type": "password", "secret": true, "placeholder": "set by helper/setup-helper.sh",
+      "help": "Written by setup-helper.sh; authenticates the plugin to its root helper. Leave empty to keep it." }
+  ]
+}

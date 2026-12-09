@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated": 1796513761,
+  "generated": 1796788856,
   "plugins": [
     {
       "id": "cert-watch",
@@ -9,6 +9,18 @@
       "description": "TLS certificate expiry monitoring: scans the certificates your services actually present, raises incidents as they age, and includes renewal guidance.",
       "nav": {},
       "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/cert-watch-plugin"
+    },
+    {
+      "id": "cloudflared",
+      "name": "Cloudflare Tunnel",
+      "version": "0.1.0",
+      "description": "Cloudflare Tunnel (cloudflared): detects an existing tunnel and shows it read-only (connections, edge locations, version, uptime, reconnects), security checks (token on the command line, readable or stray token files, dashboard/SSH published without Access), alerts, and opt-in install / adopt / restart / update through a root helper.",
+      "nav": {
+        "label": "Tunnel",
+        "icon": "globe",
+        "order": 85
+      },
+      "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/cloudflared-plugin"
     },
     {
       "id": "perimeter-watch",
