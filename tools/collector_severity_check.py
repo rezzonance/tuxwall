@@ -674,6 +674,68 @@ st, _, d = req("POST", "/report", {"key": RAW2, "ip": "45.83.64.130", "source": 
 check(st == 200 and d.get("accepted"), "new key accepted")
 lg = logs()
 check(RAW not in lg and RAW2 not in lg, "no raw key anywhere in the collector log")
+# /api/public/bans/search (2026-12-08): paged + searchable published list
+col.PUBLIC_CACHE.clear()
+with col.STORE.lock:
+    col.STORE._conn.execute("UPDATE reports SET country='Testland', iso='TL', isp='Probe Net', asn='64500'"
+                            " WHERE ip LIKE '45.83.65.%'")
+    col.STORE._conn.commit()
+# a pending key's IP must never show up in search either
+col.STORE.ingest("search-pending-key-000", "45.83.99.1", 9, "x", "canary", "ssh", time.time())
+col.PUBLIC_CACHE.clear()
+st, h, d = req("GET", "/api/public/bans/search?limit=7", None, PROXY)
+_, _, full = req("GET", "/api/public/bans?order=recent&limit=5000", None, PROXY)
+check(st == 200 and d["total"] == len(full["bans"]) == d["total_tier"] and len(d["bans"]) == 7
+      and [b["ip"] for b in d["bans"]] == [b["ip"] for b in full["bans"][:7]]
+      and h.get("Cache-Control") == "public, max-age=60",
+      "search: no query = the published list newest first, one page (%d rows)" % d["total"])
+pages, off = [], 0
+while True:
+    _, _, p = req("GET", "/api/public/bans/search?limit=10&offset=%d" % off, None, PROXY)
+    pages += [b["ip"] for b in p["bans"]]
+    off += 10
+    if off >= p["total_tier"]:
+        break
+check(pages == [b["ip"] for b in full["bans"]], "search: offset paging walks the whole list once")
+check("45.83.99.1" not in pages, "search: pending-key IP never listed")
+_, _, d = req("GET", "/api/public/bans/search?q=TESTland", None, PROXY)
+want = sorted(b["ip"] for b in full["bans"] if b["ip"].startswith("45.83.65."))
+check(sorted(b["ip"] for b in d["bans"]) == want and d["total"] == len(want) and d["q"] == "testland",
+      "search by country (case-insensitive): %d rows" % len(want))
+_, _, d = req("GET", "/api/public/bans/search?q=AS64500", None, PROXY)
+check(d["total"] == len(want), "search by ASN (as64500)")
+_, _, d = req("GET", "/api/public/bans/search?q=45.83.65.2", None, PROXY)
+check({b["ip"] for b in d["bans"]} == {b["ip"] for b in full["bans"] if "45.83.65.2" in b["ip"]},
+      "search by IP prefix")
+_, _, d = req("GET", "/api/public/bans/search?q=testland&tier=high", None, PROXY)
+check(d["total"] == len(want) and d["total_tier"] == 0 and d["dist"]["medium"] == len(want),
+      "search: tier filter after the match; dist counts the matches per tier")
+_, _, d = req("GET", "/api/public/bans/search?q=%00%01x" + "y" * 200 + "&limit=99999", None, PROXY)
+check(d["ok"] and len(d["q"]) <= 80 and d["limit"] == col.SEARCH_PAGE_MAX, "search: query and limit bounded")
+
+# /api/public/stats/extended: aggregates for the /bans cards + charts
+col.PUBLIC_CACHE.clear()
+st, h, e = req("GET", "/api/public/stats/extended", None, PROXY)
+_, _, ps = req("GET", "/api/public/stats", None, PROXY)
+hits_sorted = sorted(b["hits"] for b in full["bans"])
+check(st == 200 and e["ips"] == ps["ips"] == len(full["bans"]) and e["reporters"] == ps["reporters"]
+      and e["hits"] == ps["hits"] and e["median_hits"] == hits_sorted[len(hits_sorted) // 2],
+      "extended stats agree with /stats and the list (ips, hits, reporters, median)")
+check(h.get("Cache-Control") == "public, max-age=%d" % col.EXTENDED_STATS_SECONDS, "extended stats cached")
+check(len(e["daily_new"]) == 30 and all(set(x) == {"date", "new"} for x in e["daily_new"])
+      and e["daily_new"][-1]["date"] < time.strftime("%Y-%m-%d", time.gmtime(time.time())),
+      "daily series: 30 complete UTC days, nothing finer than a day, today excluded")
+check(e["top_countries"][0]["iso"] == "TL" and e["top_networks"][0]["asn"] == "64500"
+      and e["new_24h"] == e["ips"] and e["expiring_7d"] == 0 and e["active"] == e["ips"],
+      "top country / network, new in 24 h, active vs expiring (%s)" % {k: e[k] for k in ("new_24h", "ips", "expiring_7d", "active")} + str(e["top_countries"][:1]) + str(e["top_networks"][:1]))
+check(sum(t["ips"] for t in e["traps"]) == e["ips"], "trap breakdown covers every published IP")
+check(not any(k in json.dumps(e) for k in (KID[:16], KID2[:16], "\"reporter\"", "45.83.99.1")),
+      "extended stats: no key data, no pending-only IP")
+check([col.trap_label(r) for r in ("canary: ssh connection (SSH 22/tcp)", "deception service: vnc connection",
+                                   "honeypot: telnet probe on 23/tcp", "trapped by honeypot", "crowdsec decision")]
+      == ["Canary · SSH", "Canary · VNC", "Honeypot · Telnet", "Honeypot · port probe", "Other"],
+      "trap labels from the report reasons")
+
 # /health (2026-12-08): loopback monitoring for the router's collector alert
 col.PUBLIC_CACHE.clear()
 st, _, d = req("GET", "/health")

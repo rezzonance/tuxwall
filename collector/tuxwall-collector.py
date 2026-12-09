@@ -13,6 +13,10 @@ SQLite, enriches them with geo/ASN data, and serves:
   GET  /api/public/bans          - JSON list of aggregated bans (paginated:
                                    limit<=5000 public, offset, next_offset)
   GET  /api/public/stats         - uncapped totals (ips, hits, countries, ...)
+  GET  /api/public/stats/extended - /bans cards + charts (cached 5 min; whole
+                                   UTC days only, no reporter data)
+  GET  /api/public/bans/search   - paged, searchable published list (q, tier,
+                                   offset, limit <= 200) for the /bans page
   GET  /api/admin/bans           - loopback-only admin listing (X-Admin-Key)
   DELETE /api/admin/bans/<ip>    - loopback-only admin removal (X-Admin-Key)
   GET  /api/admin/keys           - reporter keys (?status=pending|approved|revoked)
@@ -1149,6 +1153,68 @@ class Store:
                 time.time() - RETENTION_DAYS * 86400)
         return {"ips": ips, "hits": hits, "reporters": reporters}
 
+    def extended_stats(self, now=None):
+        """Aggregates for the /bans cards and charts (published list only,
+        approved keys only; no reporter identities or per-reporter data).
+        Timing is never finer than a whole UTC day: the daily series holds
+        complete days only (with one install it is that router's catch log)."""
+        now = now or time.time()
+        cutoff = now - RETENTION_DAYS * 86400
+        today = int(now // 86400) * 86400
+        start = today - 30 * 86400
+        a = {"now": now, "start": start, "today": today,
+             "exp": now - (RETENTION_DAYS - 7) * 86400}
+        with self.lock:
+            # the published set once (temp table), then plain aggregates
+            self._conn.execute("DROP TABLE IF EXISTS temp.pub_stats")
+            self._conn.execute(
+                "CREATE TEMP TABLE pub_stats AS WITH " + _TRUSTED_CTE + ", " + _TDEC_CTE +
+                " SELECT r.ip, r.first_seen, r.iso, r.country, r.asn, r.isp,"
+                " r.last_reason, r.last_source, t.trusted_hits AS hits, t.t_last"
+                " FROM reports r JOIN trusted t ON t.ip = r.ip JOIN tdec d ON d.ip = r.ip"
+                " WHERE t.t_last > ?", (cutoff,))
+            try:
+                q = lambda sql, args=a: self._conn.execute(sql, args)  # noqa: E731
+                (total, hits, new_24h, new_7d, expiring, countries, asns) = q(
+                    "SELECT COUNT(*), COALESCE(SUM(hits), 0),"
+                    " SUM(first_seen > :now - 86400), SUM(first_seen > :now - 7 * 86400),"
+                    " SUM(t_last <= :exp),"
+                    " COUNT(DISTINCT CASE WHEN iso NOT IN ('', '??') THEN iso END),"
+                    " COUNT(DISTINCT NULLIF(asn, '')) FROM pub_stats").fetchone()
+                median = q("SELECT hits FROM pub_stats ORDER BY hits LIMIT 1 OFFSET :off",
+                           {"off": max(0, (total or 0) // 2)}).fetchone()
+                top_c = q("SELECT iso, MAX(country), COUNT(*) AS n FROM pub_stats"
+                          " WHERE iso NOT IN ('', '??') GROUP BY iso ORDER BY n DESC, iso LIMIT 10").fetchall()
+                top_n = q("SELECT asn, MAX(isp), COUNT(*) AS n FROM pub_stats WHERE asn != ''"
+                          " GROUP BY asn ORDER BY n DESC, asn LIMIT 6").fetchall()
+                daily = dict(q("SELECT CAST(first_seen / 86400 AS INTEGER) * 86400 AS d, COUNT(*)"
+                               " FROM pub_stats WHERE first_seen >= :start AND first_seen < :today"
+                               " GROUP BY d").fetchall())
+                traps = defaultdict(int)
+                for reason, source, n in q("SELECT last_reason, last_source, COUNT(*) FROM pub_stats"
+                                           " GROUP BY last_reason, last_source"):
+                    traps[trap_label(reason, source)] += n
+            finally:
+                self._conn.execute("DROP TABLE IF EXISTS temp.pub_stats")
+            reporters = self._published_totals(cutoff)[4]
+        days = [{"date": datetime.fromtimestamp(d, timezone.utc).strftime("%Y-%m-%d"),
+                 "new": int(daily.get(d, 0))} for d in range(start, today, 86400)]
+        total = total or 0
+        return {
+            "ips": total, "hits": hits, "reporters": reporters,
+            "new_24h": new_24h or 0, "new_7d": new_7d or 0,
+            "expiring_7d": expiring or 0, "active": total - (expiring or 0),
+            "countries": countries or 0, "asns": asns or 0,
+            "median_hits": median[0] if median else 0,
+            "top_countries": [{"iso": i, "country": c or i, "ips": n} for i, c, n in top_c],
+            "top_networks": [{"asn": x, "isp": isp or "", "ips": n} for x, isp, n in top_n],
+            "traps": [{"trap": k, "ips": v} for k, v in
+                      sorted(traps.items(), key=lambda kv: (-kv[1], kv[0]))],
+            "daily_new": days,
+            "list_cap": INTERNAL_BANS_MAX, "truncated": total > INTERNAL_BANS_MAX,
+            "retention_days": RETENTION_DAYS,
+        }
+
     def public_stats(self):
         """Uncapped aggregate counts over the published (in-retention) ban
         set, for /api/public/stats. Reporter identities are never exposed,
@@ -1245,11 +1311,11 @@ class PublicCache:
                 self._views[key] = (time.time(), generated, bans, truncated)
             return generated, bans, truncated
 
-    def body(self, key, build, now=None):
+    def body(self, key, build, now=None, ttl=None):
         now = now or time.time()
         with self._lock:
             hit = self._bodies.get(key)
-            if hit and now - hit[0] < self.ttl:
+            if hit and now - hit[0] < (ttl or self.ttl):
                 return hit[1]
         data = build()
         with self._lock:
@@ -1472,6 +1538,17 @@ class Handler(BaseHTTPRequestHandler):
                 "ranges": [str(n) for n, _ in _effective_whitelist()],
             }, cache=PUBLIC_CACHE_SECONDS)
             return
+        if path == "/api/public/stats/extended":
+            body = PUBLIC_CACHE.body(("stats-extended",), lambda: json.dumps(dict(
+                _store().extended_stats(), ok=True,
+                generated=datetime.now(timezone.utc).isoformat())).encode("utf-8"),
+                ttl=EXTENDED_STATS_SECONDS)
+            self._send_body(200, body, "application/json; charset=utf-8",
+                            EXTENDED_STATS_SECONDS, cors=True)
+            return
+        if path == "/api/public/bans/search":
+            self._public_bans_search(params)
+            return
         if path == "/api/public/stats":
             body = PUBLIC_CACHE.body(("stats",), lambda: json.dumps(dict(
                 _store().public_stats(), ok=True,
@@ -1653,6 +1730,49 @@ class Handler(BaseHTTPRequestHandler):
         self._send_body(200, body, "application/json; charset=utf-8",
                         PUBLIC_CACHE_SECONDS, cors=True,
                         extra=_list_headers(truncated, len(bans)))
+
+    def _public_bans_search(self, params):
+        """Paged, searchable view of the published list for the /bans page
+        (bans.php fetches one page instead of the whole list): newest first,
+        `q` matched as a case-insensitive substring of IP, city, country,
+        ISO code, ISP, ASN ("as13335" too) and severity - the page's own
+        search semantics - and `tier` an exact severity. Same publication
+        rule as the lists. -> total (query matches, all tiers), dist
+        (matches per tier), total_tier (after the tier filter) and one page."""
+        q = re.sub(r"[\x00-\x1f\x7f]", "", (params.get("q") or [""])[0] or "").strip()[:80].lower()
+        tier = (params.get("tier") or [""])[0]
+        if tier not in SEVERITY_ORDER:
+            tier = ""
+        try:
+            limit = max(1, min(SEARCH_PAGE_MAX, int((params.get("limit") or ["50"])[0])))
+        except (TypeError, ValueError):
+            limit = 50
+        try:
+            offset = max(0, min(INTERNAL_BANS_MAX, int((params.get("offset") or ["0"])[0])))
+        except (TypeError, ValueError):
+            offset = 0
+        generated, bans, truncated = PUBLIC_CACHE.view_full(order="recent")
+
+        def build():
+            rows = bans
+            if q:
+                rows = [b for b in rows if q in _search_text(b)]
+            dist = {k: 0 for k in SEVERITY_ORDER}
+            for b in rows:
+                dist[b["severity"] if b["severity"] in dist else SEVERITY_LOW] += 1
+            matched = len(rows)
+            if tier:
+                rows = [b for b in rows if b["severity"] == tier]
+            return json.dumps({
+                "ok": True, "generated": generated, "q": q, "tier": tier or "all",
+                "total": matched, "dist": dist, "total_tier": len(rows),
+                "offset": offset, "limit": limit, "truncated": truncated,
+                "bans": rows[offset:offset + limit],
+            }).encode("utf-8")
+
+        body = PUBLIC_CACHE.body(("search", q, tier, offset, limit, generated), build)
+        self._send_body(200, body, "application/json; charset=utf-8",
+                        PUBLIC_CACHE_SECONDS, cors=True)
 
     def _public_bans_more(self, params):
         # Load-more fragment for the /bans table: keyset pagination over
@@ -2045,6 +2165,49 @@ def _health(now=None):
     if age is None or age > HEALTH_STALE_SECONDS or out["truncated"]:
         out["status"] = "degraded"
     return out
+
+
+SEARCH_PAGE_MAX = 200          # rows per /api/public/bans/search page
+EXTENDED_STATS_SECONDS = 300   # /api/public/stats/extended cache
+
+
+def _search_text(b):
+    """Lower-case search haystack of one published row (the /bans page's
+    row_search_text: ip, city, country, iso, isp, asn, "as<asn>", severity)."""
+    asn = str(b.get("asn") or "")
+    return " ".join(x for x in (b.get("ip"), b.get("city"), b.get("country"), b.get("iso"),
+                                b.get("isp"), asn, ("as" + asn) if asn else "",
+                                b.get("severity")) if x).lower()
+
+
+_TRAP_SERVICES = {"ssh": "SSH", "vnc": "VNC", "mssql": "MSSQL", "redis": "Redis", "telnet": "Telnet",
+                  "rdp": "RDP", "adb": "ADB", "http": "HTTP", "https": "HTTPS", "ftp": "FTP",
+                  "smb": "SMB", "mysql": "MySQL", "postgresql": "PostgreSQL", "sip": "SIP",
+                  "smtp": "SMTP", "snmp": "SNMP", "elasticsearch": "Elasticsearch",
+                  "memcached": "memcached", "mongodb": "MongoDB", "imap": "IMAP", "pop3": "POP3"}
+_TRAP_RE = (
+    (re.compile(r"^canary: (\w+)"), "Canary"),
+    (re.compile(r"^deception service: (\w+)"), "Canary"),
+    (re.compile(r"^honeypot: (\w+) probe"), "Honeypot"),
+)
+
+
+def trap_label(reason, source=""):
+    """Trap type of a catch from its (approved) report reason: "Canary ·
+    SSH", "Honeypot · Telnet", "Honeypot · port probe" or "Other"."""
+    r = (reason or "").strip()
+    for rx, kind in _TRAP_RE:
+        m = rx.match(r)
+        if m:
+            svc = _TRAP_SERVICES.get(m.group(1).lower())
+            if svc:
+                return "%s · %s" % (kind, svc)
+            return "%s · other service" % kind
+    if r.startswith("trapped by honeypot") or (source or "") == "honeypot":
+        return "Honeypot · port probe"
+    if (source or "") == "canary":
+        return "Canary · other service"
+    return "Other"
 
 
 def _list_headers(truncated, rows):
