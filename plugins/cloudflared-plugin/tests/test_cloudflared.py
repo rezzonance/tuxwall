@@ -865,11 +865,50 @@ class ReviewFixTests(Base):
         self.assertNotIn("ROOT-ONLY-VALUE", dumped)
         self.assertNotIn("id_ed25519", dumped)
         self.assertNotIn("/root", dumped)
-        self.assertEqual(det["foreign_processes"], [{"pid": 6000, "uid": 1001, "unit": ""}])
+        self.assertEqual(det["foreign_processes"], [{"pid": 6000, "uid": 1001, "unit": "", "quick": False}])
         self.assertEqual([t["unit"] for t in det["tunnels"]], ["cloudflared.service"])
         # and it never blocks install/update of the plugin's own tunnel
         v = self.status()
         self.assertEqual(v["setup"]["blocked_reason"].count("pid"), 0)
+
+    def test_n4_paths_never_from_a_process_argv(self):
+        """re-review N4: a root-owned unit running a wrapper; its (non-root) MainPID execs itself with any argv."""
+        self.fake.install_pkg()
+        self.fake.put("/home/user/.bashrc", "tunnel: FROM-ARGV\n", 0o600)
+        self.fake.add_unit("wrap.service", "[Service]\nUser=nobody\nExecStart=/usr/local/bin/start-tunnel\n", pid=7300,
+                           port=None, argv=["/usr/bin/cloudflared", "tunnel", "--config",
+                                            "/etc/cloudflared/../../home/user/.bashrc", "--token-file",
+                                            "/home/user/.bashrc", "run"])
+        det = core.detect(self.fake, privileged=True)
+        t = [x for x in det["tunnels"] if x["unit"] == "wrap.service"][0]
+        self.assertEqual((t["config"], t["token_file"]), ("", ""))
+        self.assertNotIn("FROM-ARGV", json.dumps(det))
+        self.assertNotIn("/home/user", json.dumps(det))
+
+    def test_n4_safe_read_normalizes(self):
+        self.fake.put("/home/user/.bashrc", "tunnel: x\n", 0o666)
+        for bad in ("/etc/cloudflared/../../home/user/.bashrc", "/etc/cloudflared/./x.yml", "etc/cloudflared/x.yml",
+                    "/etc/cloudflared//x.yml"):
+            text, why = self.fake.safe_read(bad, require_root=True)
+            self.assertIsNone(text, bad)
+            self.assertEqual(why, "not a normalized absolute path", bad)
+        # a symlinked directory below /etc/cloudflared does not count as "inside"
+        os.symlink(self.fake.p("/home/user"), self.fake.p("/etc/cloudflared/sub"))
+        text, why = self.fake.safe_read("/etc/cloudflared/sub/.bashrc", require_root=True)
+        self.assertIsNone(text)
+        self.assertIn("not a root-owned file outside", why)
+
+    def test_n4_foreign_quick_tunnel_is_a_warning(self):
+        for pid_, uid_, argv in ((6100, 1000, ["/tmp/cloudflared", "tunnel", "--url", "http://localhost:8080"]),
+                                 (6101, 0, ["/usr/bin/cloudflared", "tunnel", "--url", "http://localhost:9"]),
+                                 (6102, 1000, ["/usr/bin/cloudflared", "tunnel", "run"])):
+            self.fake.put("/proc/%d/cmdline" % pid_, "\0".join(argv) + "\0")
+            self.fake.put("/proc/%d/comm" % pid_, "cloudflared\n")
+            self.fake.put("/proc/%d/status" % pid_, "Uid:\t%d\t%d\t%d\t%d\n" % (uid_, uid_, uid_, uid_))
+        v = self.status()
+        sev = {f["pid"]: f["severity"] for f in v["findings"] if f["id"] == "foreign-process"}
+        self.assertEqual(sev, {6100: "warning", 6101: "info", 6102: "info"})
+        self.assertNotIn("localhost:8080", json.dumps(v), "flag names only, never values")
 
     def test_m2_fifo_symlink_and_foreign_config_refused(self):
         """review poc3: a FIFO as --config never blocks; symlinks and writable files outside /etc/cloudflared are refused."""

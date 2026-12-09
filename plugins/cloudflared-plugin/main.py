@@ -366,12 +366,17 @@ def build_findings(det, tunnels, local_ips):
                         "detail": "No running tunnel references it (an old credentials file or token?). Remove "
                                   "it if it belongs to a deleted tunnel."})
     for p in det.get("foreign_processes") or []:
-        out.append({"id": "foreign-process", "severity": "info", "pid": p["pid"],
-                    "title": "cloudflared process outside systemd (pid %d, uid %d%s)" % (
+        quick = bool(p.get("quick")) and p["uid"] != 0
+        out.append({"id": "foreign-process", "severity": "warning" if quick else "info", "pid": p["pid"],
+                    "title": "%s outside systemd (pid %d, uid %d%s)" % (
+                        "Quick tunnel (--url) run by a non-root user" if quick else "cloudflared process",
                         p["pid"], p["uid"], ", " + p["unit"] if p.get("unit") else ""),
-                    "detail": "Started by hand, cron or a container - or another program named cloudflared. Its "
-                              "arguments, files and metrics are not read, and it does not block the plugin's own "
-                              "tunnel."})
+                    "detail": ("A cloudflared --url quick tunnel publishes a local service on a public "
+                               "trycloudflare.com address, past the firewall. If you did not start it, stop it "
+                               "(kill %d) and find out who did. " % p["pid"] if quick else
+                               "Started by hand, cron or a container - or another program named cloudflared. ")
+                              + "Its arguments, files and metrics are not read (only flag names), and it does not "
+                                "block the plugin's own tunnel."})
     for u in det.get("untrusted_units") or []:
         out.append({"id": "untrusted-unit", "severity": "warning", "unit": u,
                     "title": "Unit file not root-only: %s (ignored)" % u,

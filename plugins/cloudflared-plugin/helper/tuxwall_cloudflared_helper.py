@@ -42,7 +42,7 @@ import tempfile
 import time
 import urllib.request
 
-HELPER_VERSION = "0.1.1"
+HELPER_VERSION = "0.1.3"
 HELPER_PATH = "/usr/local/sbin/tuxwall-cloudflared-helper"
 SOCKET_PATH = "/run/tuxwall-cloudflared-helper.sock"
 KEY_FILE = "/etc/tuxwall/cloudflared-helper.key"
@@ -194,6 +194,8 @@ class System:
         """-> (text, "") or (None, why). Never follows a symlink, never blocks
         on a FIFO or device, never reads more than limit; with require_root
         the file must be root-owned unless it sits in CONFIG_DIRS."""
+        if not path.startswith("/") or os.path.normpath(path) != path or "/../" in path + "/":
+            return None, "not a normalized absolute path"
         try:
             fd = os.open(self.p(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError as exc:
@@ -204,7 +206,8 @@ class System:
                 return None, "not a regular file"
             if st.st_size > limit:
                 return None, "larger than %d KiB" % (limit // 1024)
-            in_dirs = any(path.startswith(d + "/") for d in CONFIG_DIRS)
+            real = os.path.realpath(self.p(path))
+            in_dirs = any(real.startswith(os.path.realpath(self.p(d)) + os.sep) for d in CONFIG_DIRS)
             if require_root and not in_dirs and not self.trusted(st):
                 return None, "not a root-owned file outside %s" % ", ".join(CONFIG_DIRS)
             data = f.read(limit + 1)
@@ -901,7 +904,9 @@ def detect(sysm, privileged=False):
         comm = (sysm.read("/proc/%d/comm" % pid, 64) or "").strip()
         if comm != "cloudflared":
             continue
-        det["foreign_processes"].append({"pid": pid, "uid": _proc_uid(sysm, pid), "unit": _proc_unit(sysm, pid)})
+        flags = analyze_exec(_proc_argv(sysm, pid))["flags"]          # flag names only, never a value
+        det["foreign_processes"].append({"pid": pid, "uid": _proc_uid(sysm, pid), "unit": _proc_unit(sysm, pid),
+                                         "quick": "--url" in flags})
     _attach_metrics(sysm, det["tunnels"], privileged)
     if privileged:
         for t in det["tunnels"]:
@@ -925,7 +930,9 @@ def _is_hardened(eff):
 def _tunnel_entry(sysm, unit, show, files, parsed, eff, ex, proc, env, adoptions):
     # paths and addresses come from the root-owned unit only; the running
     # process (the unit's MainPID) only tells whether a token is on its command line
-    src = ex if ex["is_tunnel"] else proc
+    # paths never come from a process's command line (its owner may exec
+    # itself with any argv): only from the root-owned unit
+    src = ex
     token_inline = bool(ex["token_inline"] or (proc and proc["token_inline"]))
     token_unit_env = "TUNNEL_TOKEN" in env
     token_file = src["token_file"] or env.get("TUNNEL_TOKEN_FILE", "")

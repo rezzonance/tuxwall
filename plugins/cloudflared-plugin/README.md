@@ -4,6 +4,15 @@ Status, security checks and alerts for **cloudflared** (Cloudflare Tunnel),
 plus an opt-in way to install a new tunnel. It works next to a tunnel you
 already run without touching it.
 
+## What's new in 0.1.3 (re-review)
+
+- File paths never come from a process's command line, only from the
+  root-owned unit; from processes only flag names are read.
+- Config and credential paths must be normalized absolute paths (no `..`);
+  "inside /etc/cloudflared" is decided on the resolved path.
+- A quick tunnel (`--url`) run by a non-root user outside systemd is a
+  **warning** (it publishes a local service past the firewall).
+
 ## What's new in 0.1.2
 
 - The **Adopt** and **Remove tunnel** buttons no longer show a loading spinner
