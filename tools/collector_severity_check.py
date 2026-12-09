@@ -543,6 +543,8 @@ check(st == 200 and KID[:8] not in page and "Approved install" in page,
       "report card shows approval state, not the reporter hash")
 check("onmouseover='x" not in page and "Evil&#x27; onmouseover=&#x27;x&quot;&lt;b&gt;" in page,
       "ISP rendered with quotes escaped")
+check("https://github.com/rezzonance/tuxwall/issues/new?title=Community+ban+removal+request%3A+45.83.64.99"
+      in page and "labels=community-appeal" in page, "report card: false-positive appeal link (pre-filled issue)")
 st, _, _d = req("GET", "/ip/10.1.2.3", None, PROXY)
 check(st == 400, "/ip/<private> refused")
 st, _, _d = req("GET", "/ip/fe80::1%25eth0", None, PROXY)

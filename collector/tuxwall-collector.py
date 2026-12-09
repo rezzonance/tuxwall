@@ -2447,6 +2447,20 @@ def _flag_emoji(iso):
     return "\u2753"
 
 
+APPEAL_ISSUE_URL = "https://github.com/rezzonance/tuxwall/issues/new"
+
+
+def _appeal_url(ip):
+    """Pre-filled GitHub issue for a removal request (no backend: the admin
+    removes the IP with tuxwall-collector-admin / the ban page)."""
+    return APPEAL_ISSUE_URL + "?" + urllib.parse.urlencode({
+        "title": "Community ban removal request: %s" % ip,
+        "labels": "community-appeal",
+        "body": ("Address: %s\nReport card: https://tuxwall.org/ip/%s\n\n"
+                 "Why this is a false positive (what runs on this address, since when):\n" % (ip, ip)),
+    })
+
+
 def render_ip_page(ip):
     """AbuseIPDB-style per-IP report card using the site's own design."""
     d = _store().get_ip_report(ip)
@@ -2542,6 +2556,10 @@ def render_ip_page(ip):
         "<a href='https://ipinfo.io/__IP__' target='_blank' rel='noopener nofollow'>ipinfo</a>"
         "<a href='/api/public/bans/__IP__'>JSON</a>"
         "</div>"
+        "<p class='muted appeal'>False positive? This list is built from honeypot and canary catches, "
+        "but if this address is yours and it was listed by mistake, "
+        "<a class='ip-link' href='__APPEAL__' target='_blank' rel='noopener nofollow'>"
+        "request a removal on GitHub</a> (a public issue: post nothing private).</p>"
         "<div class='detail-grid'>"
         "<div class='detail-card'><h3>Source / Network</h3>"
         "<div class='kv'><span class='k'>Location</span><span class='v'>__IP_LOCATION__</span></div>"
@@ -2561,6 +2579,7 @@ def render_ip_page(ip):
 
     return (IP_DETAIL_TEMPLATE
             .replace("__BODY__", body)
+            .replace("__APPEAL__", _esc(_appeal_url(d["ip"])))
             .replace("__IP__", _esc(d["ip"]))
             .replace("__BADGE__", render_severity_badge(sev))
             .replace("__FLAG__", flag)
