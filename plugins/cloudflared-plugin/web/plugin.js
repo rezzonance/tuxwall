@@ -160,7 +160,7 @@
       if (t.journal_errors && t.journal_errors.length) rows.push(["Recent errors", t.journal_errors.map((x) => `<div class="mono cfd-err">${esc(x)}</div>`).join("")]);
       const acts = [];
       const u = esc(t.unit);
-      if (t.can.adopt) acts.push(`<button class="btn btn-sm" type="button" data-cfd-adopt="${u}">Adopt…</button>`);
+      if (t.can.adopt) acts.push(`<button class="btn btn-sm" type="button" data-cfd-adopt="${u}">Adopt</button>`);
       if (t.can.restart) acts.push(`<button class="btn btn-sm" type="button" data-cfd-restart="${u}">Restart</button>`);
       if (t.can.update && d.summary.update_available) acts.push(`<button class="btn btn-sm btn-primary" type="button" data-cfd-update="${u}">Update to ${esc(d.summary.candidate)}</button>`);
       if (t.can.release) acts.push(`<button class="btn btn-sm" type="button" data-cfd-release="${u}">Release</button>`);
@@ -223,7 +223,7 @@
       <p class="muted">Stops and disables <code>cloudflared.service</code> and deletes the unit the plugin wrote.</p>
       <label class="alerts-check"><input class="tw-check" type="checkbox" id="cfd-rm-token"> Also delete the token</label>
       <label class="alerts-check"><input class="tw-check" type="checkbox" id="cfd-rm-pkg"> Also remove the cloudflared package</label>
-      <div class="cfd-actions"><button class="btn btn-sm" type="button" data-cfd-uninstall${dis}>Remove tunnel…</button></div>` : "";
+      <div class="cfd-actions"><button class="btn btn-sm" type="button" data-cfd-uninstall${dis}>Remove tunnel</button></div>` : "";
   }
 
   async function privileged(action, payload, question) {

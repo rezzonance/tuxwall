@@ -4,6 +4,12 @@ Status, security checks and alerts for **cloudflared** (Cloudflare Tunnel),
 plus an opt-in way to install a new tunnel. It works next to a tunnel you
 already run without touching it.
 
+## What's new in 0.1.2
+
+- The **Adopt** and **Remove tunnel** buttons no longer show a loading spinner
+  before they are clicked (TuxWall shows buttons whose label ends in "…" as
+  busy). Both still open their preview / confirmation first.
+
 ## What's new in 0.1.1 (security review fixes)
 
 - **Helper access**: only root and the plugin's own account (`twp-cloudflared`,

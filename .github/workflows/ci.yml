@@ -32,7 +32,7 @@ jobs:
         run: pip install ruff pyyaml
 
       - name: Byte-compile
-        run: python3 -m py_compile www/includes/api_server.py www/includes/https_tls.py www/includes/topology.py www/includes/assign_plan.py www/includes/assign_apply.py www/includes/fw_guard.py www/includes/fw_snap.py www/includes/backups.py www/includes/kea_conf.py www/includes/crowdsec_fw.py www/includes/devicewatch.py www/includes/devicewatch_feeds.py www/includes/quarantine.py www/includes/devicewatch_guidance.py www/includes/suricata_suppress.py www/includes/svc_health.py www/includes/canary_libs.py pkg/usr/local/share/tuxwall/scripts/canary-libs-update.py www/includes/wan_watch.py www/includes/alert_history.py www/includes/core_services.py www/includes/alert_types.py www/includes/ddns.py www/includes/ipv6_pd.py www/includes/ipv6_takeover.py tools/ipv6_takeover_check.py www/includes/plugin_accounts.py tools/plugin_isolation_check.py
+        run: python3 -m py_compile www/includes/api_server.py www/includes/https_tls.py www/includes/topology.py www/includes/assign_plan.py www/includes/assign_apply.py www/includes/fw_guard.py www/includes/fw_snap.py www/includes/backups.py www/includes/kea_conf.py www/includes/crowdsec_fw.py www/includes/devicewatch.py www/includes/devicewatch_feeds.py www/includes/quarantine.py www/includes/devicewatch_guidance.py www/includes/suricata_suppress.py www/includes/svc_health.py www/includes/canary_libs.py pkg/usr/local/share/tuxwall/scripts/canary-libs-update.py www/includes/wan_watch.py www/includes/alert_history.py www/includes/core_services.py www/includes/alert_types.py www/includes/ddns.py www/includes/ipv6_pd.py www/includes/ipv6_takeover.py tools/ipv6_takeover_check.py www/includes/plugin_accounts.py tools/plugin_isolation_check.py tools/button_labels_check.py
 
       - name: Module-level name order (existing gate)
         run: python3 tools/py-name-check.py www/includes/ddns.py www/includes/api_server.py www/includes/devicewatch.py www/includes/devicewatch_feeds.py www/includes/quarantine.py www/includes/devicewatch_guidance.py www/includes/suricata_suppress.py www/includes/svc_health.py www/includes/canary_libs.py www/includes/wan_watch.py www/includes/alert_history.py www/includes/core_services.py www/includes/alert_types.py www/includes/ipv6_takeover.py www/includes/plugin_accounts.py
@@ -175,6 +175,9 @@ jobs:
       - name: Plugin permissions, pinning and integrity (temp plugin dir, GitHub answered in memory)
         # pure tests: config 0600, commit-pinned installs, update preview/confirm, tamper -> refused, TOFU
         run: python3 tools/plugin_security_check.py
+
+      - name: Button labels (no static label ending in an ellipsis unless it is a busy state; buttons.js would show a spinner)
+        run: python3 tools/button_labels_check.py
 
       - name: Plugin isolation (one system account per plugin, -I worker with its own HOME, refusal without an account, upgrade migration, uninstall; sandboxed)
         # pure tests: useradd/getpwnam answered in memory, temp homes; the real-account PoCs run on the lab VM (--root)

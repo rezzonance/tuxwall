@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "generated": 1796791931,
+  "generated": 1796793756,
   "plugins": [
     {
       "id": "cert-watch",
@@ -13,7 +13,7 @@
     {
       "id": "cloudflared",
       "name": "Cloudflare Tunnel",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "description": "Cloudflare Tunnel (cloudflared): detects an existing tunnel and shows it read-only (connections, edge locations, version, uptime, reconnects), security checks (token on the command line, readable or stray token files, dashboard/SSH published without Access), alerts, and opt-in install / adopt / restart / update through a root helper.",
       "nav": {
         "label": "Tunnel",
