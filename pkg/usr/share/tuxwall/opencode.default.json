@@ -395,6 +395,16 @@
     },
     {
       "action": "shell",
+      "resource": "sudo tuxwall-diag cloudflared",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag cloudflared",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
       "resource": "sudo tuxwall-diag boot",
       "effect": "allow"
     },

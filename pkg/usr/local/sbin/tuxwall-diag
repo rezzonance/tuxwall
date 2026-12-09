@@ -2,7 +2,8 @@
 """tuxwall-diag - read-only router diagnostics for the AI assistant (3.4.2).
 
     sudo tuxwall-diag health | nat | kea | unbound | leases | network |
-                      firewall | wg | sockets | ddns | ipv6 | boot [-n N]
+                      firewall | wg | sockets | ddns | ipv6 | cloudflared |
+                      boot [-n N]
     sudo tuxwall-diag service <unit> [-n N]
 
 Fixed subcommands only: no paths, no free arguments. -n N (1..500, default
@@ -43,13 +44,15 @@ RUN_TIMEOUT = 20
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SYSTEMD_PAGER": "", "SYSTEMD_COLORS": "0",
        "SYSTEMD_LESS": "", "PAGER": "cat"}
 SUBS = ("health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6",
-        "boot", "service")
+        "cloudflared", "boot", "service")
 LOG_SUBS = ("kea", "boot", "service")
 KEA_CONF = "/etc/kea/kea-dhcp4.conf"
 KEA_LOG = "/var/log/kea/kea-dhcp4.log"
 KEA_LEASES = "/var/lib/kea/kea-leases4.csv"
 INTERFACES_JSON = "/etc/tuxwall/interfaces.json"
 DNS_TEST_NAME = "tuxwall.org."
+# the Cloudflare Tunnel plugin's root helper (installed by the owner with the plugin's setup-helper.sh)
+CFD_HELPER = "/usr/local/sbin/tuxwall-cloudflared-helper"
 
 
 class Refused(Exception):
@@ -664,6 +667,93 @@ def sub_ipv6(o, _n):
     o.cmd(["ip", "-6", "route", "show", "default"])
 
 
+def cfd_helper_problem(path=CFD_HELPER, lstat=os.lstat):
+    """"" when the helper may be run as root: a regular file owned by root,
+    not writable by group/others, in a root-owned directory. Else why not."""
+    try:
+        st = lstat(path)
+    except FileNotFoundError:
+        return "not installed"
+    except OSError as exc:
+        return "not readable (%s)" % exc
+    import stat as _stat
+    if not _stat.S_ISREG(st.st_mode):
+        return "%s is not a regular file" % path
+    if st.st_uid != 0 or st.st_mode & 0o022:
+        return "%s is not root-owned or is writable by others - not run" % path
+    try:
+        dst = lstat(os.path.dirname(path))
+    except OSError as exc:
+        return "cannot check %s (%s)" % (os.path.dirname(path), exc)
+    if dst.st_uid != 0 or dst.st_mode & 0o022:
+        return "%s is not a root-only directory - not run" % os.path.dirname(path)
+    return ""
+
+
+def cfd_status_lines(data, now=None):
+    """The helper's `status` JSON -> plain lines (no file contents, no secrets)."""
+    now = time.time() if now is None else now
+    out = []
+    pkg = data.get("package") or {}
+    out.append("cloudflared: %s %s (source %s%s)" % (
+        "installed" if pkg.get("binary") else "not installed", pkg.get("version") or "", pkg.get("source") or "?",
+        ", apt candidate %s" % pkg["candidate"] if pkg.get("candidate") else ""))
+    for r in data.get("repo") or []:
+        out.append("apt repo: %s (signed-by %s%s)" % (r.get("file"), r.get("signed_by") or "-",
+                                                     "" if r.get("keyring_present") else ", keyring MISSING"))
+    tunnels = data.get("tunnels") or []
+    if not tunnels:
+        out.append("tunnels: none")
+    for t in tunnels:
+        st = t.get("stats") or {}
+        j = t.get("journal") or {}
+        conns = st.get("connections") if st.get("ok") else j.get("connections")
+        started = t.get("started_at") or 0
+        out.append("tunnel %s: %s, %s/%s, ownership %s, auth %s, management %s" % (
+            t.get("unit") or "pid %s" % t.get("pid"), t.get("active_state") or "?", t.get("sub_state") or "?",
+            t.get("unit_file_state") or "-", t.get("ownership"), t.get("auth"), t.get("management")))
+        out.append("  connections %s, edge %s, up %s, registrations since start %s, version %s" % (
+            "?" if conns is None else conns, ",".join(st.get("locations") or j.get("locations") or []) or "-",
+            "%d h" % ((now - started) // 3600) if started and t.get("active_state") == "active" else "-",
+            st.get("registrations", "-"), st.get("version") or "-"))
+        m = t.get("metrics") or {}
+        out.append("  metrics %s (%s), restart=%s, flags %s, drop-ins %s" % (
+            m.get("address") or "-", m.get("source") or "none", t.get("restart_policy") or "-",
+            " ".join(t.get("flags") or []) or "-",
+            ", ".join(os.path.basename(d.get("path", "")) for d in t.get("dropins") or []) or "-"))
+        if j:
+            out.append("  journal 24 h: %s registered, %s unregistered, %s errors" % (
+                j.get("registrations"), j.get("unregistrations"), j.get("errors")))
+            for e in j.get("last_errors") or []:
+                out.append("    " + e)
+    for f in data.get("files") or []:
+        if f.get("exists"):
+            out.append("file %s mode %s uid %s: %s" % (f.get("path"), f.get("mode"), f.get("uid"), f.get("kind")))
+    return out
+
+
+def sub_cloudflared(o, _n):
+    """Cloudflare Tunnel: the plugin helper's read-only status. Install,
+    adopt, token changes and restarts stay in the dashboard (owner)."""
+    o.h("Cloudflare Tunnel (plugin helper status)")
+    why = cfd_helper_problem()
+    if why:
+        o.line("Cloudflare Tunnel plugin helper: %s." % why)
+        o.line("The helper is optional; the dashboard's Tunnel page shows the status without it. The owner installs "
+               "it with: sudo sh /etc/tuxwall/plugins/cloudflared/helper/setup-helper.sh")
+        o.cmd(["systemctl", "list-units", "--type=service", "--all", "--no-pager", "cloudflared*"])
+        return
+    rc, text = run(["/usr/bin/python3", "-I", CFD_HELPER, "status"], timeout=45)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        o.line("helper status failed (exit %d):" % rc)
+        o.line(text[-2000:])
+        return
+    for line in cfd_status_lines(data):
+        o.line(line)
+
+
 def sub_boot(o, n):
     o.cmd(["uptime"])
     o.cmd(["systemctl", "--failed", "--no-pager"])
@@ -702,7 +792,8 @@ def sub_health(o, _n):
 
 HANDLERS = {"nat": sub_nat, "firewall": sub_firewall, "kea": sub_kea, "unbound": sub_unbound,
             "leases": sub_leases, "network": sub_network, "wg": sub_wg, "sockets": sub_sockets,
-            "ddns": sub_ddns, "ipv6": sub_ipv6, "boot": sub_boot, "health": sub_health}
+            "ddns": sub_ddns, "ipv6": sub_ipv6, "cloudflared": sub_cloudflared, "boot": sub_boot,
+            "health": sub_health}
 
 
 def main(argv):

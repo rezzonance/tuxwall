@@ -101,8 +101,8 @@ def t_generated():
     have = {c.argv[2] for c in cmds if c.argv[:2] == (ac.SYSTEMCTL, "restart")}
     check(have == need, "restart lines: %s" % sorted(have ^ need))
     subs = {c.argv[1] for c in diag}
-    check(subs == {"health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6", "boot",
-                   "service"}, "every tuxwall-diag subcommand listed (%s)" % sorted(subs))
+    check(subs == {"health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6",
+                   "cloudflared", "boot", "service"}, "every tuxwall-diag subcommand listed (%s)" % sorted(subs))
     units = ac.service_units()
     import core_services
     cs = [u.unit for u in core_services.ENTRIES]
@@ -468,6 +468,87 @@ def put(path, text):
         f.write(text)
 
 
+def t_diag_cloudflared(d):
+    """tuxwall-diag cloudflared: runs the Cloudflare Tunnel plugin helper's read-only status only when it is
+    installed root-only; otherwise a clear "not installed" message. Output lines carry no file contents."""
+    import types
+    check(d.parse_args(["cloudflared"], ()) == ("cloudflared", None, 50), "tuxwall-diag cloudflared accepted")
+    for bad in (["cloudflared", "-n", "5"], ["cloudflared", "restart"], ["cloudflared", "adopt"]):
+        try:
+            d.parse_args(bad, ())
+            check(False, "refused: %s" % bad)
+        except d.Refused:
+            check(True, "refused: %s" % bad)
+    lines = [ln.strip().rstrip(" ,\\") for ln in ac.sudoers_text().splitlines()]
+    check("/usr/local/sbin/tuxwall-diag cloudflared" in lines, "sudoers: the exact line tuxwall-diag cloudflared")
+    check(not [ln for ln in lines if "tuxwall-cloudflared-helper" in ln],
+          "sudoers: the helper itself is never listed (only through tuxwall-diag)")
+
+    def st(mode, uid=0):
+        return types.SimpleNamespace(st_mode=mode, st_uid=uid)
+
+    def lstat_of(table):
+        def lstat(p):
+            if p not in table:
+                raise FileNotFoundError(p)
+            return table[p]
+        return lstat
+    h, sb = "/usr/local/sbin/tuxwall-cloudflared-helper", "/usr/local/sbin"
+    ok_dir = st(0o40755)
+    check(d.cfd_helper_problem(h, lstat_of({sb: ok_dir})) == "not installed", "helper absent -> not installed")
+    check(d.cfd_helper_problem(h, lstat_of({h: st(0o100755), sb: ok_dir})) == "", "root-owned 0755 helper -> run")
+    check("not root-owned" in d.cfd_helper_problem(h, lstat_of({h: st(0o100755, 1000), sb: ok_dir})),
+          "helper owned by a user -> not run")
+    check("writable" in d.cfd_helper_problem(h, lstat_of({h: st(0o100775), sb: ok_dir})),
+          "group-writable helper -> not run")
+    check("not a regular file" in d.cfd_helper_problem(h, lstat_of({h: st(0o120777), sb: ok_dir})),
+          "symlinked helper -> not run")
+    check("root-only directory" in d.cfd_helper_problem(h, lstat_of({h: st(0o100755), sb: st(0o40777)})),
+          "world-writable directory -> not run")
+    # not installed: the message, no helper call
+    calls = []
+    old = (d.CFD_HELPER, d.run)
+    try:
+        d.CFD_HELPER = "/nonexistent/tuxwall-cloudflared-helper"
+        d.run = lambda args, timeout=20: (calls.append(list(args)) or (0, ""))
+        o = d.Out()
+        d.sub_cloudflared(o, 50)
+        text = o.text()
+        check("Cloudflare Tunnel plugin helper: not installed." in text and "setup-helper.sh" in text,
+              "not installed -> clear message with the owner's setup command")
+        check(not [c for c in calls if "tuxwall-cloudflared-helper" in " ".join(c)], "... and the helper is not run")
+    finally:
+        d.CFD_HELPER, d.run = old
+    now = 1_000_000
+    sample = {"package": {"binary": "/usr/bin/cloudflared", "version": "2025.9.1", "source": "apt",
+                          "candidate": "2025.10.0"},
+              "repo": [{"file": "/etc/apt/sources.list.d/cloudflared.list", "signed_by": "/usr/share/keyrings/k.gpg",
+                        "keyring_present": True}],
+              "tunnels": [{"unit": "cloudflared.service", "active_state": "active", "sub_state": "running",
+                           "unit_file_state": "enabled", "ownership": "external", "auth": "token-file",
+                           "management": "remote", "started_at": now - 7200, "restart_policy": "on-failure",
+                           "flags": ["--no-autoupdate", "--token-file"], "pid": 42,
+                           "dropins": [{"path": "/etc/systemd/system/cloudflared.service.d/10-x.conf"}],
+                           "metrics": {"address": "127.0.0.1:20241", "source": "listening socket"},
+                           "stats": {"ok": True, "connections": 4, "locations": ["fra08", "ams01"],
+                                     "registrations": 6, "version": "2025.9.1"},
+                           "journal": {"registrations": 6, "unregistrations": 2, "errors": 1,
+                                       "last_errors": ["ERR Connection terminated error=timeout"]}}],
+              "files": [{"path": "/etc/cloudflared/token", "exists": True, "mode": "0600", "uid": 0,
+                         "kind": "referenced"},
+                        {"path": "/etc/cloudflared/token.bak-1", "exists": True, "mode": "0600", "uid": 0,
+                         "kind": "stray-backup"}]}
+    out = "\n".join(d.cfd_status_lines(sample, now=now))
+    for want in ("cloudflared: installed 2025.9.1 (source apt, apt candidate 2025.10.0)",
+                 "tunnel cloudflared.service: active, running/enabled, ownership external, auth token-file",
+                 "connections 4, edge fra08,ams01, up 2 h, registrations since start 6",
+                 "metrics 127.0.0.1:20241 (listening socket), restart=on-failure, flags --no-autoupdate --token-file",
+                 "journal 24 h: 6 registered, 2 unregistered, 1 errors",
+                 "file /etc/cloudflared/token.bak-1 mode 0600 uid 0: stray-backup"):
+        check(want in out, "status line: %s" % want)
+    check("tunnels: none" in "\n".join(d.cfd_status_lines({"package": {}}, now=now)), "no tunnel -> tunnels: none")
+
+
 def t_sudoers_install():
     with tempfile.TemporaryDirectory() as d:
         sd = os.path.join(d, "etc", "sudoers.d")
@@ -598,6 +679,7 @@ def main(argv):
     t_redactor(d)
     t_collect_secrets(d)
     t_diag_logic(d)
+    t_diag_cloudflared(d)
     t_sudoers_install()
     t_agents_md()
     t_global_config()

@@ -169,6 +169,9 @@ first in any outage:
   updates and errors (no tokens), its timer + journal
 - `sudo tuxwall-diag ipv6` - IPv6 prefix delegation: TuxWall or managed
   outside (reasons), per network, the take-over preview
+- `sudo tuxwall-diag cloudflared` - Cloudflare Tunnel: status from the
+  plugin's root helper (tunnels, connections, version, token file modes; no
+  secrets), or "helper not installed"
 - `sudo tuxwall-diag boot` - this boot's warnings and errors, failed units
 - `sudo tuxwall-diag service <unit>` - status + last 50 journal lines of one
   essential service; `sudo tuxwall-diag service <unit> -n 200` for more.
