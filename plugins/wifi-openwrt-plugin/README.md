@@ -5,6 +5,11 @@ by default; management is opt-in. Companion to the UniFi plugin (same view
 model, different hardware): install whichever matches your access points, or
 both for mixed environments.
 
+## What's new in 0.5.7
+
+- **Help notes.** Each tab starts with a one-line note on what it shows, with
+  key points and an "Ask AI" button (TuxWall 3.5.3+; older versions show none).
+
 ## What's new in 0.5.6
 
 - **Password mode keeps the password off the command line.** `sshpass` now

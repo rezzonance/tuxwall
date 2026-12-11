@@ -1146,6 +1146,55 @@
     enhanceWifiHeads();
   }
 
+  // Help note at the top of each pane: api.helpNote (TuxWall 3.5.3+) or window.twHelpNote; older cores show none.
+  // tools/help_notes_check.py reads the notes between the markers (plain JSON).
+  const HELP_NOTES = /*help-notes*/{
+    "overview": {
+      "s": "A read-only view of your UniFi controller: access points, clients and how they connect.",
+      "p": [
+        "The plugin only reads from the controller; nothing is changed there.",
+        "**Configure** sets the controller address, site and sign-in; the password or API key stays on the router.",
+        "Wireless and wired client counts, signal and roaming come straight from the controller."
+      ],
+      "ask": "How is my UniFi network doing: access points, client load, and weak or badly connected clients?",
+      "a": "t-plugins"
+    },
+    "events": {
+      "s": "Recent events from the UniFi controller: clients connecting, roaming and disconnecting.",
+      "p": [
+        "Read from the controller; nothing is changed.",
+        "A client that disconnects or roams again and again usually has weak signal."
+      ],
+      "ask": "Explain my recent UniFi events: are clients dropping or roaming badly, and why?",
+      "a": "t-plugins"
+    },
+    "inventory": {
+      "s": "Your UniFi devices with model, firmware and state, as the controller reports them.",
+      "p": [
+        "Read from the controller; update firmware in UniFi itself.",
+        "A device the controller can't reach shows as offline here too."
+      ],
+      "ask": "Are my UniFi devices up to date and online? Is anything worth fixing?",
+      "a": "t-plugins"
+    }
+  }/*end-help-notes*/;
+  function helpNoteMaker() {
+    if (state.api && typeof state.api.helpNote === "function") return (o) => state.api.helpNote(o);
+    if (typeof window.twHelpNote === "function") return (o) => window.twHelpNote(Object.assign({}, o, { id: "plugin:unifi/" + o.id }));
+    return null;
+  }
+  function addHelpNotes() {
+    const make = helpNoteMaker();
+    if (!make || !state.el) return false;
+    state.el.querySelectorAll(".wifi-pane[data-wifi-pane]").forEach((pane) => {
+      const key = pane.dataset.wifiPane, h = HELP_NOTES[key];
+      if (!h || pane.querySelector(":scope > .tw-help")) return;
+      const note = make({ id: key, summary: h.s, points: h.p, askText: h.ask, helpAnchor: h.a });
+      if (note) pane.insertBefore(note, pane.firstChild);
+    });
+    return true;
+  }
+
   function mount(el, api) {
     // the credentials sit in a form (quiet Chrome console); Enter never submits it
     if (!el.dataset.wifiNoSubmit) {
@@ -1155,6 +1204,7 @@
     state.el = el;
     state.api = api;
     skeleton();
+    addHelpNotes();
     loadConfig(true, true);
   }
 

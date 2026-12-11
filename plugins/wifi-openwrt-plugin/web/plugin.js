@@ -1912,6 +1912,73 @@
       </table></div>`;
   }
 
+  // Help note at the top of each pane: api.helpNote (TuxWall 3.5.3+) or window.twHelpNote; older cores show none.
+  // tools/help_notes_check.py reads the notes between the markers (plain JSON).
+  const HELP_NOTES = /*help-notes*/{
+    "overview": {
+      "s": "Your OpenWrt access points: radios, channels, SSIDs and connected clients, read over SSH.",
+      "p": [
+        "Read-only unless management is switched on in the plugin's settings; then SSID, VLAN and channel changes, reboots, client disconnects, radio restarts and LED locate are available. Each asks first and is logged.",
+        "Credentials stay on the router. Each AP's SSH host key is pinned on first connect, and a changed key is refused.",
+        "One SSH round-trip per AP, run in parallel; **Refresh** reads them all again."
+      ],
+      "ask": "How are my OpenWrt access points doing: radios, channels, client load and signal? Is anything wrong?",
+      "a": "t-plugins"
+    },
+    "events": {
+      "s": "Wi-Fi connects and disconnects reported by the APs, plus the management actions made from this dashboard.",
+      "p": [
+        "A client that drops again and again usually has weak signal or trouble roaming between APs.",
+        "**Management actions** lists reboots, disconnects, radio restarts, locate, host-key and config changes made here."
+      ],
+      "ask": "Explain my recent Wi-Fi events: are clients dropping or roaming badly, and why?",
+      "a": "t-plugins"
+    },
+    "inventory": {
+      "s": "Hardware and firmware of each access point.",
+      "p": [
+        "**Check for updates** compares each AP's OpenWrt release with downloads.openwrt.org. It only reads: nothing is installed.",
+        "Upgrade an AP from OpenWrt itself (LuCI or sysupgrade), with a config backup first."
+      ],
+      "ask": "Are my access points' OpenWrt versions current, and how do I upgrade them safely?",
+      "a": "t-plugins"
+    },
+    "rf": {
+      "s": "Neighbouring networks, channel load and a recommended channel for each radio, scanned from the APs.",
+      "p": [
+        "**Scan now** takes each radio off-channel for a couple of seconds: connected clients may notice a brief blip.",
+        "With management on, a recommended channel can be applied per radio; it asks first."
+      ],
+      "ask": "Look at my RF scan: which channels should my radios use, and is interference a problem?",
+      "a": "t-plugins"
+    },
+    "networks": {
+      "s": "SSIDs and VLANs across all access points.",
+      "p": [
+        "With management on, networks and VLANs can be added and changed on every AP at once; applying lists the impact and asks first (a network restart means a brief Wi-Fi blip).",
+        "An SSID on a VLAN needs the matching VLAN on the router: see Interfaces › VLANs."
+      ],
+      "ask": "Review my wireless networks and VLANs: are they consistent across the access points and matched to the router's VLANs?",
+      "a": "t-plugins"
+    }
+  }/*end-help-notes*/;
+  function helpNoteMaker() {
+    if (state.api && typeof state.api.helpNote === "function") return (o) => state.api.helpNote(o);
+    if (typeof window.twHelpNote === "function") return (o) => window.twHelpNote(Object.assign({}, o, { id: "plugin:openwrt/" + o.id }));
+    return null;
+  }
+  function addHelpNotes() {
+    const make = helpNoteMaker();
+    if (!make || !state.el) return false;
+    state.el.querySelectorAll(".wifi-pane[data-wifi-pane]").forEach((pane) => {
+      const key = pane.dataset.wifiPane, h = HELP_NOTES[key];
+      if (!h || pane.querySelector(":scope > .tw-help")) return;
+      const note = make({ id: key, summary: h.s, points: h.p, askText: h.ask, helpAnchor: h.a });
+      if (note) pane.insertBefore(note, pane.firstChild);
+    });
+    return true;
+  }
+
   function mount(el, api) {
     state.el = el;
     state.api = api;
@@ -1921,6 +1988,7 @@
       el.addEventListener("submit", (e) => { if (e.target.closest("form[data-nosubmit]")) e.preventDefault(); }, true);
     }
     skeleton();
+    addHelpNotes();
     loadConfig(true);
   }
 

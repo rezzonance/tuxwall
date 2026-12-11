@@ -1,9 +1,18 @@
 {
   "id": "cert-watch",
   "name": "Certificate Watch",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "api": 1,
   "description": "TLS certificate expiry monitoring: scans the certificates your services actually present, raises incidents as they age, and includes renewal guidance.",
+  "help": {
+    "summary": "Watches the TLS certificates your services present and raises an incident before one expires.",
+    "points": [
+      "Each endpoint (host:port) is contacted and the certificate it actually presents is read: no file access or privileges needed.",
+      "Incidents open at the warning and critical thresholds, with an info reminder within 30 days; Let's Encrypt certificates get a certbot renewal hint.",
+      "Its alerts are listed in System › Alerts › Alert types, where each can be pushed, kept on the dashboard or switched off."
+    ],
+    "ask": "Check my certificate watch: which certificates expire soon, and how do I renew them?"
+  },
   "enabled": true,
   "alerts": true,
   "alert_types": [

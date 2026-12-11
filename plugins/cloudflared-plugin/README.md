@@ -4,6 +4,12 @@ Status, security checks and alerts for **cloudflared** (Cloudflare Tunnel),
 plus an opt-in way to install a new tunnel. It works next to a tunnel you
 already run without touching it.
 
+## What's new in 0.1.5
+
+- **Help notes.** Overview, Security and Setup start with a one-line note on
+  what the tab is for, with key points and an "Ask AI" button (TuxWall 3.5.3+;
+  on older versions the Setup tab keeps its explanation paragraph).
+
 ## What's new in 0.1.4
 
 - **Recent errors** shows only unexplained WRN/ERR lines from the journal,

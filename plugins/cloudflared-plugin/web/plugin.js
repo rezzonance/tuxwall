@@ -206,7 +206,7 @@
     const ok = h.state === "ok";
     $("#cfd-helper-state").innerHTML = ok ? `<span class="badge badge-ok">installed ${esc(h.version)}</span>` : '<span class="badge">not active</span>';
     $("#cfd-helper").innerHTML = `
-      <p class="muted bl-note">Reading the status needs no privileges. Installing, adopting, restarting, updating and token changes go through a small root helper that you install once (the dashboard cannot use sudo). The AI assistant may only read the status (<code>sudo tuxwall-diag cloudflared</code>). Needs TuxWall 3.5.3+: only the plugin's own account may talk to the helper.</p>
+      ${helpNoteMaker() ? "" : `<p class="muted bl-note">Reading the status needs no privileges. Installing, adopting, restarting, updating and token changes go through a small root helper that you install once (the dashboard cannot use sudo). The AI assistant may only read the status (<code>sudo tuxwall-diag cloudflared</code>). Needs TuxWall 3.5.3+: only the plugin's own account may talk to the helper.</p>`}
       ${ok ? (h.outdated ? `<div class="vl-info">The helper (${esc(h.version)}) is older than the plugin: run the setup command again.</div>` : "")
         : `<div class="vl-info">${h.error ? esc(h.error) + "<br>" : ""}Install it in a root shell on the router:<br><code>${esc(h.setup)}</code><br>Remove it again with <code>${esc(h.setup)} --remove</code>.</div>`}`;
   }
@@ -320,6 +320,55 @@
     }
   }
 
+  // Help note at the top of each pane: api.helpNote (TuxWall 3.5.3+) or window.twHelpNote; older cores show none.
+  // tools/help_notes_check.py reads the notes between the markers (plain JSON).
+  const HELP_NOTES = /*help-notes*/{
+    "overview": {
+      "s": "Your Cloudflare Tunnel: state, edge connections, version and uptime.",
+      "p": [
+        "A tunnel set up outside the plugin is only read: it is never restarted, updated or edited. **Adopt** lets the plugin restart, update and alert on it without changing how it authenticates (preview first).",
+        "Reading the status needs no privileges; it refreshes every 30 seconds while this page is open."
+      ],
+      "ask": "Is my Cloudflare Tunnel healthy (connections, version, uptime)? Explain anything unusual.",
+      "a": "t-plugins"
+    },
+    "security": {
+      "s": "Security checks for the tunnel and the hostnames it publishes.",
+      "p": [
+        "The checks cover the token on the command line, readable or stray token files, and a dashboard or SSH published without Cloudflare Access.",
+        "Ingress rules are read from config.yml (read-only); **Access** shows whether a hostname is protected."
+      ],
+      "ask": "Explain my tunnel's security findings and the safest fix for each.",
+      "a": "t-plugins"
+    },
+    "setup": {
+      "s": "Install, adopt, restart, update or remove a tunnel through a small root helper.",
+      "p": [
+        "The dashboard can't use sudo: these actions go through a root helper you install once. Reading the status needs no privileges.",
+        "The tunnel token is typed into a password field, sent once to the router and never shown again.",
+        "The AI assistant may only read the status (`sudo tuxwall-diag cloudflared`)."
+      ],
+      "ask": "Walk me through setting up or updating my Cloudflare Tunnel safely with this plugin.",
+      "a": "t-plugins"
+    }
+  }/*end-help-notes*/;
+  function helpNoteMaker() {
+    if (state.api && typeof state.api.helpNote === "function") return (o) => state.api.helpNote(o);
+    if (typeof window.twHelpNote === "function") return (o) => window.twHelpNote(Object.assign({}, o, { id: "plugin:cloudflared/" + o.id }));
+    return null;
+  }
+  function addHelpNotes() {
+    const make = helpNoteMaker();
+    if (!make || !state.el) return false;
+    state.el.querySelectorAll(".fw-pane[data-cfd-pane]").forEach((pane) => {
+      const key = pane.dataset.cfdPane, h = HELP_NOTES[key];
+      if (!h || pane.querySelector(":scope > .tw-help")) return;
+      const note = make({ id: key, summary: h.s, points: h.p, askText: h.ask, helpAnchor: h.a });
+      if (note) pane.insertBefore(note, pane.firstChild);
+    });
+    return true;
+  }
+
   function mount(el, api) {
     if (!el.dataset.cfdNoSubmit) {
       el.dataset.cfdNoSubmit = "1";
@@ -328,6 +377,7 @@
     state.el = el;
     state.api = api;
     skeleton();
+    addHelpNotes();
     load();
     if (state.timer) clearInterval(state.timer);
     state.timer = setInterval(() => {

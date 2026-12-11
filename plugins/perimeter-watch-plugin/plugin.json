@@ -1,9 +1,18 @@
 {
   "id": "perimeter-watch",
   "name": "Perimeter Watch",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "api": 1,
   "description": "External security audit of your WAN: what Shodan observes open on your IP (compared against what you intend, including honeypot and canary traps), plus CrowdSec CTI reputation. Keyless.",
+  "help": {
+    "summary": "Checks your WAN address from the outside: what Shodan sees open, and whether CrowdSec threat intel lists it.",
+    "points": [
+      "Ports Shodan observes outside your expected list raise a critical incident. The default list holds the dashboard and the honeypot and canary ports.",
+      "A known vulnerability (CVE) Shodan reports for an exposed service raises a critical incident; Shodan's view can lag behind your changes by days.",
+      "Keyless: it uses Shodan InternetDB and CrowdSec CTI, and only your WAN address (plus any extra IPs you add) is looked up."
+    ],
+    "ask": "Explain my perimeter check: what is visible from the internet, and is any of it unexpected or risky?"
+  },
   "enabled": true,
   "alerts": true,
   "alert_types": [
