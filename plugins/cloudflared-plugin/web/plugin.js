@@ -34,6 +34,22 @@
     const cls = st === "connected" ? "badge badge-ok" : (st === "down" || st === "degraded") ? "badge badge-err" : "badge";
     return `<span class="${cls}">${esc(STATE_LABEL[st] || st)}</span>`;
   }
+  const STATE_TONE = { connected: "green", degraded: "amber", down: "red" };
+  function stateCard(st) {
+    // like the core's stat cards: the value in .stat-value, coloured by the card's stat-c-* tone
+    const v = $("#cfd-k-state"), card = v.closest(".stat-card"), tone = STATE_TONE[st];
+    v.textContent = STATE_LABEL[st] || st || "—";
+    ["green", "amber", "red"].forEach((t) => card.classList.toggle("stat-c-" + t, t === tone));
+    if (tone) card.style.removeProperty("--stat-c");
+    else card.style.setProperty("--stat-c", "var(--muted)");
+  }
+  function journalRow(t) {
+    const errs = t.journal_errors || [], notes = t.journal_notices || [];
+    const out = errs.length ? errs.map((e) => `<div class="cfd-err-item">${esc(e.summary)}${e.ts ? ` <span class="muted">· ${esc(new Date(e.ts * 1000).toLocaleString())}</span>` : ""}<div class="mono cfd-err">${esc(e.level)} ${esc(e.text)}</div></div>`).join("")
+      : '<span class="muted">none</span>';
+    const sum = notes.length ? `<div class="muted cfd-notices">Notices: ${notes.map((n) => `<span title="${esc(n.help)}">${esc(n.count)} ${esc(n.label)}</span>`).join(", ")} in 24 h <span title="Known-harmless log lines: not errors, they raise no alert.">(harmless)</span></div>` : "";
+    return out + sum;
+  }
   function sevBadge(sev) {
     const cls = sev === "critical" || sev === "warning" ? "badge badge-err" : "badge";
     return `<span class="${cls}">${esc(sev)}</span>`;
@@ -122,7 +138,7 @@
     const d = state.data;
     if (!d) return;
     const s = d.summary || {};
-    $("#cfd-k-state").innerHTML = stateBadge(s.state);
+    stateCard(s.state);
     $("#cfd-k-conns").textContent = s.connections == null ? "—" : `${s.connections} / ${s.expected}`;
     $("#cfd-k-version").textContent = s.version || "—";
     $("#cfd-k-version-sub").textContent = s.update_available ? `cloudflared · ${s.candidate} available` : (s.version ? "cloudflared · up to date" : "cloudflared");
@@ -157,7 +173,7 @@
         ["Flags", t.flags && t.flags.length ? t.flags.map((f) => `<code>${esc(f)}</code>`).join(" ") : "—"],
         ["Restart policy", esc(t.restart_policy || "none")]
       ];
-      if (t.journal_errors && t.journal_errors.length) rows.push(["Recent errors", t.journal_errors.map((x) => `<div class="mono cfd-err">${esc(x)}</div>`).join("")]);
+      if (t.journal_read) rows.push(["Recent errors", journalRow(t)]);
       const acts = [];
       const u = esc(t.unit);
       if (t.can.adopt) acts.push(`<button class="btn btn-sm" type="button" data-cfd-adopt="${u}">Adopt</button>`);

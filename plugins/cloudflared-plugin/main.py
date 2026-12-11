@@ -256,12 +256,26 @@ def build_status(cfg, sysm=None, now=None, use_helper=True):
     }
 
 
+def journal_review(t, conns):
+    """The tunnel's WRN/ERR lines, classified (core.classify_journal). A helper
+    older than 0.1.4 sends only its last raw error lines: classify those here,
+    with the running process's start as the "successful start"."""
+    j = t.get("journal") or {}
+    if j.get("schema") == core.JOURNAL_SCHEMA:
+        return {"notices": j.get("notices") or {}, "unexplained": j.get("unexplained") or []}
+    entries = [core.journal_entry(x) for x in j.get("last_errors") or [] if isinstance(x, str)]
+    r = core.classify_journal(entries, started_at=t.get("started_at"),
+                              connected=t.get("active_state") == "active" and bool(conns))
+    return {"notices": r["notices"], "unexplained": r["unexplained"]}
+
+
 def _tunnel_view(t, state, conns, locs, expected, now, rec, rec_note, restarts, u, local_ips):
     cfg = t.get("config_info") or {}
     ingress = []
     for r in cfg.get("ingress") or []:
         ingress.append(dict(r, risk=ingress_risk(r.get("service"), local_ips)))
     owner = t["ownership"]
+    jr = journal_review(t, conns)
     return {
         "key": tunnel_key(t), "unit": t["unit"], "label": t["unit"] or "cloudflared (pid %d)" % t["pid"],
         "process_unit": t.get("process_unit", ""), "ownership": owner,
@@ -284,7 +298,7 @@ def _tunnel_view(t, state, conns, locs, expected, now, rec, rec_note, restarts, 
         "fragment": t["fragment"], "dropins": [{"name": os.path.basename(d["path"]), "plugin": d["plugin"]}
                                               for d in t["dropins"]],
         "adopted_at": (t.get("adoption") or {}).get("adopted_at"),
-        "journal_errors": (t.get("journal") or {}).get("last_errors", []),
+        "journal_read": bool(t.get("journal")), "journal_errors": jr["unexplained"], "journal_notices": core.notice_list(jr["notices"]),
         "can": {
             "adopt": owner == "external" and bool(t["unit"]) and t["auth"] != "quick",
             "release": owner == "adopted",
@@ -389,6 +403,13 @@ def build_findings(det, tunnels, local_ips):
 
 # ── alerts ───────────────────────────────────────────────────────────────────
 
+def _last_error(t):
+    """Alerts cite only unexplained journal lines; harmless notices (visitor
+    cancellations, edge reconnects, start-up DNS, service stops) never."""
+    errs = t.get("journal_errors") or []
+    return " Last unexplained log line: %s" % errs[-1]["summary"] if errs else ""
+
+
 def build_incidents(cfg, view=None, now=None):
     now = now if now is not None else time.time()
     view = view or build_status(cfg, now=now)
@@ -408,14 +429,16 @@ def build_incidents(cfg, view=None, now=None):
                            "Tunnel; the journal: journalctl -u %s" % (
                                "No edge connection" if t["active_state"] == "active" else
                                "Service %s" % (t["active_state"] or "stopped"),
-                               _ago(now - since), t["ownership_label"], t["unit"] or "cloudflared"))[:600]})
+                               _ago(now - since), t["ownership_label"], t["unit"] or "cloudflared")
+                           + _last_error(t))[:600]})
         since = t.get("degraded_since")
         if t["state"] == "degraded" and since and now - since >= DEGRADED_AFTER:
             incidents.append({
                 "key": "tunnel-degraded:%s" % t["key"], "severity": "warning",
                 "title": "Cloudflare tunnel degraded: %s" % t["label"],
                 "detail": ("%d of the usual %d edge connections for %s. The tunnel still works with less "
-                           "redundancy." % (t["connections"] or 0, t["expected"], _ago(now - since)))[:600]})
+                           "redundancy." % (t["connections"] or 0, t["expected"], _ago(now - since))
+                           + _last_error(t))[:600]})
     pkg = view.get("package") or {}
     with cfd_state.Locked():
         state = cfd_state.load()

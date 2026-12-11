@@ -24,6 +24,7 @@ redact().
     tuxwall-cloudflared-helper version
 """
 import base64
+import calendar
 import fcntl
 import hashlib
 import hmac
@@ -42,7 +43,7 @@ import tempfile
 import time
 import urllib.request
 
-HELPER_VERSION = "0.1.3"
+HELPER_VERSION = "0.1.4"
 HELPER_PATH = "/usr/local/sbin/tuxwall-cloudflared-helper"
 SOCKET_PATH = "/run/tuxwall-cloudflared-helper.sock"
 KEY_FILE = "/etc/tuxwall/cloudflared-helper.key"
@@ -666,10 +667,12 @@ def _mini_yaml(text):
 
 def parse_journal_events(text):
     """journalctl -o short-unix lines of one unit -> connection counters
-    (the journal fallback when no metrics endpoint is readable)."""
-    reg = unreg = errors = 0
+    (the journal fallback when no metrics endpoint is readable) and the
+    WRN/ERR lines classified: known-harmless ones only counted as notices,
+    the rest as errors (see classify_journal)."""
+    reg = unreg = 0
     live = {}
-    last_errors = []
+    entries = []
     for line in (text or "").splitlines():
         idx = re.search(r"connIndex=(\d+)", line)
         if "Registered tunnel connection" in line:
@@ -682,13 +685,211 @@ def parse_journal_events(text):
             unreg += 1
             if idx:
                 live.pop(idx.group(1), None)
-        if re.search(r"\bERR\b|\berror=|level=error", line):
-            errors += 1
-            msg = re.sub(r"^\S+\s+\S+\s+\S+\[\d+\]:\s*", "", line)
-            last_errors.append(redact(msg)[:300])
-    return {"registrations": reg, "unregistrations": unreg, "errors": errors,
-            "connections": len(live), "locations": [live[k] for k in sorted(live) if live[k]],
-            "last_errors": last_errors[-5:]}
+        e = journal_entry(line)
+        if e:
+            entries.append(e)
+    out = {"registrations": reg, "unregistrations": unreg,
+           "connections": len(live), "locations": [live[k] for k in sorted(live) if live[k]]}
+    out.update(classify_journal(entries))
+    return out
+
+
+# ── journal classification ───────────────────────────────────────────────────
+# Most WRN/ERR lines of a healthy tunnel are harmless: a visitor cancelled a
+# request, Cloudflare's edge rotated one connection, cloudflared started before
+# the WAN had DNS (boot) and succeeded on the next try, or the service was
+# stopped. Those are counted as notices; only the rest is shown as errors.
+# The same function classifies the raw lines of the journal (helper) and the
+# already-cut "last_errors" of an older helper (worker, see main.py).
+
+JOURNAL_SCHEMA = 2
+RECOVER_WINDOW = 60          # s: DNS failure -> successful start / registration
+RECONNECT_WINDOW = 300       # s: connection terminated -> registered again
+STOP_WINDOW = 30             # s: graceful shutdown -> connection terminated / exiting
+_JPREFIX_RE = re.compile(r"^(\d+(?:\.\d+)?)\s+\S+\s+([\w@.\-]+)\[(\d+)\]:\s?(.*)$")
+_CFTS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\s+")
+_LEVEL_RE = re.compile(r"^(DBG|INF|WRN|ERR|FTL)\b\s?|\blevel=(debug|info|warn|warning|error|fatal)\b", re.I)
+_VISITOR_RE = re.compile(r"Incoming request ended abruptly: context canceled|stream \d+ canceled by remote with error code 0")
+_CONN_LOST_RE = re.compile(r"Connection terminated|Serve tunnel error|Unregistered tunnel connection|Lost connection"
+                           r"|Retrying connection")
+_EDGE_ROTATE_RE = re.compile(r"Application error 0x0 \(remote\)")
+_DNS_RE = re.compile(r"lookup \S+ on \S+: (?:no such host|server misbehaving|[^\"]*i/o timeout)|no such host"
+                     r"|Temporary failure in name resolution|Failed to fetch features|edge discovery: error looking up"
+                     r"|Could not lookup srv records|Please try the following things to diagnose"
+                     r"|argotunnel\.com is returning \"origintunneld\"|dig srv _origintunneld"
+                     r"|DNS resolver is not returning compressed|golang/go/issues/27546"
+                     r"|use Cloudflare's 1\.1\.1\.1 as your resolver|developers\.cloudflare\.com/1\.1\.1\.1")
+_STOP_LINE_RE = re.compile(r"^(?:Connection terminated\s*(?:connIndex=\d+)?\s*$|no more connections active and exiting)")
+_NO_INGRESS_RE = re.compile(r"No ingress rules were defined in provided config")
+_FIELDS_RE = re.compile(r'\s*\b(?:dest|ip|originService|host|hostname|url|path|clientIP|cfRay|connection|location'
+                        r'|originURL|remoteAddr)=(?:"(?:[^"\\]|\\.)*"|\S+)')
+_URL_RE = re.compile(r"\b(?:https?|wss?|tcp|ssh|rdp|unix)://[^\s\"']+")
+_IP4_RE = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?![\w.])")
+_IP6_RE = re.compile(r"\[?(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){3,7}[0-9A-Fa-f]{0,4}(?![\w:])\]?(?::\d+)?")
+
+NOTICE_KINDS = {
+    "visitor-cancel": ("visitor cancellation", "visitor cancellations",
+                       "A visitor closed the page or cancelled a request before the origin answered (\"Incoming "
+                       "request ended abruptly: context canceled\", \"stream canceled by remote with error code 0\"). Nothing "
+                       "is wrong with the tunnel."),
+    "edge-reconnect": ("edge reconnect", "edge reconnects",
+                       "Cloudflare's edge closed one tunnel connection (\"Application error 0x0 (remote)\", e.g. "
+                       "edge maintenance) and cloudflared registered it again. The other connections kept serving."),
+    "startup-dns": ("start-up DNS failure", "start-up DNS failures",
+                    "cloudflared started before DNS worked (e.g. at boot, before the WAN had its DHCP lease), "
+                    "could not look up Cloudflare's addresses, and started or reconnected within %d s." %
+                    RECOVER_WINDOW),
+    "service-stop": ("service stop", "service stops",
+                     "Connections closed because cloudflared was stopped or restarted (systemctl stop / restart, "
+                     "reboot)."),
+    "remote-config": ("start-up config notice", "start-up config notices",
+                      "\"No ingress rules\" at start: a remotely managed tunnel gets its rules from the Cloudflare "
+                      "dashboard a moment later (\"Updated to new configuration\")."),
+}
+
+
+def sanitize_line(msg):
+    """A cloudflared log line for the UI: no visitor URLs, hostnames, IPs or tokens."""
+    msg = _FIELDS_RE.sub("", msg or "")
+    msg = _URL_RE.sub("[url]", msg)
+    msg = _IP6_RE.sub("[ip]", _IP4_RE.sub("[ip]", msg))
+    return redact(re.sub(r"\s{2,}", " ", msg).strip())[:300]
+
+
+def _cf_time(value):
+    try:
+        return float(calendar.timegm(time.strptime(value[:19], "%Y-%m-%dT%H:%M:%S")))
+    except (ValueError, OverflowError):
+        return None
+
+
+def journal_entry(line):
+    """One journal line ("<unix> host unit[pid]: msg", or just "msg" from an
+    older helper's last_errors) -> {ts, pid, level, msg} or None."""
+    line = (line or "").rstrip()
+    if not line.strip():
+        return None
+    ts, pid, msg = None, 0, line.strip()
+    m = _JPREFIX_RE.match(line)
+    if m:
+        ts, pid, msg = float(m.group(1)), int(m.group(3)), m.group(4)
+        if m.group(2) == "systemd":
+            return {"ts": ts, "pid": pid, "level": "SYS", "msg": msg.strip()}
+    c = _CFTS_RE.match(msg)
+    if c:
+        if ts is None:
+            ts = _cf_time(c.group(1))
+        msg = msg[c.end():]
+    lv = _LEVEL_RE.search(msg)
+    level = ""
+    if lv:
+        level = (lv.group(1) or lv.group(2) or "").upper()[:3]
+        level = {"DEB": "DBG", "WAR": "WRN", "FAT": "FTL"}.get(level, level)
+        if lv.group(1):
+            msg = msg[lv.end():]
+    return {"ts": ts, "pid": pid, "level": level, "msg": msg.strip()}
+
+
+def _plain(msg, level):
+    if REJECTED_RE.search(msg):
+        return "Cloudflare rejected the tunnel's credentials (token or tunnel no longer valid)."
+    if "Unable to reach the origin service" in msg:
+        return ("Cloudflare could not reach the local service behind a public hostname (it was down or refused "
+                "the connection).")
+    if _DNS_RE.search(msg):
+        return "cloudflared could not look up Cloudflare's addresses (DNS not working) and did not recover in %d s." % (
+            RECOVER_WINDOW)
+    if _NO_INGRESS_RE.search(msg):
+        return "No ingress rules: cloudflared answers 503 to every request."
+    if _CONN_LOST_RE.search(msg):
+        return "An edge connection dropped and was not registered again within %d min." % (RECONNECT_WINDOW // 60)
+    low = msg.lower()
+    if ("i/o timeout" in low or "failed to dial" in low or "network is unreachable" in low
+            or "connection refused" in low or "no recent network activity" in low):
+        return "cloudflared could not reach Cloudflare's edge (outbound UDP/TCP port 7844)."
+    if "address already in use" in low:
+        return "A port cloudflared wanted (e.g. metrics) is already in use."
+    return "cloudflared logged an error." if level in ("ERR", "FTL") else "cloudflared logged a warning."
+
+
+def classify_journal(entries, started_at=None, connected=False, limit=5):
+    """Entries from journal_entry() in time order -> {notices: {kind: count},
+    errors: n, unexplained: [{ts, level, summary, text}], last_errors: [text],
+    schema}. started_at / connected: the running process (when the entries
+    themselves cannot show a later successful start, e.g. an older helper's
+    cut-down lines)."""
+    entries = [e for e in entries if e]
+    regs, stops, cfg_updates, starts = [], [], [], []
+    for e in entries:
+        msg = e["msg"]
+        if "Registered tunnel connection" in msg:
+            idx = re.search(r"connIndex=(\d+)", msg)
+            regs.append((e["ts"], idx.group(1) if idx else None))
+        elif "Initiating graceful shutdown" in msg:
+            stops.append(e["ts"])
+        elif "Updated to new configuration" in msg:
+            cfg_updates.append(e["ts"])
+    if started_at and connected:
+        starts.append(float(started_at))
+
+    def later(ts, times, window, inclusive=True):
+        if ts is None:
+            return False
+        return any(t is not None and (ts <= t if inclusive else ts < t) and t - ts <= window for t in times)
+
+    def recovered(ts):
+        return later(ts, [r[0] for r in regs] + starts, RECOVER_WINDOW)
+
+    notices, groups, unexplained, last_err = {}, {}, [], (None, 0)
+    for e in entries:
+        if e["level"] not in ("WRN", "ERR", "FTL"):
+            continue
+        msg, ts = e["msg"], e["ts"]
+        idx = re.search(r"connIndex=(\d+)", msg)
+        idx = idx.group(1) if idx else None
+        kind, gap = None, 0
+        if _VISITOR_RE.search(msg):
+            kind, gap = "visitor-cancel", 2
+        elif _STOP_LINE_RE.search(msg) and (
+                (ts is not None and any(s is not None and 0 <= ts - s <= STOP_WINDOW for s in stops))
+                or (ts is not None and starts and starts[0] > ts)):
+            kind, gap = "service-stop", STOP_WINDOW
+        elif _DNS_RE.search(msg) and recovered(ts):
+            kind, gap = "startup-dns", RECOVER_WINDOW
+        elif _CONN_LOST_RE.search(msg) and (
+                _EDGE_ROTATE_RE.search(msg)
+                or later(ts, [r[0] for r in regs if idx is None or r[1] in (idx, None)], RECONNECT_WINDOW, False)):
+            kind, gap = "edge-reconnect", 15
+        elif _NO_INGRESS_RE.search(msg) and later(ts, cfg_updates, RECOVER_WINDOW):
+            kind, gap = "remote-config", RECOVER_WINDOW
+        if kind:
+            if kind not in ("visitor-cancel", "edge-reconnect"):
+                idx = None                      # one stop / boot episode, whatever the connection
+            last = groups.get((kind, idx))
+            if last is None or ts is None or ts - last > gap:
+                notices[kind] = notices.get(kind, 0) + 1
+            if ts is not None:
+                groups[(kind, idx)] = ts
+            continue
+        err = re.search(r'error="((?:[^"\\]|\\.)*)"', msg)
+        key = (err.group(1) if err else msg, idx)
+        if ts is not None and key == last_err[0] and ts - last_err[1] <= 2:
+            continue                            # cloudflared logs a failed request twice
+        last_err = (key, ts if ts is not None else 0)
+        unexplained.append({"ts": int(ts) if ts else None, "level": e["level"],
+                            "summary": _plain(msg, e["level"]), "text": sanitize_line(msg)})
+    return {"schema": JOURNAL_SCHEMA, "notices": notices, "errors": len(unexplained),
+            "unexplained": unexplained[-limit:], "last_errors": [u["text"] for u in unexplained[-limit:]]}
+
+
+def notice_list(notices):
+    """{kind: count} -> [{kind, count, label, help}] for the UI, fixed order."""
+    out = []
+    for kind, (one, many, help_text) in NOTICE_KINDS.items():
+        n = int((notices or {}).get(kind) or 0)
+        if n > 0:
+            out.append({"kind": kind, "count": n, "label": one if n == 1 else many, "help": help_text})
+    return out
 
 
 REJECTED_RE = re.compile(r"unauthorized|invalid tunnel secret|not valid|tunnel not found|failed to get tunnel|"

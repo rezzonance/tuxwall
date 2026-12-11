@@ -8,6 +8,9 @@
 #view-plugin-cloudflared table.cfd-kv th { width: 180px; text-align: left; white-space: nowrap; vertical-align: top; }
 #view-plugin-cloudflared .cfd-wrap { white-space: normal; max-width: 640px; }
 #view-plugin-cloudflared .cfd-err { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+#view-plugin-cloudflared .cfd-err-item + .cfd-err-item { margin-top: 6px; }
+#view-plugin-cloudflared .cfd-notices { margin-top: 4px; }
+#view-plugin-cloudflared .cfd-notices span[title] { cursor: help; }
 #view-plugin-cloudflared .cfd-steps, #view-plugin-cloudflared .cfd-plan, #view-plugin-cloudflared .cfd-job { margin: 8px 16px 14px; padding-left: 20px; line-height: 1.6; }
 #view-plugin-cloudflared .cfd-plan { padding-left: 0; }
 #view-plugin-cloudflared .cfd-plan h3 { font-size: 13px; margin: 10px 0 4px; }

@@ -493,11 +493,200 @@ class DetectionTests(Base):
             "101.0 host cloudflared[1]: INF Registered tunnel connection connIndex=1 event=0 location=ams01\n"
             "102.0 host cloudflared[1]: ERR Connection terminated error=\"timeout\" connIndex=1\n"
             "103.0 host cloudflared[1]: INF Registered tunnel connection connIndex=1 event=0 location=ams02\n")
-        self.assertEqual((j["registrations"], j["connections"], j["errors"]), (3, 2, 1))
+        self.assertEqual((j["registrations"], j["connections"], j["errors"]), (3, 2, 0))
+        self.assertEqual(j["notices"], {"edge-reconnect": 1}, "terminated, then registered again")
         self.assertEqual(j["locations"], ["fra08", "ams02"])
         self.assertEqual(core.metrics_url("localhost:20250"), "http://127.0.0.1:20250/metrics")
         self.assertEqual(core.metrics_url("192.0.2.5:20250"), "")
         self.assertTrue(core.metrics_exposed("0.0.0.0:20241"))
+
+
+# ── journal classification (Recent errors / notices) ─────────────────────────
+
+def jl(ts, text, pid=2887, unit="cloudflared"):
+    """One journalctl -o short-unix line with cloudflared's own UTC time stamp."""
+    iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    return "%.6f host %s[%d]: %s %s" % (ts, unit, pid, iso, text)
+
+
+def boot_sequence(t0):
+    """A router reboot: the old process stops gracefully, the new one starts
+    before the WAN has DNS and fails, systemd restarts it 11 s later, it connects."""
+    old, bad, good = 6216, 2010, 2887
+    lines = [jl(t0, "INF Initiating graceful shutdown due to signal terminated ...", old)]
+    lines += [jl(t0, "ERR Connection terminated connIndex=%d" % i, old) for i in range(4)]
+    lines += [jl(t0, "ERR no more connections active and exiting", old),
+              "%.6f host systemd[1]: Stopped cloudflared.service - Cloudflare Tunnel client." % t0]
+    b = t0 + 33
+    lines += [jl(b, "INF Starting tunnel tunnelID=%s" % ZERO_TUNNEL, bad),
+              jl(b, 'ERR Failed to fetch features, default to disable error="lookup cfd-features.argotunnel.com on '
+                    '127.0.0.1:53: no such host"', bad),
+              jl(b, "WRN No ingress rules were defined in provided config (if any) nor from the cli, cloudflared "
+                    "will return 503 for all incoming HTTP requests", bad)]
+    for _ in range(3):
+        lines += [jl(b, "ERR edge discovery: error looking up Cloudflare edge IPs: the DNS query failed "
+                        'error="lookup _v2-origintunneld._tcp.argotunnel.com on 127.0.0.1:53: no such host" event=0',
+                     bad),
+                  jl(b, "ERR Please try the following things to diagnose this issue: event=0", bad),
+                  jl(b, 'ERR   1. ensure that argotunnel.com is returning "origintunneld" service records. event=0',
+                     bad),
+                  jl(b, "ERR      Run your system's equivalent of: dig srv _origintunneld._tcp.argotunnel.com "
+                        "event=0", bad),
+                  jl(b, "ERR   2. ensure that your DNS resolver is not returning compressed SRV records. event=0",
+                     bad),
+                  jl(b, "ERR      See GitHub issue https://github.com/golang/go/issues/27546 event=0", bad),
+                  jl(b, "ERR      For example, you could use Cloudflare's 1.1.1.1 as your resolver: event=0", bad),
+                  jl(b, "ERR      https://developers.cloudflare.com/1.1.1.1/setting-up-1.1.1.1/ event=0", bad)]
+    lines += [jl(b, 'ERR Initiating shutdown error="Could not lookup srv records on _v2-origintunneld._tcp.'
+                    'argotunnel.com: lookup _v2-origintunneld._tcp.argotunnel.com on 127.0.0.1:53: no such host"',
+                 bad),
+              "%.6f host systemd[1]: Failed to start cloudflared.service - Cloudflare Tunnel client." % (b + 1)]
+    g = t0 + 44
+    lines += [jl(g, "INF Starting tunnel tunnelID=%s" % ZERO_TUNNEL, good),
+              jl(g, "WRN No ingress rules were defined in provided config (if any) nor from the cli, cloudflared "
+                    "will return 503 for all incoming HTTP requests", good)]
+    lines += [jl(g + 1 + i, "INF Registered tunnel connection connIndex=%d connection=x event=0 ip=198.51.100.%d "
+                            "location=fra0%d protocol=quic" % (i, i + 1, i + 1), good) for i in range(4)]
+    lines.append(jl(g + 1, 'INF Updated to new configuration config="{\\"ingress\\":[]}" version=3', good))
+    return lines
+
+
+VISITOR = ['ERR  error="Incoming request ended abruptly: context canceled" connIndex=1 event=1 ingressRule=3 '
+           'originService=http://192.168.1.20:8080',
+           'ERR Request failed error="Incoming request ended abruptly: context canceled" connIndex=1 '
+           'dest=https://private.example.com/secret-path?q=1 event=0 ip=198.51.100.23 type=http']
+EDGE_ROTATE = ['WRN Serve tunnel error error="datagram manager error: Application error 0x0 (remote)" connIndex=2 '
+               'event=0 ip=198.51.100.9',
+               'WRN Connection terminated error="datagram manager error: Application error 0x0 (remote)" connIndex=2']
+
+
+class JournalTests(Base):
+    def classify(self, lines):
+        return core.parse_journal_events("\n".join(lines) + "\n")
+
+    def assert_private(self, obj):
+        text = json.dumps(obj)
+        for leak in ("private.example.com", "secret-path", "198.51.100", "192.168.1.20", "http://", "https://"):
+            self.assertNotIn(leak, text)
+
+    def test_visitor_cancellations_are_notices(self):
+        t = self.fake.t - 3600
+        j = self.classify([jl(t, VISITOR[0]), jl(t, VISITOR[1]), jl(t + 50, VISITOR[1])])
+        self.assertEqual((j["notices"], j["errors"], j["last_errors"]), ({"visitor-cancel": 2}, 0, []))
+        j = self.classify([jl(t, 'ERR  error="Error writing response header: stream 2265 canceled by remote with '
+                                 'error code 0" connIndex=2 event=1 ingressRule=3')])
+        self.assertEqual((j["notices"], j["errors"]), ({"visitor-cancel": 1}, 0))
+
+    def test_edge_rotation_is_a_notice(self):
+        t = self.fake.t - 3600
+        j = self.classify([jl(t, EDGE_ROTATE[0]), jl(t + 1, EDGE_ROTATE[1])])
+        self.assertEqual((j["notices"], j["errors"]), ({"edge-reconnect": 1}, 0), "no re-registration needed")
+
+    def test_terminated_then_registered_again_is_a_notice(self):
+        t = self.fake.t - 3600
+        lost = jl(t, 'ERR Connection terminated error="timeout: no recent network activity" connIndex=3')
+        back = jl(t + 40, "INF Registered tunnel connection connIndex=3 event=0 location=ams01 protocol=quic")
+        j = self.classify([lost, back])
+        self.assertEqual((j["notices"], j["errors"]), ({"edge-reconnect": 1}, 0))
+        other = jl(t + 40, "INF Registered tunnel connection connIndex=1 event=0 location=ams01 protocol=quic")
+        late = jl(t + 400, "INF Registered tunnel connection connIndex=3 event=0 location=ams01 protocol=quic")
+        for lines in ([lost], [lost, other], [lost, late]):
+            j = self.classify(lines)
+            self.assertEqual((j["notices"], j["errors"]), ({}, 1), lines)
+            self.assertIn("dropped", j["unexplained"][0]["summary"])
+
+    def test_boot_sequence_is_notices_only(self):
+        lines = boot_sequence(self.fake.t - 7200)
+        j = self.classify(lines)
+        self.assertEqual(j["errors"], 0, j["unexplained"])
+        self.assertEqual(j["notices"], {"service-stop": 1, "startup-dns": 1, "remote-config": 1})
+        self.assertEqual((j["connections"], j["registrations"]), (4, 4))
+        self.assert_private(j)
+        names = [n["label"] for n in core.notice_list(j["notices"])]
+        self.assertEqual(names, ["start-up DNS failure", "service stop", "start-up config notice"])
+
+    def test_dns_failure_without_a_start_within_60s_is_an_error(self):
+        t0 = self.fake.t - 7200
+        lines = [l for l in boot_sequence(t0) if "connIndex=" not in l or "Registered" not in l]
+        lines.append(jl(t0 + 33 + 61, "INF Registered tunnel connection connIndex=0 event=0 protocol=quic"))
+        j = self.classify(lines)
+        self.assertGreater(j["errors"], 0)
+        self.assertTrue(all("DNS" in u["summary"] or "ingress" in u["summary"] for u in j["unexplained"]))
+        self.assertNotIn("startup-dns", j["notices"])
+        self.assert_private(j)
+
+    def test_graceful_stop_is_a_notice_but_a_crash_is_not(self):
+        t = self.fake.t - 600
+        j = self.classify([jl(t, "INF Initiating graceful shutdown due to signal terminated ..."),
+                           jl(t + 1, "ERR Connection terminated connIndex=0"),
+                           jl(t + 1, "ERR Connection terminated connIndex=1"),
+                           jl(t + 1, "ERR no more connections active and exiting")])
+        self.assertEqual((j["notices"], j["errors"]), ({"service-stop": 1}, 0))
+        j = self.classify([jl(t + 1, "ERR no more connections active and exiting")])
+        self.assertEqual(j["errors"], 1)
+
+    def test_unexplained_lines_are_plain_and_private(self):
+        t = self.fake.t - 600
+        req = ('ERR Request failed error="Unable to reach the origin service. The service may be down or it may not '
+               'be responding to traffic from cloudflared: dial tcp 192.168.1.20:8123: connect: connection refused" '
+               'connIndex=3 dest=https://private.example.com/secret-path event=0 ip=198.51.100.23 type=http')
+        det = ('ERR  error="Unable to reach the origin service. The service may be down or it may not be responding '
+               'to traffic from cloudflared: dial tcp 192.168.1.20:8123: connect: connection refused" connIndex=3 '
+               'event=1 ingressRule=0 originService=http://192.168.1.20:8123')
+        v6 = 'WRN Failed to serve tunnel error="dial udp [2001:db8::7]:7844: i/o timeout" ip=2001:db8::7'
+        j = self.classify([jl(t, req), jl(t, det), jl(t + 5, v6), jl(t + 9, "ERR something new happened " + TOKEN)])
+        self.assertEqual(j["errors"], 3, "the request's two lines are one error")
+        self.assertIn("could not reach the local service", j["unexplained"][0]["summary"])
+        self.assertIn("[ip]", j["unexplained"][0]["text"])
+        self.assertIn("edge", j["unexplained"][1]["summary"])
+        self.assertEqual(j["unexplained"][2]["summary"], "cloudflared logged an error.")
+        self.assert_private(j)
+        self.assertNotIn(TOKEN, json.dumps(j))
+        self.assertNotIn("2001:db8", json.dumps(j))
+
+    def test_older_helper_lines_classified_by_the_worker(self):
+        """A 0.1.3 helper sends its last 5 raw ERR lines without the journal prefix."""
+        t0 = self.fake.t - 7200
+        raw = [l.split(": ", 1)[1] for l in boot_sequence(t0) if "cloudflared[" in l and " ERR " in l][-3:]
+        raw += [l.split(": ", 1)[1] for l in (jl(t0 + 3000, EDGE_ROTATE[1]), jl(t0 + 3100, VISITOR[1]))]
+        t = {"journal": {"registrations": 4, "errors": 30, "connections": 4, "last_errors": raw},
+             "started_at": t0 + 44, "active_state": "active"}
+        r = main.journal_review(t, 4)
+        self.assertEqual((r["notices"], r["unexplained"]),
+                         ({"startup-dns": 1, "edge-reconnect": 1, "visitor-cancel": 1}, []))
+        r = main.journal_review(dict(t, started_at=t0 + 200), 4)       # no start within 60 s
+        self.assertTrue(r["unexplained"] and all("DNS" in u["summary"] for u in r["unexplained"]))
+        self.assert_private(r)
+        r = main.journal_review(dict(t, active_state="failed"), 0)
+        self.assertNotIn("startup-dns", r["notices"])
+
+    def test_status_view_and_alerts_use_only_unexplained_lines(self):
+        self.owner_setup()
+        now = self.fake.t
+        harmless = boot_sequence(now - 7200) + [jl(now - 600, VISITOR[1]), jl(now - 500, EDGE_ROTATE[1])]
+        self.fake.journal["cloudflared.service"] = "\n".join(harmless) + "\n"
+        real = core.detect
+        with mock.patch.object(core, "detect", lambda s, privileged=False: real(s, True)):
+            t = self.status(now=now)["tunnels"][0]
+            self.assertTrue(t["journal_read"])
+            self.assertEqual(t["journal_errors"], [])
+            self.assertEqual([(n["kind"], n["count"]) for n in t["journal_notices"]],
+                             [("visitor-cancel", 1), ("edge-reconnect", 1), ("startup-dns", 1),
+                              ("service-stop", 1), ("remote-config", 1)])
+            self.assert_private(t["journal_notices"])
+            self.fake.metrics[20241] = metrics_text(2)
+            cfg = {"alert_external": True}
+            main.build_incidents(cfg, now=now)
+            inc = main.build_incidents(cfg, now=now + 700)["incidents"]
+            self.assertEqual([i["key"] for i in inc], ["tunnel-degraded:cloudflared.service"])
+            self.assertNotIn("Last unexplained", inc[0]["detail"])
+            self.fake.journal["cloudflared.service"] += jl(now - 60, 'ERR Request failed error="Unable to reach '
+                                                                     'the origin service" dest=https://x.example.com/'
+                                                                     ' ip=198.51.100.1') + "\n"
+            inc = main.build_incidents(cfg, now=now + 800)["incidents"]
+            self.assertIn("Last unexplained log line: Cloudflare could not reach the local service", inc[0]["detail"])
+            self.assertNotIn("x.example.com", inc[0]["detail"])
+        self.assertFalse(self.status(now=now)["tunnels"][0]["journal_read"], "unprivileged: no journal row")
 
 
 # ── secrets ─────────────────────────────────────────────────────────────────

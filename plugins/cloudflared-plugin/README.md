@@ -4,6 +4,30 @@ Status, security checks and alerts for **cloudflared** (Cloudflare Tunnel),
 plus an opt-in way to install a new tunnel. It works next to a tunnel you
 already run without touching it.
 
+## What's new in 0.1.4
+
+- **Recent errors** shows only unexplained WRN/ERR lines from the journal,
+  each with a plain-language summary and the line itself, with visitor URLs,
+  hostnames and IPs removed. Known-harmless lines are counted in one muted
+  line ("Notices: 3 visitor cancellations, 1 edge reconnect in 24 h
+  (harmless)"); hover a notice to see what it means. These count as harmless:
+  - visitor cancellations: `Incoming request ended abruptly: context canceled`
+    and `stream … canceled by remote with error code 0`;
+  - edge reconnects: a connection the edge closed with
+    `Application error 0x0 (remote)`, or any terminated connection that is
+    registered again within 5 minutes;
+  - start-up DNS failures (`no such host`, `Failed to fetch features`,
+    `Could not lookup srv records` and cloudflared's help lines) followed by
+    a successful start within 60 s, e.g. at boot before the WAN had its
+    DHCP lease;
+  - service stops (connections closed after "Initiating graceful shutdown");
+  - "No ingress rules" at start, followed by the remote configuration.
+  Alerts mention only unexplained lines. Run the helper setup command again
+  to update the helper; an older helper still works (the plugin classifies
+  the few lines it sends).
+- The **Tunnel** card shows the state like the other cards: "Connected" in
+  green, "Degraded" amber, "Down" red, other states muted.
+
 ## What's new in 0.1.3 (re-review)
 
 - File paths never come from a process's command line, only from the
