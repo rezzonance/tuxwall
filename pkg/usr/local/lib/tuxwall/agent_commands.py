@@ -477,7 +477,13 @@ KNOWN_AGENTS_MD = (
     "ea5d71fdf262584f4c9fe19eaf92681ac916ff820dba24c78419f06c8956e0e8",
     "f9743fa9e2dad7b1758b1f256bc0d774a7f78bc96878f2f7b885382b1fecdfb0",
     "4aca5b1192c1cd97ad2137655f2648e7496c81510925b88998e26f2ca26683a1",
+    # 3.4.2-3.4.4 and 3.5.0-3.5.2
+    "1d68c08c96d5f8be712760925f264cbbae1729a462362eb2c64f35fb2eb45981",
+    "884ab69f0c8695e716b33a89605981bd027cbc904fc96be23ebe120792890dd4",
 )
+# 3.5.3: "Reading the data correctly" - added to owner-edited copies once
+# (before the command section, else at the end) when its heading is absent
+READING_HEAD = "## Reading the data correctly"
 # TuxWall-written paragraphs of older AGENTS.md versions that told the
 # assistant to run commands sudo refuses. In an owner-edited copy they are
 # replaced only where they appear byte for byte.
@@ -595,6 +601,22 @@ def render_agents_md(template_text, section=None):
     return out
 
 
+def _add_reading(cur, shipped):
+    """cur with the shipped "Reading the data correctly" section added when
+    cur has none (owner-edited copies keep their own text otherwise)."""
+    a = shipped.find(READING_HEAD)
+    if a < 0 or READING_HEAD in cur:
+        return cur
+    b = shipped.find("\n## ", a + 1)
+    c = shipped.find(MD_BEGIN, a + 1)
+    end = min(x for x in (b, c, len(shipped)) if x >= 0)
+    block = shipped[a:end].rstrip("\n") + "\n\n"
+    m = cur.find(MD_BEGIN)
+    if m < 0:
+        return cur.rstrip("\n") + "\n\n" + block.rstrip("\n") + "\n"
+    return cur[:m] + block + cur[m:]
+
+
 def update_agents_md(cur, shipped):
     """-> (rc, message, new_text or None) for the agent's loaded AGENTS.md.
     Missing -> the shipped copy; a shipped copy (any version) -> the new
@@ -608,11 +630,13 @@ def update_agents_md(cur, shipped):
         return RC_NOTHING, "current", None
     if hashlib.sha256(cur.encode()).hexdigest() in KNOWN_AGENTS_MD:
         return RC_WRITTEN, "replaced (it was an unedited earlier TuxWall copy)", shipped
+    orig = cur
     a, b = shipped.find(MD_BEGIN), shipped.find(MD_END)
     section = shipped[a:b + len(MD_END)] + "\n"
+    cur = _add_reading(cur, shipped)
     spliced = splice_section(cur, section)
     if spliced is not None:
-        if spliced == cur:
+        if spliced == orig:
             return RC_NOTHING, "command section current (your own edits kept)", None
         return RC_WRITTEN, "command section updated (your own edits kept)", spliced
     new = cur

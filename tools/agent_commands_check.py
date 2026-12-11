@@ -617,6 +617,17 @@ def t_agents_md():
     check(rc == 10 and new.startswith("# fully custom\n") and new.count(ac.MD_BEGIN) == 1 and "appended" in msg,
           "custom file -> section appended")
     check(ac.update_agents_md(new, shipped)[0] == 0, "appended -> idempotent")
+    # 3.5.3 "Reading the data correctly": added once to owner-edited copies, before the command section
+    rc, msg, new = ac.update_agents_md(own, shipped)
+    check(ac.READING_HEAD in shipped and new.count(ac.READING_HEAD) == 1
+          and new.index(ac.READING_HEAD) < new.index(ac.MD_BEGIN) and "latest handshake" in new
+          and "origin `cscli`" in new.replace("\n  ", " ") and new.endswith("## my notes\nkeep\n"),
+          "reading section added to an owner-edited copy before the command section")
+    mine = own.replace("hostname x\n", "hostname x\n\n" + ac.READING_HEAD + " (mine)\nmy text\n")
+    rc, msg, new = ac.update_agents_md(mine, shipped)
+    check(new.count(ac.READING_HEAD) == 1 and "my text" in new, "an existing reading section is kept as is")
+    check(hashlib.sha256(shipped.encode()).hexdigest() not in ac.KNOWN_AGENTS_MD,
+          "the current shipped copy is not listed as an earlier one (add it to KNOWN_AGENTS_MD at the next change)")
 
 
 def t_global_config():

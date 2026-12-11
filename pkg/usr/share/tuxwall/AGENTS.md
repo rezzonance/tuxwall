@@ -137,6 +137,23 @@ ask instead of guessing.
 - ufw rule comments document purpose: every new rule gets one. Raw iptables
   ACCEPTs outside ufw are discouraged (Findings flags them).
 
+## Reading the data correctly (common misreadings)
+
+- WireGuard `latest handshake` (`wg show`, `sudo tuxwall-diag wg`, the
+  facts file) is in-memory: it resets whenever wg0 restarts or the router
+  reboots. "No handshake" / 0 handshakes means "none since the interface
+  came up" (check its uptime), never "this peer has never connected".
+- CrowdSec decisions with origin `cscli` are mostly TuxWall's OWN bans, not
+  manual imports: deception catches (`honeypot/tuxwall`, `canary/*`),
+  community auto-import and dashboard bans (`custom/local-ban`); origin
+  `cscli-import` is the custom blocklists. Break them down
+  by scenario (`tuxwall_crowdsec_decisions`, or `sudo cscli decisions list`)
+  before judging the count or calling it unusual.
+- A load spike in the Overview chart can be real. Compare it with what ran at
+  that time (timers such as suricata-update, blocklist/feeds updates, AIDE,
+  backups, apt/unattended-upgrades, a CI or package build, a speed test)
+  and the journal before calling it a display quirk.
+
 <!-- tuxwall:agent-commands begin - generated from agent_commands.py; upgrades replace this section -->
 ## Commands you may run with sudo (exact lines only)
 
