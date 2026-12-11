@@ -224,7 +224,9 @@ def t_setup_script():
         url = [c for c in calls if c.startswith("curl ")]
         check(rc == 3 and "checksum mismatch" in out and not os.path.exists(dest),
               "pinned hash checked: other archive refused (%s)" % out.strip())
-        check(len(url) == 1 and ("https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-%s.tgz" % pin) in url[0],
+        # the target follows this machine's CPU (no AVX2 -> the baseline build), as opencode_target does
+        tgt = "linux-x64" if re.search(r"\bavx2\b", read("/proc/cpuinfo"), re.I) else "linux-x64-baseline"
+        check(len(url) == 1 and ("https://registry.npmjs.org/@opencode/cli-%s/-/cli-%s-%s.tgz" % (tgt, tgt, pin)) in url[0],
               "pinned npm tarball URL (%s)" % url)
         check(SETUP_CMD in out, "refusal names the re-run command")
         check(os.listdir(d + "/tmp") == [], "no temp files left after a refusal")
@@ -234,7 +236,7 @@ def t_setup_script():
         rc, calls, out = run_fn(d, 'ensure_opencode "%s" %s' % (dest, me), env)
         check(rc == 0 and os.path.isfile(dest) and os.stat(dest).st_mode & 0o777 == 0o755
               and "sha256 verified" in out, "verified archive installed 0755 (%s)" % out.strip())
-        check(any("cli-linux-x64-9.9.9.tgz" in c for c in calls), "override version used (leading v stripped)")
+        check(any("cli-%s-9.9.9.tgz" % tgt in c for c in calls), "override version used (leading v stripped)")
         check(not os.path.exists(dest + ".new") and os.listdir(d + "/tmp") == [], "no .new / temp leftovers")
         if os.path.isfile(dest):
             r = subprocess.run([dest, "--version"], capture_output=True, text=True)

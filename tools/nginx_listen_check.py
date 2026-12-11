@@ -184,6 +184,8 @@ def t_real_nginx():
 
         def site(text):
             text = text.replace("/etc/nginx/snippets/tuxwall-listen[.]conf", os.path.join(d, "tuxwall-listen[.]conf"))
+            # the host's HTTPS snippet (root-only key on a router with HTTPS on) stays out of the scratch test
+            text = text.replace("/etc/nginx/snippets/tuxwall-tls[.]conf", os.path.join(d, "tuxwall-tls[.]conf"))
             return text.replace("listen 80 ", "listen %d " % port).replace("listen [::]:80 ", "listen [::]:%d " % port)
 
         def local(lines):
