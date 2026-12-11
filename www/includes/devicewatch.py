@@ -1302,7 +1302,8 @@ BEACON_ALLOW_GROUPS = {
         "netflix.com", "nflxvideo.net", "nflxso.net", "nflxext.com", "spotify.com", "scdn.co", "spotifycdn.com",
         "whatsapp.net", "whatsapp.com", "signal.org", "zoom.us", "zoom.com", "slack.com", "slack-edge.com",
         "slack-msgs.com", "plex.tv", "plex.direct", "roku.com", "sonos.com", "sonos.radio", "twitch.tv",
-        "disneyplus.com", "dssott.com", "hulu.com", "primevideo.com", "amazonvideo.com", "aiv-cdn.net"),
+        "disneyplus.com", "dssott.com", "hulu.com", "primevideo.com", "amazonvideo.com", "aiv-cdn.net",
+        "ttvnw.net", "jtvnw.net", "live-video.net", "ntfy.sh", "pushover.net"),
     "gaming": (
         "steamcontent.com", "steamserver.net", "valvesoftware.com", "epicgames.com", "epicgames.dev",
         "unrealengine.com", "roblox.com", "rbxcdn.com", "playstation.net", "playstation.com", "nintendo.net",
@@ -1325,7 +1326,9 @@ BEACON_ALLOW_GROUPS = {
     "feature-flag / analytics / crash-report SDKs": (
         "launchdarkly.com", "bazaarvoice.com", "aptrinsic.com", "segment.io", "segment.com", "sentry.io",
         "mixpanel.com", "amplitude.com", "braze.com", "appsflyer.com", "branch.io", "optimizely.com",
-        "tnapplications.com"),
+        "tnapplications.com", "datadome.co"),
+    "mobile carrier Wi-Fi calling (ePDG / IPsec keepalives)": (
+        "vzwwo.com", "pub.3gppnetwork.org", "epdg.epc.att.net"),
     "smart-home / IoT clouds": (
         "meethue.com", "philips-hue.com", "tuyaus.com", "tuyaeu.com", "tuyacn.com", "tuyain.com", "tuya.com",
         "shelly.cloud", "shelly.com", "coolkit.cc", "ring.com", "ecobee.com", "meross.com", "wyze.com",
@@ -2760,7 +2763,8 @@ class Engine:
         else:
             if ip in self.own_ips:
                 c = (OWN, None)
-            elif a.is_multicast or a.is_unspecified or a.is_loopback or a.is_link_local:
+            elif a.is_multicast or a.is_unspecified or a.is_loopback or a.is_link_local \
+                    or (a.version == 4 and a.is_reserved):   # 240/4 incl. 255.255.255.255
                 c = (SKIP, None)
             else:
                 c = None

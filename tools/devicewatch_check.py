@@ -68,12 +68,14 @@ import base64
 import configparser
 import gzip
 import io
+import ipaddress
 import json
 import os
 import shutil
 import sys
 import tempfile
 import time
+import types
 import zipfile
 
 sys.dont_write_bytecode = True
@@ -2059,6 +2061,21 @@ def t_beacon_tuning():
           "allow-list: every destination class of the wave-1 soak (IoT clouds, HA integrations, software, games, "
           "phones, managed laptops, CRL/OCSP, connectivity checks, Apple 17.0.0.0/8) (%r)"
           % [n for n in review if not dw.beacon_allowed(n)])
+    soak2 = ("usher.ttvnw.net", "player.stats.live-video.net", "global.poe.live-video.net",
+             "prod.ivs-device-config.live-video.net", "ntfy.sh", "api-sdk.datadome.co", "wo.vzwwo.com",
+             "ss.epdg.epc.mnc260.mcc310.pub.3gppnetwork.org", "epdg.epc.att.net")
+    check(all(dw.beacon_allowed(n) for n in soak2) and not any(dw.beacon_allowed(n) for n in (
+        "foxxy.st", "xyzstreams.space", "3gppnetwork.org.evil.example", "att.net")),
+          "allow-list: soak #2 classes (Twitch/IVS, ntfy, DataDome SDK, carrier Wi-Fi calling) allowed; "
+          "unknown streaming sites and look-alikes still count (%r)" % [n for n in soak2 if not dw.beacon_allowed(n)])
+    stub = types.SimpleNamespace(cls_cache={}, own_ips=set(), prefixes=[(ipaddress.ip_network("192.168.1.0/24"), "lan")],
+                                 wg_nets=[])
+    C = lambda ip: dw.Engine.classify(stub, ip)[0]
+    check(C("255.255.255.255") == dw.SKIP and C("240.0.0.1") == dw.SKIP and C("192.168.1.255") == dw.SKIP
+          and C("8.8.8.8") == dw.EXT and C("10.9.9.9") == dw.EXT and C("192.168.1.20") == dw.LAN
+          and C("2001:4860:4860::8888") == dw.EXT,
+          "classify: limited broadcast / 240.0.0.0/4 skipped (no KDE Connect 255.255.255.255 'beacon'), "
+          "subnet broadcast skipped, public + other private addresses external")
     check(not any(dw.beacon_allowed(n) for n in (
         "bucket.s3.amazonaws.com", "ec2-198-51-100-1.compute-1.amazonaws.com", "d111.cloudfront.net",
         "x.azurewebsites.net", "acct.blob.core.windows.net", "y.workers.dev", "z.global.ssl.fastly.net",
