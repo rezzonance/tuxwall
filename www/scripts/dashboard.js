@@ -6936,7 +6936,7 @@
 
   // Providers with a published DoT hostname (verified reachable/cert-valid
   // from this router). Compose forwarders as IP@853#hostname when TLS is on.
-  // Mullvad excluded: their public DNS service shuts down Nov 2, 2026.
+  // Mullvad excluded: their public DNS service shut down on Nov 2, 2026.
   const DNS_UPSTREAM_DOT = {
     adguard: "dns.adguard-dns.com",
     cleanbrowsing: "family-filter-dns.cleanbrowsing.org",

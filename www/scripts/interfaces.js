@@ -1,6 +1,8 @@
-/* TuxWall — Interfaces page (read-only): NIC inventory, role assignments,
-   services bound to each network and the effective policy matrix.
-   Data: GET /api/interfaces, GET /api/interfaces/policy. */
+/* TuxWall — Interfaces page: NIC inventory, role assignments, services bound
+   to each network, the effective policy matrix, VLANs, IPv6 prefix delegation,
+   and Edit & plan (preview, apply with confirm + automatic rollback).
+   Data: GET /api/interfaces, GET /api/interfaces/policy; changes via the
+   plan/apply routes. */
 (function () {
   "use strict";
   var view = document.getElementById("view-interfaces");

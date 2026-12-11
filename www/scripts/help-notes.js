@@ -78,7 +78,7 @@
         "**Recursive** (default) resolves from the root servers, so no third party sees all your queries. Forwarding sends everything to the chosen provider; Quad9 and OpenDNS add their own filtering on top of your blocklists.",
         "**Encrypt upstream** (DNS-over-TLS, port 853) works with providers carrying the TLS tag; the tag alone doesn't switch it on. It covers only the router→provider hop: LAN devices still ask the router over plain port 53.",
         "Saving backs up `router-dns.conf` first, keeps listen addresses and ports, and hot-reloads Unbound; if `unbound-checkconf` rejects the result, the backup comes back.",
-        "Mullvad's public DNS went offline on 2 November 2026: don't pick it."
+        "Mullvad's public DNS went offline on 2 November 2026, so it can no longer be picked; a router still using it should switch."
       ],
       "ask": "Compare my upstream DNS choice with the alternatives on this page (privacy, filtering, encryption). Should I change it?",
       "a": "t-dns",
