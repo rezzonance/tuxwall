@@ -549,7 +549,7 @@ def t_transactions():
         own = b.d + "/etc/ssl"
         os.makedirs(own)
         subprocess.run([OPENSSL, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-                        "-keyout", own + "/a.key", "-out", own + "/a.pem", "-days", "30", "-subj", "/CN=router"],
+                        "-keyout", own + "/a.key", "-out", own + "/a.pem", "-days", "90", "-subj", "/CN=router"],
                        capture_output=True)
         subprocess.run([OPENSSL, "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out",
                         own + "/other.key"], capture_output=True)
