@@ -667,9 +667,10 @@ def sub_ipv6(o, _n):
     o.cmd(["ip", "-6", "route", "show", "default"])
 
 
-def cfd_helper_problem(path=CFD_HELPER, lstat=os.lstat):
+def cfd_helper_problem(path=None, lstat=os.lstat):
     """"" when the helper may be run as root: a regular file owned by root,
     not writable by group/others, in a root-owned directory. Else why not."""
+    path = CFD_HELPER if path is None else path     # looked up per call (tests swap CFD_HELPER)
     try:
         st = lstat(path)
     except FileNotFoundError:
