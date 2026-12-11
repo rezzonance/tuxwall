@@ -87,7 +87,9 @@ check(fmt.bits(1.5e9) === "1.50 Gb/s" && fmt.bits(950) === "950 b/s" && fmt.bits
 check(fmt.bitsShort(4e8) === "400 Mb/s" && fmt.bitsShort(1.5e9) === "1.5 Gb/s" && fmt.bitsShort(0) === "0 b/s", "bitsShort");
 check(fmt.bytes(12.3e9) === "12.3 GB" && fmt.bytes(999) === "999 B" && fmt.bytes(2.5e12) === "2.50 TB", "bytes (decimal)");
 check(fmt.count(950) === "950" && fmt.count(1234) === "1.2k" && fmt.count(41234) === "41k" && fmt.count(2.5e6) === "2.5M", "count");
-check(/^\d\d:\d\d–\d\d:\d\d$/.test(fmt.span(now - 600, 300)), "span: today's bucket");
+// a fixed slot at local noon: "now - 600" was yesterday just after midnight
+const noonToday = new Date(); noonToday.setHours(12, 0, 0, 0);
+check(/^\d\d:\d\d–\d\d:\d\d$/.test(fmt.span(noonToday.getTime() / 1000, 300)), "span: today's bucket");
 check(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) [A-Z][a-z]{2} \d+$/.test(fmt.span(now - 3 * D, D)), "span: a day");
 check(/, \d\d:\d\d–\d\d:\d\d$/.test(fmt.span(now - 3 * D, H)), "span: an older hour carries its day");
 
