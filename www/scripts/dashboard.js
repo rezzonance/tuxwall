@@ -651,13 +651,6 @@
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     }[c]));
 
-  // tuxwall.org community ban lookup state. Lives at module scope so it
-  // survives the per-refresh render calls — otherwise every redraw would
-  // clear the cache and refetch every top-attacker IP.
-  const COMMUNITY_TTL = 5 * 60 * 1000;
-  const communityCache = new Map();
-  const communityInFlight = new Set();
-
   function formatDuration(sec) {
     if (sec === null || sec === undefined || isNaN(sec)) return "—";
     sec = Math.floor(sec);
@@ -3341,88 +3334,23 @@
     }
 
     // tuxwall.org community info button — links to the per-IP report card.
-    // The API result is used for COLOUR ONLY (no hit count is rendered):
-    // low=green, medium=yellow, high=red, critical=purple. Values come from
-    // the module-level cache (5 min TTL); uncached IPs are fetched once and
-    // deduped in-flight.
-    const COMMUNITY_SEV = ["low", "medium", "high", "critical"];
+    // The colour comes from the router's own copy of the community list
+    // (entry.community in /api/security, medium+ only, like auto-import):
+    // medium=yellow, high=red, critical=purple, not listed = muted. The
+    // browser never asks tuxwall.org about an address (3.5.3).
+    const COMMUNITY_SEV = ["medium", "high", "critical"];
 
     function communityTitle(sev) {
-      if (sev === "none")    return "No community reports yet — open tuxwall.org report card";
-      if (sev === "unknown") return "Couldn't check tuxwall.org (will retry) — open report card";
-      if (!sev)              return "Checking tuxwall.org community severity…";
+      if (sev === "none")    return "Not on the community ban list — open tuxwall.org report card";
+      if (sev === "unknown") return "Community list not downloaded yet — open tuxwall.org report card";
       return `Community severity: ${sev.toUpperCase()} — open tuxwall.org report card`;
     }
 
-    function communityBadge(ip) {
-      const safe = esc(ip);
-      const cached = communityCache.get(ip);
-      const fresh = cached && Date.now() - cached.ts < COMMUNITY_TTL;
-      const sev = fresh ? cached.sev : "";
-      if (!fresh) communityLookup(ip);
-      return `<a class="act-btn act-report com-badge com-sev-${esc(sev || "pending")}" href="https://tuxwall.org/ip/${safe}" target="_blank" rel="noopener" data-cip="${safe}" title="${esc(communityTitle(sev))}" aria-label="Community report for ${safe}">${REPORT_SVG}</a>`;
-    }
-
-    function applyCommunitySev(ip, sev) {
-      document.querySelectorAll(`.com-badge[data-cip="${CSS.escape(ip)}"]`).forEach(el => {
-        el.className = `act-btn act-report com-badge com-sev-${sev}`;
-        el.title = communityTitle(sev);
-      });
-    }
-
-    // tuxwall.org rate-limits /api/public (300/min, burst 50) and a page of
-    // IP rows used to fire one lookup per row at once, so the overflow got
-    // 429s (shown by browsers as CORS errors) that were then cached as "no
-    // reports". Lookups now go through a small queue; a 429/5xx pauses it,
-    // shows "unknown" and retries after a minute instead of caching "none".
-    const COMMUNITY_MAX_INFLIGHT = 3;
-    const COMMUNITY_RETRY_MS = 60 * 1000;
-    const communityQueue = [];
-    let communityActive = 0, communityPauseUntil = 0, communityTimer = 0;
-
-    function communityLookup(ip) {
-      if (communityInFlight.has(ip)) return;
-      communityInFlight.add(ip);
-      communityQueue.push(ip);
-      communityPump();
-    }
-
-    function communityPump() {
-      const wait = communityPauseUntil - Date.now();
-      if (wait > 0) {
-        if (!communityTimer) communityTimer = setTimeout(() => { communityTimer = 0; communityPump(); }, wait);
-        return;
-      }
-      while (communityActive < COMMUNITY_MAX_INFLIGHT && communityQueue.length) {
-        const ip = communityQueue.shift();
-        communityActive++;
-        fetch(`https://tuxwall.org/api/public/bans/${encodeURIComponent(ip)}`,
-              { headers: { "Accept": "application/json" } })
-          .then(r => {
-            if (r.status === 429 || r.status >= 500) {
-              const ra = parseInt(r.headers.get("Retry-After") || "", 10);
-              communityPauseUntil = Date.now() + (ra > 0 ? ra * 1000 : COMMUNITY_RETRY_MS);
-              throw new Error("tuxwall.org busy (" + r.status + ")");
-            }
-            return r.ok ? r.json() : { reported: false };
-          })
-          .then(d => {
-            const raw = d && d.report ? String(d.report.severity || "").toLowerCase() : "";
-            const sev = COMMUNITY_SEV.includes(raw) ? raw : "none";
-            communityCache.set(ip, { ts: Date.now(), sev });
-            applyCommunitySev(ip, sev);
-          })
-          .catch(() => {
-            // fresh for one minute only, then the next render looks it up again
-            communityCache.set(ip, { ts: Date.now() - COMMUNITY_TTL + COMMUNITY_RETRY_MS, sev: "unknown" });
-            applyCommunitySev(ip, "unknown");
-          })
-          .finally(() => {
-            communityActive--;
-            communityInFlight.delete(ip);
-            communityPump();
-          });
-      }
+    function communityBadge(entry) {
+      const safe = esc(entry.ip);
+      const raw = String(entry.community || "");
+      const sev = COMMUNITY_SEV.includes(raw) ? raw : (raw === "none" ? "none" : "unknown");
+      return `<a class="act-btn act-report com-badge com-sev-${sev}" href="https://tuxwall.org/ip/${safe}" target="_blank" rel="noopener noreferrer" data-cip="${safe}" title="${esc(communityTitle(sev))}" aria-label="Community report for ${safe}">${REPORT_SVG}</a>`;
     }
 
     // Build a full <tr> string for a given IP entry
@@ -3437,7 +3365,7 @@
             ? actBtn("active", "Remove CrowdSec ban", `data-ip="${esc(i.ip)}"`, "sec-unban")
             : actBtn("ban", "Ban via CrowdSec", `data-ip="${esc(i.ip)}"`, "sec-ban act-danger"))
         : "";
-      const abuseBtn = communityBadge(i.ip);
+      const abuseBtn = communityBadge(i);
       return `<tr class="ip-row" data-ip="${esc(i.ip)}"
           data-location="${esc(location)}"
           data-port="${esc(i.port || "—")}"
@@ -3520,7 +3448,7 @@
           // Always rebuild the actions cell — csUp may have changed since first render,
           // and this is just buttons so there's no flicker risk
           if (cells[6]) {
-            const abuseBtn = communityBadge(entry.ip);
+            const abuseBtn = communityBadge(entry);
             const banBtn = csUp
               ? (banned
                   ? actBtn("active", "Remove CrowdSec ban", `data-ip="${esc(entry.ip)}"`, "sec-unban")

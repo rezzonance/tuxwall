@@ -1525,11 +1525,45 @@ def _peer_alive(c):
         c.setblocking(True)
 
 
+def t_community_badge():
+    # Security > Attacks badge (3.5.3): severity from the cached community
+    # list, medium+ only; the request path never fetches from tuxwall.org
+    warmed = []
+    real_build = A.build_community_bans
+    A.build_community_bans = lambda: warmed.append(1)
+    try:
+        with A.COMMUNITY_BANS_LOCK:
+            A.COMMUNITY_BANS_CACHE.update(ts=0.0, data=None)
+        A._COMMUNITY_WARM["at"] = 0.0
+        rows = A.add_community_severity([{"ip": "203.0.113.9"}])
+        time.sleep(0.2)
+        check(rows[0]["community"] == "unknown" and warmed == [1],
+              "badge: no list yet -> unknown + one background download")
+        A.add_community_severity([{"ip": "203.0.113.9"}])
+        time.sleep(0.1)
+        check(warmed == [1], "badge: background download throttled")
+        with A.COMMUNITY_BANS_LOCK:
+            A.COMMUNITY_BANS_CACHE.update(ts=time.time(), data={"bans": [
+                {"ip": "203.0.113.9", "severity": "high"}, {"ip": "203.0.113.10", "severity": "low"},
+                {"ip": "2001:db8:0:0::7", "severity": "Medium"}, {"ip": "bogus", "severity": "high"}]})
+        rows = A.add_community_severity([{"ip": "203.0.113.9"}, {"ip": "203.0.113.10"}, {"ip": "2001:db8::7"},
+                                         {"ip": "198.51.100.1"}, {"ip": "::ffff:203.0.113.9"}, {"ip": None}])
+        check([r["community"] for r in rows] == ["high", "none", "medium", "none", "high", "none"] and warmed == [1],
+              "badge: high/medium from the list, low and unlisted -> none, v6/v4-mapped normalised (%r)"
+              % [r["community"] for r in rows])
+    finally:
+        A.build_community_bans = real_build
+        with A.COMMUNITY_BANS_LOCK:
+            A.COMMUNITY_BANS_CACHE.update(ts=0.0, data=None)
+    js = open(os.path.join(ROOT_DIR, "www", "scripts", "dashboard.js"), encoding="utf-8").read()
+    check("tuxwall.org/api/public" not in js, "badge: the dashboard never calls tuxwall.org's API from the browser")
+
+
 def main():
     try:
         for t in (t_ttl_map, t_slots, t_threshold, t_listener, t_lan_guard, t_guard_paths,
                   t_guard_recheck, t_categories, t_reporting, t_community_settings, t_community_pages,
-                  t_collector_alert, t_community_removals,
+                  t_collector_alert, t_community_removals, t_community_badge,
                   t_canary_fw, t_canary_wan, t_canary_fast, t_canary_log, t_load):
             t()
         bad = [c for c in RUN.calls if os.path.basename(c[0]) == "cscli"

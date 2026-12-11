@@ -3840,6 +3840,68 @@ def build_community_bans():
     return out
 
 
+# Security > Attacks community badge (3.5.3): the severity comes from the
+# community list this router already downloads (whole list, as for
+# community-auto), never from a per-IP lookup in the browser - those told
+# tuxwall.org which addresses the owner was looking at, and a page of rows
+# (50/min) tripped the site's crawler ban. medium+ only, like community-auto
+# (single-reporter lows are not trusted): low / unlisted -> "none". No list
+# downloaded yet -> "unknown" and one background download (at most one per
+# COMMUNITY_BANS_TTL); request paths never wait for tuxwall.org.
+_COMMUNITY_SEV_INDEX = {"ts": None, "map": {}}
+_COMMUNITY_SEV_LOCK = threading.Lock()
+_COMMUNITY_WARM = {"at": 0.0}
+COMMUNITY_BADGE_SEV = ("medium", "high", "critical")
+
+
+def _community_warm_async(now):
+    with _COMMUNITY_SEV_LOCK:
+        if now - _COMMUNITY_WARM["at"] < COMMUNITY_BANS_TTL:
+            return
+        _COMMUNITY_WARM["at"] = now
+    threading.Thread(target=build_community_bans, name="community-warm", daemon=True).start()
+
+
+def community_severity_map():
+    """{ip: medium|high|critical} from the cached community list, or None
+    while no list has been downloaded."""
+    now = time.time()
+    with COMMUNITY_BANS_LOCK:
+        data, ts = COMMUNITY_BANS_CACHE["data"], COMMUNITY_BANS_CACHE["ts"]
+    if data is None or now - ts >= COMMUNITY_BANS_TTL:
+        _community_warm_async(now)
+    if data is None:
+        return None
+    with _COMMUNITY_SEV_LOCK:
+        if _COMMUNITY_SEV_INDEX["ts"] != ts:
+            sev_map = {}
+            for b in data.get("bans") or []:
+                sev = str(b.get("severity") or "").lower() if isinstance(b, dict) else ""
+                if sev not in COMMUNITY_BADGE_SEV:
+                    continue
+                try:
+                    sev_map[str(_plain_ip(ipaddress.ip_address(str(b.get("ip")))))] = sev
+                except ValueError:
+                    continue
+            _COMMUNITY_SEV_INDEX.update(ts=ts, map=sev_map)
+        return _COMMUNITY_SEV_INDEX["map"]
+
+
+def add_community_severity(rows):
+    """Sets row["community"] on each {ip: ...} row (in place)."""
+    sev_map = community_severity_map()
+    for r in rows:
+        if sev_map is None:
+            r["community"] = "unknown"
+            continue
+        try:
+            ip = str(_plain_ip(ipaddress.ip_address(str(r.get("ip")))))
+        except ValueError:
+            ip = ""
+        r["community"] = sev_map.get(ip, "none")
+    return rows
+
+
 # --- Community sharing registration (tuxwall.org) -------------------------
 # Key-only registration so an install's deception evidence becomes
 # "trusted" after TRUST_SECONDS (collector-side). These endpoints send
@@ -20963,7 +21025,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, {"ok": False, "error": str(exc)})
                 return
             mon = get_security_monitor()
-            self._send(200, mon.window_events(*win) if win else mon.snapshot())
+            if win:
+                self._send(200, mon.window_events(*win))
+            else:
+                snap = mon.snapshot()
+                add_community_severity(snap["by_ip"])
+                self._send(200, snap)
         elif path == "/api/security/hits":
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             self._send(200, security_hits_view((qs.get("range") or ["live"])[0]))
