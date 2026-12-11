@@ -814,7 +814,7 @@
   function buildTimeline() {
     var pane = $('#view-security .fw-pane[data-sec-pane="timeline"]');
     if (!pane || tl.root) return;
-    pane.innerHTML =
+    pane.insertAdjacentHTML("beforeend",
       '<div class="card tw-timeline">' +
         '<div class="tl-head"><div><h2>Threat timeline</h2>' +
         '<p class="muted tl-desc">Suricata, CrowdSec, honeypot, canary, tripwire, firewall blocks and incidents in one stream — repeat offenders grouped into stories.</p></div>' +
@@ -830,7 +830,7 @@
           "</div></div></div>" +
         '<div class="tl-filters"></div>' +
         '<div class="tl-list" aria-live="polite"></div>' +
-      "</div>";
+      "</div>");
     tl.root = pane.querySelector(".tw-timeline");
     tl.root.addEventListener("click", function (e) {
       var t = e.target;

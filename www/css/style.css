@@ -725,7 +725,6 @@ input[type="file"]::file-selector-button:active {
 .bw-rates span { color: var(--muted); margin-right: 6px; font-size: 12px; }
 .bw-canvas-wrap { padding: 10px 12px 6px; }
 .bw-canvas { display: block; width: 100%; height: 180px; }
-.bw-hint { padding: 10px 14px; font-size: 12px; }
 
 /* ---------- Coming soon ---------- */
 .soon { padding: 60px 30px; text-align: center; margin-top: 8px; }
@@ -951,11 +950,10 @@ table .btn { margin-left: 8px; }
   color: var(--muted); white-space: pre-wrap; word-break: break-all;
   max-height: 220px; overflow-y: auto;
 }
-/* ---------- Info notes (bl-note / sec-note) ----------
+/* ---------- Info notes (bl-note) ----------
    Unified note styling across the dashboard: soft blue tint, rounded
    corners, and a glowing accent line down the left edge. */
-.bl-note,
-.sec-note {
+.bl-note {
   position: relative;
   margin: 12px 14px 14px;
   padding: 14px 18px 14px 22px;
@@ -969,8 +967,7 @@ table .btn { margin-left: 8px; }
   transition: border-color 0.2s;
   overflow: hidden;
 }
-.bl-note::before,
-.sec-note::before {
+.bl-note::before {
   content: "";
   position: absolute;
   left: 0; top: 8px; bottom: 8px; width: 3px;
@@ -980,16 +977,14 @@ table .btn { margin-left: 8px; }
   pointer-events: none;
   transition: box-shadow 0.2s, top 0.2s, bottom 0.2s;
 }
-.bl-note:hover,
-.sec-note:hover { border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-.bl-note:hover::before,
-.sec-note:hover::before {
+.bl-note:hover { border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.bl-note:hover::before {
   top: 5px; bottom: 5px;
   box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 55%, transparent);
 }
-.bl-note b, .sec-note b { color: var(--text); font-weight: 600; }
-.bl-note a, .sec-note a { color: var(--accent); }
-.bl-note code, .sec-note code {
+.bl-note b { color: var(--text); font-weight: 600; }
+.bl-note a { color: var(--accent); }
+.bl-note code {
   font-family: var(--mono);
   font-size: 11px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
@@ -998,7 +993,55 @@ table .btn { margin-left: 8px; }
   padding: 1px 5px;
   color: var(--text);
 }
-.sec-note { padding: 8px 18px 12px 22px; }
+
+/* ---------- Help notes (.bl-note.tw-help; scripts/help-notes.js) ----------
+   The one page note at the top of every view and subtab: collapsed it is a
+   single line (icon, summary, Ask AI, More); the key points open with a
+   grid-rows transition, so nothing below jumps. */
+.bl-note.tw-help {
+  margin: -6px 0 12px;
+  padding: 3px 6px 3px 12px;
+  line-height: 18px;
+}
+.bl-note.tw-help + * { margin-top: 12px; }
+#view-ai > .bl-note.tw-help { flex: none; margin: 0 0 10px; }
+#view-ai > .bl-note.tw-help + * { margin-top: 0; }
+.tw-help-row { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.tw-help-ico {
+  flex: none; width: 15px; height: 15px;
+  fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+.tw-help-sum { flex: 1 1 auto; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tw-help.open .tw-help-sum { white-space: normal; overflow: visible; }
+.tw-help-acts { flex: none; display: inline-flex; align-items: center; gap: 2px; align-self: flex-start; }
+.tw-help-ask:empty { display: none; }
+.tw-help .tw-help-ask .tw-ask { font-size: 12px; padding: 1px 6px; line-height: 18px; }
+.tw-help-more {
+  display: inline-flex; align-items: center; gap: 4px;
+  margin: 0; padding: 1px 6px; border: 0; border-radius: 6px;
+  background: none; color: var(--accent); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer;
+}
+.tw-help-more:hover .tw-help-more-t { text-decoration: underline; text-underline-offset: 2px; }
+.tw-help-more:focus { outline: none; }
+.tw-help-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tw-help-chev { display: inline-block; font-size: 10px; transition: transform 0.2s ease; }
+.tw-help.open .tw-help-chev { transform: rotate(90deg); }
+.tw-help-body {
+  display: grid; grid-template-rows: 0fr; visibility: hidden;
+  transition: grid-template-rows 0.22s ease, visibility 0s linear 0.22s;
+}
+.tw-help.open .tw-help-body { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows 0.22s ease, visibility 0s; }
+.tw-help-in { min-height: 0; overflow: hidden; padding-left: 23px; }
+.tw-help-pts { margin: 4px 0 2px; padding-left: 16px; }
+.tw-help-pts li { margin: 3px 0; line-height: 1.6; }
+.tw-help-link { display: inline-block; margin: 2px 0 5px; font-size: 11.5px; }
+@media (prefers-reduced-motion: reduce) {
+  .tw-help-body, .tw-help.open .tw-help-body, .tw-help-chev { transition: none; }
+}
+@media (max-width: 640px) {
+  .tw-help .tw-help-ask .tw-ask-t { display: none; }
+  .tw-help-in { padding-left: 0; }
+}
 
 /* Status indicator dot */
 .status-dot {
@@ -5703,8 +5746,8 @@ body.light-theme .svc-banner {
 
 
 /* Info box: explanatory text in a calm accent panel, normal text colour
-   (muted grey paragraphs were hard to read). Same look as .if-vl-info on the
-   Interfaces page; theme variables only, so every theme follows. */
+   (muted grey paragraphs were hard to read). The .bl-note look (enhance.css);
+   theme variables only, so every theme follows. */
 .vl-info {
   margin: 12px 16px; padding: 12px 14px; border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 8%, transparent);

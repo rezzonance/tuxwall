@@ -354,7 +354,8 @@
     tabIcons();
     var body = document.createElement("div");
     body.setAttribute("data-if-body", "edit"); body.hidden = true;
-    body.innerHTML = '<div class="if-pending" id="if-pending" hidden></div>' +
+    body.innerHTML = '<div class="tw-help-slot" data-help="interfaces/edit"></div>' +
+      '<div class="if-pending" id="if-pending" hidden></div>' +
       '<div class="card"><div class="card-head"><h2>Assignments</h2></div>' +
       '<p class="if-sub if-ed-intro">Change roles, addresses and services, then review the plan: every affected file is rendered, checked with its own tool and shown as a diff. Nothing changes until Apply.</p>' +
       '<div class="table-wrap if-ed-wrap"><div class="if-ed" id="if-ed"></div></div>' +
@@ -365,6 +366,7 @@
       '<div class="if-plan" id="if-plan" aria-live="polite"></div>';
     var pol = $('[data-if-body="policy"]');
     pol.parentNode.insertBefore(body, pol.nextSibling);
+    if (window.twHelpNotes) window.twHelpNotes.hydrate(body);
     var bar = document.createElement("div");
     bar.className = "if-pm-bar"; bar.id = "if-pm-bar";
     var mx = $("#if-matrix");
@@ -779,15 +781,16 @@
     first.parentNode.insertBefore(b, first.nextSibling);
     var body = document.createElement("div");
     body.setAttribute("data-if-body", "vlans"); body.hidden = true;
-    body.innerHTML = '<div class="card card-mt if-vl-card"><div class="card-head"><h2>VLANs</h2><span class="toolbar-spacer"></span>' +
+    body.innerHTML = '<div class="tw-help-slot" data-help="interfaces/vlans"></div>' +
+      '<div class="card card-mt if-vl-card"><div class="card-head"><h2>VLANs</h2><span class="toolbar-spacer"></span>' +
       '<button type="button" class="btn btn-sm" id="if-vl-aps">Re-check access points</button>' +
       '<button type="button" class="btn btn-primary btn-sm" id="if-vl-add">Add VLAN</button></div>' +
-      '<div class="if-vl-info"><p class="if-sub if-vl-intro">VLAN networks are part of the interface record (<code>/etc/tuxwall/interfaces.json</code>). Add, Edit and Remove open the Edit &amp; plan editor, so every change goes through the same plan review.</p>' +
-      '<div class="if-vl-apstat" id="if-vl-apstat" aria-live="polite"></div></div>' +
+      '<div class="if-vl-apstat" id="if-vl-apstat" aria-live="polite"></div>' +
       '<div class="if-vl-list" id="if-vl-list"><span class="muted">Loading VLANs…</span></div>' +
       '<div class="if-vl-legacy" id="if-vl-legacy"></div></div>';
     var ports = $('[data-if-body="ports"]');
     ports.parentNode.insertBefore(body, ports.nextSibling);
+    if (window.twHelpNotes) window.twHelpNotes.hydrate(body);
   }
 
   function loadVlans(force, refreshAps) {

@@ -17,7 +17,7 @@
     ".fw-chip", ".tl-chip", ".twc-chip", ".bw-top-row", ".ai-prompt-chip", ".ov-post-chip", ".theme-card",
     ".sec-feed-row", ".oc-tools-head", ".oc-perm-diff-toggle", ".oc-q-opt",
     ".tl-ip", ".tw-svc-sum", ".tw-pal-item", '[role="tab"]', '[role="switch"]',
-    '[role="option"]', '[role="menuitemradio"]', ".leaflet-container *", ".aip-raw", ".bk-group-toggle",
+    '[role="option"]', '[role="menuitemradio"]', ".leaflet-container *", ".aip-raw", ".bk-group-toggle", ".tw-help-more",
   ].join(",");
 
   const ICON_RULES = [

@@ -14616,7 +14616,9 @@
       saveConfig: (config) => postJSON(`/api/plugins/${encodeURIComponent(id)}/config`, { config }),
       esc,
       formatRelative,
-      formatNumber
+      formatNumber,
+      // help note at the top of a plugin pane (core 3.5.3+; plugins feature-detect it)
+      helpNote: (o) => (typeof window.twHelpNote === "function" ? window.twHelpNote(Object.assign({}, o, { id: "plugin:" + id + "/" + ((o && o.id) || "page") })) : null)
     };
   }
 
@@ -14921,6 +14923,16 @@
     if (!p) return;
     title.textContent = (p.name || pid) + " — settings";
     note.textContent = p.description || "";
+    // plugins without a page of their own describe themselves here (plugin.json "help")
+    const oldHelp = modal.querySelector(".tw-help");
+    if (oldHelp) oldHelp.remove();
+    const h = p.help;
+    if (h && h.summary && typeof window.twHelpNote === "function") {
+      const hn = window.twHelpNote({ id: "plugin:" + pid, summary: h.summary, points: h.points || [], askText: h.ask || "",
+        askContext: "System › Plugins › " + (p.name || pid) + " " + (p.version || "") + " (" + (p.enabled ? "enabled" : "disabled") + ")",
+        helpAnchor: "t-plugins", onAsk: () => { modal.hidden = true; } });
+      note.after(hn);
+    }
     msg.hidden = true; msg.textContent = "";
     box.innerHTML = '<div class="muted" style="padding:12px 0">Loading…</div>';
     modal.hidden = false;

@@ -683,14 +683,14 @@
     ftab.insertBefore(ic, ftab.firstChild);
   }
   if (fpane) {
-    fpane.innerHTML =
+    fpane.insertAdjacentHTML("beforeend",
       '<div class="card fwp-findings" id="fw-findings"><div class="card-head"><h2>Findings</h2>' +
       '<span class="muted">What the ruleset actually does that you may not intend. Nothing is changed until you apply a previewed fix.</span></div>' +
       '<div class="fw-chip-row fwp-sevs" role="tablist" aria-label="Filter findings by severity"></div>' +
       '<div class="fwp-flist" id="fwp-flist"><div class="muted fwp-pad">Loading…</div></div></div>' +
       '<div class="card fwp-sugg" id="fw-suggestions"><div class="card-head"><h2>Suggestions</h2>' +
       '<span class="muted">Plans built from listening services, blocked traffic and templates. Preview first; nothing applies automatically.</span></div>' +
-      '<div class="fwp-flist" id="fwp-slist"><div class="muted fwp-pad">Loading…</div></div></div>';
+      '<div class="fwp-flist" id="fwp-slist"><div class="muted fwp-pad">Loading…</div></div></div>');
   }
   function refChips(rules) {
     return (rules || []).filter(function (r) { return r.number; }).map(function (r) {

@@ -269,7 +269,7 @@ def top_checks(t, html, dash):
 def shaping_checks(t, html, dash):
     """Bandwidth > Traffic Shaping (3.5.0): charts from /api/sqm/history, bufferbloat tests, one panel at a time."""
     ids = t.ids
-    m = re.search(r'<div class="fw-pane" data-bw-pane="shaping"[^>]*>(.*?)<p class="muted bl-note bl-note-sm bw-hint">', html, re.S)
+    m = re.search(r'<div class="fw-pane" data-bw-pane="shaping"[^>]*>(.*?sqm-t-note[^<]*</p>)', html, re.S)
     pane = m.group(1) if m else ""
     check(pane, "index.html: Traffic Shaping pane found")
     check("<style" not in pane and " style=" not in pane, "Traffic Shaping pane: no inline <style> block or style attributes")
@@ -298,8 +298,8 @@ def shaping_checks(t, html, dash):
     shp = note[0].parent if len(note) == 1 else None
     sibs = [c for c in shp.children if isinstance(c, Node)] if shp else []
     check(len(note) == 1 and shp is not None and shp.attrs.get("data-bw-pane") == "shaping" and "fw-pane" in shp.cls()
-          and len(sibs) == 2 and "card-grid" in sibs[0].cls() and sibs[1] is note[0],
-          "Traffic Shaping: the note is the pane's last element, directly under its card grid")
+          and len(sibs) == 3 and "tw-help-slot" in sibs[0].cls() and "card-grid" in sibs[1].cls() and sibs[2] is note[0],
+          "Traffic Shaping: the help note on top; the speed-test note is the pane's last element, directly under its card grid")
     m = re.search(r'class="[^"]*\bsqm-t-note\b[^"]*">([^<]*)<', pane)
     check(bool(m) and m.group(1) == ("The built-in test uses Cloudflare's speed test service, which usually tops out around 1 Gbit/s — "
                                      "on multi-gigabit lines use Ookla to measure your maximum speed. "
@@ -307,8 +307,8 @@ def shaping_checks(t, html, dash):
           "Traffic Shaping: the note says the built-in test tops out around 1 Gbit/s - Ookla for multi-gigabit lines, optional, own licence")
     check("runs on the router itself" not in html and "Wi-Fi doesn't affect it" not in html and "Wi-Fi is usually the bottleneck" not in html,
           "Traffic Shaping: the 3.5.1 router / Wi-Fi sentence is gone")
-    check(re.search(r'\.fw-pane\[data-bw-pane="shaping"\]:not\(\[hidden\]\) ~ \.bw-hint \{ display: none; \}', css),
-          "Traffic Shaping: the interface-rates hint (about the other panes) gives way to the pane's note - no extra height")
+    check(not re.search(r'class="[^"]*\bbw-hint\b', html) and not re.search(r'(?<![\w-])\.bw-hint\b', css),
+          "Bandwidth: the interface-rates hint under the panes is gone (its content is in the Interfaces / Clients help notes)")
     # 3.5.2: Ookla not installed -> one line with the install command + Copy, for everyone, worded as the API's hint
     hint = ids.get("sqm-engine-hint")
     form = hint.parent if hint else None

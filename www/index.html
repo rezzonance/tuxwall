@@ -169,6 +169,7 @@
         </div>
         <img class="page-hero-art" src="/css/heroes/overview.webp" alt="" loading="lazy" decoding="async">
       </div>
+      <div class="tw-help-slot" data-help="overview"></div>
 
       <!-- ── Router monitors: 4 consolidated cards ─────────────── -->
       <div class="ov-mon-grid">
@@ -465,6 +466,7 @@
 
       <!-- ── Pane: Dynamic leases ─────────────────────────────────────── -->
       <div class="fw-pane" data-dhcp-pane="dynamic">
+      <div class="tw-help-slot" data-help="clients/dynamic"></div>
       <div class="card">
         <div class="card-head">
           <h2>Devices</h2>
@@ -498,11 +500,11 @@
           No clients found. Waiting for a device to request a DHCP lease.
         </div>
       </div>
-      <p class="muted bl-note">Banning a client blocks all internet access with a UFW deny rule plus an Unbound DNS block. Bans apply to the client's current IP address — if it gets a new lease with a different IP, re-ban it. <b>Quarantine</b> (click a device) follows the device by its MAC address and every address it uses, survives reboots and can expire on its own.</p>
       </div>
 
       <!-- ── Pane: Static reservations ───────────────────────────────── -->
       <div class="fw-pane" data-dhcp-pane="static" hidden>
+      <div class="tw-help-slot" data-help="clients/static"></div>
       <!-- ── Static IP Reservations ──────────────────────────────────── -->
       <div class="card card-mt" id="reservations-card">
         <div class="card-head">
@@ -541,6 +543,7 @@
 
       <!-- ── Pane: DHCP pools per interface (moved from System, 3.3.7) ── -->
       <div class="fw-pane" data-dhcp-pane="pools" hidden>
+      <div class="tw-help-slot" data-help="clients/pools"></div>
       <div class="card-grid">
         <div class="card card-wide sys-dhcp-card">
           <div class="card-head">
@@ -558,7 +561,6 @@
               <tbody></tbody>
             </table>
           </div>
-          <p class="muted bl-note sqm-note">Each pool is bound to the interface whose address lies in its subnet — Kea only serves a subnet where the interface actually holds an address. Changes reload Kea automatically (backup kept on every save). No pool needed for WireGuard (peer addresses are static in their configs) or the WAN (ISP-assigned).</p>
         </div>
       </div>
       </div>
@@ -663,6 +665,7 @@
 
       <!-- ── Pane: Stats ───────────────────────────────────────────── -->
       <div class="fw-pane" data-dns-pane="stats">
+      <div class="tw-help-slot" data-help="dns/stats"></div>
       <div class="card-grid">
         <div class="card">
           <div class="card-head">
@@ -709,12 +712,12 @@
 
       <!-- ── Pane: Upstream ─────────────────────────────────────────── -->
       <div class="fw-pane" data-dns-pane="upstream" hidden>
+        <div class="tw-help-slot" data-help="dns/upstream"></div>
         <div class="card">
           <div class="card-head">
             <h2>Upstream DNS</h2>
             <span class="muted" id="dns-up-current">—</span>
           </div>
-          <p class="muted bl-note">Where Unbound sends queries that miss the cache and local records. <b>Recursive</b> resolves directly from the root servers (default — no third party sees your queries). Forwarding sends everything to the chosen provider; Quad9 and OpenDNS add their own malware/domain filtering on top of your Unbound blocklists. Saves go through the same path as the System → DNS form: a backup of <code>router-dns.conf</code> is made first, listen addresses/port/protocols are preserved, and Unbound <b>hot-reloads</b> (no downtime). If unbound-checkconf rejects the config the backup is restored automatically.</p>
           <div class="table-wrap">
             <table id="dns-up-table">
               <thead><tr><th style="width:50px"></th><th>Resolver</th><th>Servers</th></tr></thead>
@@ -740,12 +743,12 @@
             <span class="muted" id="dns-up-hint"></span>
             <button id="dns-up-save" class="btn btn-primary" type="button">Save &amp; reload Unbound</button>
           </div>
-          <p class="muted bl-note"><b>DNS-over-TLS</b> encrypts router→upstream queries (port 853, authenticated server certs). Providers carrying the green <span class="badge dns-up-tls">TLS</span> tag support it (AdGuard, CleanBrowsing, Cloudflare, OpenDNS, Quad9, Google — all verified reachable with valid certs from this router); untagged providers (Comodo, Control D, DNS.Watch) and Pi-hole/custom use plaintext port 53. Mullvad is marked <span class="badge badge-static">shutting down</span> — its public DNS service goes offline November 2, 2026, so don't pick it for new setups. TLS also requires the <b>Encrypt upstream</b> switch — the tag alone only marks support. LAN clients still query the router over plaintext 53 — DoT covers only the upstream hop.</p>
         </div>
       </div>
 
       <!-- ── Pane: Dynamic DNS (3.5.3, admins) ──────────────────────── -->
       <div class="fw-pane" data-dns-pane="ddns" hidden>
+        <div class="tw-help-slot" data-help="dns/ddns"></div>
         <div class="card">
           <div class="card-head">
             <h2>Dynamic DNS</h2>
@@ -761,7 +764,6 @@
             </table>
           </div>
           <div id="ddns-empty" class="empty">No Dynamic DNS entries. Add one to keep a hostname pointing at this router's public address.</div>
-          <p class="muted bl-note">Checked every 5 minutes and whenever an interface comes up. A provider is only contacted when the address changed, once a day to confirm the record, and with a growing pause after errors (an alert after three failed runs in a row). <b>IPv4</b>: the WAN address, or Cloudflare's address check (1.1.1.1) when the WAN sits behind another router or CGNAT. <b>IPv6</b>: the WAN's global address, else this router's global LAN address; temporary addresses are skipped. Tokens and passwords are kept root-only in <code>/etc/tuxwall/ddns.json</code> and never shown again; leave a field blank to keep it.</p>
         </div>
       </div>
 
@@ -842,6 +844,7 @@
           <div class="stat-label">Status</div>
         </div>
       </div>
+      <div class="tw-help-slot" data-help="domains"></div>
 
       <div class="card">
         <div class="card-head">
@@ -867,7 +870,6 @@
             <tbody id="dm-body"></tbody>
           </table>
         </div>
-        <p class="muted bl-note">These names resolve on your LAN via Unbound (added to a new include file, leaving your manual DNS page intact). Ports can't travel through DNS, so they're kept as metadata and used for the quick-open link — several services can share one IP on different ports. Records already defined elsewhere (e.g. router-dns.conf) are shown with a badge and can be imported here, or deleted directly.</p>
       </div>
     </section>
     <section id="view-blocklists" class="view" hidden>
@@ -917,6 +919,7 @@
 
       <!-- ── Pane: Sources ────────────────────────────────────────────── -->
       <div class="fw-pane" data-bl-pane="sources">
+      <div class="tw-help-slot" data-help="blocklists/sources"></div>
       <div class="card">
         <div class="card-head">
           <h2>Blocklist Sources</h2>
@@ -956,6 +959,7 @@
 
       <!-- ── Pane: RPZ ────────────────────────────────────────────────── -->
       <div class="fw-pane" data-bl-pane="rpz" hidden>
+      <div class="tw-help-slot" data-help="blocklists/rpz"></div>
       <div class="card card-mt">
         <div class="card-head"><h2>RPZ Policies</h2></div>
         <div class="card-toolbar bl-toolbar rpz-form">
@@ -1051,6 +1055,7 @@
 
       <!-- ── Pane: Whitelist ──────────────────────────────────────────── -->
       <div class="fw-pane" data-bl-pane="whitelist" hidden>
+      <div class="tw-help-slot" data-help="blocklists/whitelist"></div>
       <div class="card card-mt">
         <div class="card-head"><h2>Whitelist</h2></div>
         <div class="card-toolbar bl-toolbar">
@@ -1072,7 +1077,6 @@
       </div>
       </div>
 
-      <p class="muted bl-note">Enabled sources are fetched and merged into Unbound as <b>always_nxdomain</b> zones (blocked domains resolve to nothing, so ads never load). Whitelisted domains (and their subdomains) are exempted. Source and whitelist changes take effect on the next <b>Update Now</b>. RPZ policies are applied immediately via a hot Unbound reload — no restart, no downtime.</p>
     </section>
     <section id="view-firewall" class="view fw-view" hidden>
 
@@ -1146,6 +1150,7 @@
 
       <!-- ── Pane: Rules ─────────────────────────────────────────────────── -->
       <div class="fw-pane" data-fw-pane="rules">
+        <div class="tw-help-slot" data-help="firewall/rules"></div>
         <div class="card">
           <div class="card-head">
             <h2>Filter Rules</h2>
@@ -1186,6 +1191,7 @@
 
       <!-- ── Pane: Traffic ───────────────────────────────────────────────── -->
       <div class="fw-pane" data-fw-pane="traffic" hidden>
+        <div class="tw-help-slot" data-help="firewall/traffic"></div>
         <div class="fw-grid fw-grid-3">
 
           <article class="fw-card fw-split-card" data-accent="purple">
@@ -1266,6 +1272,7 @@
 
       <!-- ── Pane: NAT / Port Forward ─────────────────────────────────────── -->
       <div class="fw-pane" data-fw-pane="nat" hidden>
+      <div class="tw-help-slot" data-help="firewall/nat"></div>
       <div class="fw-nat-grid">
 
         <div class="card">
@@ -1345,9 +1352,12 @@
       </div><!-- /fw-pane nat -->
 
       <!-- ── Pane: Settings ──────────────────────────────────────────────── -->
-      <div class="fw-pane" data-fw-pane="findings" hidden></div>
+      <div class="fw-pane" data-fw-pane="findings" hidden>
+        <div class="tw-help-slot" data-help="firewall/findings"></div>
+      </div>
 
       <div class="fw-pane" data-fw-pane="settings" hidden>
+        <div class="tw-help-slot" data-help="firewall/settings"></div>
         <div class="card">
           <div class="card-head"><h2>Firewall Settings</h2></div>
           <div class="fw-settings-grid">
@@ -1528,6 +1538,7 @@
       </div>
 
       <div data-if-body="ports">
+        <div class="tw-help-slot" data-help="interfaces/ports"></div>
         <div class="if-roles" id="if-roles"></div>
         <div class="card card-mt">
           <div class="card-head"><h2>Network ports</h2></div>
@@ -1541,10 +1552,12 @@
       </div>
 
       <div data-if-body="services" hidden>
+        <div class="tw-help-slot" data-help="interfaces/services"></div>
         <div class="if-services" id="if-services"></div>
       </div>
 
       <div data-if-body="policy" hidden>
+        <div class="tw-help-slot" data-help="interfaces/policy"></div>
         <div class="card">
           <div class="card-head"><h2>Who may reach whom</h2></div>
           <p class="if-sub if-mx-intro">Effective policy read from today's firewall rules. Rows are where traffic starts, columns where it goes.</p>
@@ -1566,13 +1579,6 @@
         </div>
         <img class="page-hero-art" src="/css/heroes/security.webp" alt="" loading="lazy" decoding="async">
       </div>
-      <style>
-        #view-security .bl-note,
-        #view-security .sec-note {
-          padding: 12px 18px 12px 22px;
-          margin: 0;
-        }
-      </style>
       <div class="stats-row">
         <div class="stat-card stat-c stat-c-red">
           <div class="stat-value" id="sec-hits">—</div>
@@ -1610,6 +1616,7 @@
            (data: GET /api/devices/summary), device threats, silence rules,
            monitoring sources, threat intelligence (formerly Settings > Threat) -->
       <div class="fw-pane local-pane" data-sec-pane="local" hidden>
+      <div class="tw-help-slot" data-help="security/local"></div>
       <div class="stats-row dev-stats" id="dev-stats" role="group" aria-label="Device monitoring status">
         <div class="stat-card stat-c stat-c-red" id="dev-st-flagged-card" data-dev-st="flagged" role="button" tabindex="0" title="Show the flagged devices on Clients">
           <div class="stat-value" id="dev-st-flagged">&mdash;</div>
@@ -1733,17 +1740,19 @@
       </div>
 
       <!-- Pane: Timeline (filled by /scripts/netmap.js) -->
-      <div class="fw-pane" data-sec-pane="timeline" hidden></div>
+      <div class="fw-pane" data-sec-pane="timeline" hidden>
+        <div class="tw-help-slot" data-help="security/timeline"></div>
+      </div>
 
       <!-- Pane: Attacks (map + top lists + chart) -->
       <div class="fw-pane" data-sec-pane="attacks">
+      <div class="tw-help-slot" data-help="security/attacks"></div>
       <div class="card">
         <div class="card-head">
           <h2>Attack Map</h2>
           <span class="muted" id="sec-geo-hint"></span>
         </div>
         <div id="sec-map" class="sec-map"></div>
-        <p class="muted sec-note">Animated arcs show blocked inbound connections streaming toward your router (Philadelphia). Pulsing dots mark the attack sources — click one for details. Tile data © OpenStreetMap contributors, © CARTO.</p>
       </div>
 
       <div class="sec-full-cards">
@@ -1817,6 +1826,7 @@
 
       <!-- Pane: Tripwire -->
       <div class="fw-pane trip-pane" data-sec-pane="tripwire" hidden>
+      <div class="tw-help-slot" data-help="security/tripwire"></div>
       <div class="stats-row trip-stats" id="sec-trip-stats" role="group" aria-label="Tripwire status">
         <div class="stat-card stat-c stat-c-blue" id="sec-trip-st-state-card">
           <div class="stat-value" id="sec-trip-st-state">&mdash;</div>
@@ -2039,10 +2049,10 @@
         </div>
       </div>
 
-      <p class="muted bl-note trip-about"><b>About Tripwire.</b> A kill switch for confirmed intrusion-class events: each check is <b>Off</b>, <b>Log only</b> (record + push) or <b>Block</b>, and the master switch turns them all off without losing settings. Exclusions (addresses, signature IDs, <b>internet-only</b>) and thresholds keep false positives out; router-originated, loopback and deception-port traffic never counts. A block uses the <b>block strength</b> &mdash; <b>Medium</b> cuts internet access (forwarding to and from the WAN) while VPN&rarr;LAN, LAN&harr;VLAN and the router itself stay reachable (WireGuard too); <b>High</b> cuts all forwarding and also closes new connections from the internet to the router. In both, the router's own internet traffic is limited to DNS, time (NTP), WAN DHCP and your push server until resolved; local DNS keeps answering. A trip never restores itself: investigate &mdash; optionally in <b>recovery mode</b>, a timed window in which the router may also reach the assistant's AI endpoints (DNS limited to them) while the LAN stays cut off &mdash; then resolve with your admin password and the restore checklist. Every change is audited in <code>/var/log/tuxwall/tripwire-audit.log</code>.</p>
       </div>
 
       <div class="fw-pane" data-sec-pane="sensors" hidden>
+      <div class="tw-help-slot" data-help="security/sensors"></div>
       <div class="card">
         <div class="card-head">
           <h2>Suricata Alerts</h2>
@@ -2061,7 +2071,6 @@
             <tbody id="sec-suricata-body"></tbody>
           </table>
         </div>
-        <p class="muted bl-note">Signature detections are read live from <b>/var/log/suricata/eve.json</b> and also feed the AI Threat Summary above. Suricata runs as a <b>passive IDS</b>: it inspects a copy of each packet via af-packet and never sits in the forwarding path, so internet throughput is unaffected. Install and enable <a href="https://suricata.io" target="_blank" rel="noopener">Suricata</a> on the LAN/WAN interfaces to populate this table.</p>
       </div>
 
       <!-- Suppressed Suricata rules (admin; scripts/suricata-suppress.js; data: GET/POST /api/security/suricata/suppress) -->
@@ -2088,7 +2097,6 @@
             <tbody id="sec-zeek-body"></tbody>
           </table>
         </div>
-        <p class="muted bl-note">Behavioral alerts from Zeek's <b>Notice framework</b> — scan detection, SSL certificate anomalies, DNS weirdness, protocol violations — read live from <b>/opt/zeek/logs/current/notice.log</b>. Zeek runs as a <b>passive sensor</b> on the LAN interface and never sits in the forwarding path, so throughput is unaffected.</p>
       </div>
 
       <div class="card card-mt">
@@ -2102,7 +2110,6 @@
             <tbody id="sec-quic-body"></tbody>
           </table>
         </div>
-        <p class="muted bl-note">Every QUIC (UDP-based TLS) flow from the LAN, read live from Zeek <b>quic.log</b>. Ordinary HTTP/3 browsing shows a real SNI on port 443. Anonymous QUIC tunnels (proxy/VPN tooling) show odd ports and <b>no SNI</b> — those rows are worth checking.</p>
       </div>
 
       </div>
@@ -2110,6 +2117,7 @@
       <!-- Pane: Deception (tarpit + canary) - phase 4 layout: status cards,
            community settings, honeypot, canary, sources + event log, About -->
       <div class="fw-pane dec-pane" data-sec-pane="deception" hidden>
+      <div class="tw-help-slot" data-help="security/deception"></div>
       <div class="stats-row dec-stats" id="dec-stats" role="group" aria-label="Deception status">
         <div class="stat-card stat-c stat-c-blue" id="dec-st-trapped-card">
           <div class="stat-value" id="dec-st-trapped">&mdash;</div>
@@ -2236,11 +2244,11 @@
         <div class="dec-guard" id="dec-guard" hidden></div>
       </div>
 
-      <p class="muted bl-note dec-about"><b>About the deception layer.</b> Decoys catch scanners: nothing legitimate connects to services that don't exist, so every source here is hostile by definition. The <b>honeypot</b> holds connections to classic scan ports open on the WAN addresses (IPv4 + IPv6) &mdash; at most 8 per source and 256 in total, 4 h each; extra connections are dropped, not trapped. The <b>canary</b> emulates SSH, VNC, MSSQL and Redis on the WAN IPv4; its firewall rules are open only while it actually listens. A catch is <b>banned locally</b> in CrowdSec for 1 year (honeypot: once the hit threshold is reached and auto-ban is on; canary: any TCP interaction) and, while reporting is on, <b>reported</b> to tuxwall.org with the attacker IP, port/service and evidence only &mdash; the honeypot reports even with its auto-ban off. <b>Never banned or reported:</b> LAN, VLAN and WireGuard addresses (incl. the delegated IPv6 prefix), the router's own and recent WAN addresses, protected infrastructure (Cloudflare, model APIs, collector-published ranges) and the DNS, NTP, gateway and mirror hosts the router depends on. To stop sharing, switch off <b>Report catches to the community</b> above &mdash; catches then stay on this router.</p>
       </div>
 
       <!-- Pane: Integrity (AIDE) -->
       <div class="fw-pane" data-sec-pane="integrity" hidden>
+        <div class="tw-help-slot" data-help="security/integrity"></div>
 
       <div class="card card-mt">
         <div class="card-head">
@@ -2258,13 +2266,13 @@
             <tbody id="sec-aide-body"></tbody>
           </table>
         </div>
-        <p class="muted bl-note">File-integrity monitoring with <b>AIDE</b> — the layer your network sensors can't cover: it verifies every system file against a cryptographic baseline, catching trojaned binaries, modified firewall/DNS configs and anything else that changed on the router itself. A nightly check runs via <b>/etc/cron.daily</b>; the buttons above run a full check on demand or re-baseline after intentional changes (expect ~25 min for 255k entries — the result appears here when done, no page babysitting needed).</p>
       </div>
 
       </div>
 
       <!-- Pane: Traffic (monitor + diagnose) -->
       <div class="fw-pane" data-sec-pane="traffic" hidden>
+      <div class="tw-help-slot" data-help="security/traffic"></div>
       <div class="card card-mt" id="traffic-monitor-card">
         <div class="card-head">
           <h2>Traffic Monitor</h2>
@@ -2342,11 +2350,6 @@
           </div>
         </div>
 
-      <p class="muted bl-note">
-        <b>FW Block</b> — UFW dropped an inbound packet (<code>/var/log/ufw.log</code>).&nbsp;
-        <b>DNS Block</b> — Unbound blocklist returned NXDOMAIN for a domain (requires tuxwall + unbound restart to activate).&nbsp;
-        Source IPs are geo-located locally via the free <a href="https://db-ip.com/db/lite.php" target="_blank" rel="noopener">db-ip City Lite</a> database — nothing is sent externally.
-      </p>
     </section>
     <section id="view-wireguard" class="view" hidden>
 
@@ -2358,6 +2361,7 @@
         </div>
         <img class="page-hero-art" src="/css/heroes/wireguard.webp" alt="" loading="lazy" decoding="async">
       </div>
+      <div class="tw-help-slot" data-help="wireguard"></div>
       <div id="wg-unconfigured" class="card" hidden>
         <div class="card-head"><h2>WireGuard VPN</h2></div>
         <p class="muted">WireGuard is installed but not configured yet. Set it up to create a VPN server that lets your phones and laptops connect securely to your home network (full tunnel — all traffic routes through this router).</p>
@@ -2478,6 +2482,7 @@
 
       <!-- ── Pane: Decisions & Alerts ─────────────────────────────────── -->
       <div class="fw-pane" data-cs-pane="decisions">
+      <div class="tw-help-slot" data-help="crowdsec/decisions"></div>
       <div class="card">
         <div class="card-head"><h2>Active Decisions</h2></div>
         <div class="table-wrap">
@@ -2492,6 +2497,7 @@
 
       <!-- ── Pane: Bouncers ───────────────────────────────────────────── -->
       <div class="fw-pane" data-cs-pane="bouncers" hidden>
+      <div class="tw-help-slot" data-help="crowdsec/bouncers"></div>
       <div class="card card-mt">
         <div class="card-head"><h2>Bouncers (Remediation Components)</h2></div>
         <div class="table-wrap">
@@ -2516,6 +2522,7 @@
 
       <!-- ── Pane: Custom Blocklist ───────────────────────────────────── -->
       <div class="fw-pane" data-cs-pane="blocklist" hidden>
+      <div class="tw-help-slot" data-help="crowdsec/blocklist"></div>
       <div class="card card-mt">
         <div class="card-head">
           <h2>Custom Banlist</h2>
@@ -2542,16 +2549,12 @@
           </table>
         </div>
         <div id="cbl-empty" class="empty" hidden>No entries. Timed bans from Top Attackers land here too, with their duration and a delete button.</div>
-        <p class="muted bl-note">
-          <b>Permanent</b> — file-backed 1&#8209;year bans, re-applied automatically by CrowdSec.&nbsp;
-          <b>Timed</b> — local decisions (e.g. 90d) that expire on their own.&nbsp;
-          Bans here stay on this firewall only — nothing is reported to the tuxwall.org community list, which is built exclusively from canary/honeypot evidence.
-        </p>
       </div>
       </div>
 
       <!-- ── Pane: Community Bans (tuxwall.org) ────────────────────────── -->
       <div class="fw-pane" data-cs-pane="community" hidden>
+      <div class="tw-help-slot" data-help="crowdsec/community"></div>
       <div class="card card-mt cban-card">
         <div class="card-head cban-head">
           <span class="cban-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3Z"/></svg></span>
@@ -2631,6 +2634,7 @@
 
       <!-- ── Pane: Interfaces ─────────────────────────────────────────── -->
       <div class="fw-pane" data-bw-pane="interfaces">
+      <div class="tw-help-slot" data-help="bandwidth/interfaces"></div>
       <div class="card bw-graph-card" id="bw-graph-card">
         <div class="card-head card-head-ico bw-graph-head">
           <span class="card-head-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></svg></span>
@@ -2653,6 +2657,7 @@
       </div>
       <!-- ── Pane: Top Downloaders (GET /api/bandwidth/top; dashboard.js bwTop*) ── -->
       <div class="fw-pane" data-bw-pane="top" hidden>
+      <div class="tw-help-slot" data-help="bandwidth/top"></div>
       <div class="card bw-top-card" id="bw-top-card">
         <div class="card-head card-head-ico bw-top-head">
           <span class="card-head-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span>
@@ -2686,6 +2691,7 @@
 
       <!-- ── Pane: Clients ────────────────────────────────────────────── -->
       <div class="fw-pane" data-bw-pane="clients" hidden>
+      <div class="tw-help-slot" data-help="bandwidth/clients"></div>
       <div class="card">
         <div class="card-head">
           <h2>Clients</h2>
@@ -2767,6 +2773,7 @@
       <!-- ── Pane: Traffic Shaping (moved from System in 3.4.1; 3.5.0: GET /api/sqm, /api/sqm/history,
            /api/sqm/tests; dashboard.js sqm*; one panel at a time keeps the page height) ── -->
       <div class="fw-pane" data-bw-pane="shaping" hidden>
+      <div class="tw-help-slot" data-help="bandwidth/shaping"></div>
       <div class="card-grid">
         <div class="card card-wide sys-sqm-card" id="sqm-card">
           <div class="card-head sqm-head">
@@ -2865,7 +2872,6 @@
       <p class="muted bl-note bl-note-sm sqm-t-note">The built-in test uses Cloudflare's speed test service, which usually tops out around 1 Gbit/s — on multi-gigabit lines use Ookla to measure your maximum speed. Ookla is optional and comes under its own licence.</p>
       </div>
 
-      <p class="muted bl-note bl-note-sm bw-hint">Interface rates sampled every 2s from /proc/net/dev. Client rates are tracked in nftables with per-IP counters on the prerouting hook and annotated with DHCP lease hostnames.</p>
 
       <!-- Ookla engine: its licence + privacy terms, accepted once by an admin (POST /api/sqm/ookla/accept) -->
       <div class="modal" id="sqm-ookla-modal" hidden>
@@ -2900,10 +2906,6 @@
         /* Fix margins for system page cards */
         #view-system .card-wide {
           margin-bottom: 18px;
-        }
-        #view-system .bl-note {
-          padding: 12px 16px;
-          margin: 0;
         }
         
         /* DHCP Pools Card */
@@ -3011,6 +3013,7 @@
 
       <!-- ── Pane: Status ──────────────────────────────────────────────── -->
       <div class="fw-pane" data-sys-pane="status">
+      <div class="tw-help-slot" data-help="system/status"></div>
       <div class="sys-bento">
         <div class="card sys-info-card">
           <div class="card-head">
@@ -3071,6 +3074,7 @@
 
       <!-- ── Pane: Alerts ───────────────────────────────────────────────── -->
       <div class="fw-pane" data-sys-pane="alerts" hidden>
+      <div class="tw-help-slot" data-help="system/alerts"></div>
       <div class="card card-wide svc-card trip-hist-card sys-alerts-card" id="sys-alerts-card" data-state="idle">
         <div class="card-head">
           <span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></span>
@@ -3109,7 +3113,6 @@
           <button type="button" class="btn btn-sm" id="sys-alerts-next">Older</button>
         </div>
       </div>
-      <p class="muted bl-note sys-alerts-about" id="sys-alerts-about">Every incident the router raised, open and resolved, from the same store as the bell. The newest resolved incidents are kept (up to 400 in total, open ones always); dismissing one in the bell removes it here too. <b>Push</b> shows what happened to the notification (ntfy / webhook) when the alert opened and resolved. Device alerts (new device, device flagged, quarantine) are push-only and listed for admins.</p>
 
       <!-- alert settings (moved from Settings > Alerts in 3.4.3; same IDs and handlers) -->
       <div class="sys-alerts-cfgs" id="sys-alerts-settings-section">
@@ -3151,7 +3154,6 @@
           <button class="btn" id="alerts-test" type="button">Send test</button>
           <span class="muted" id="alerts-msg" role="status" aria-live="polite"></span>
         </div>
-        <p class="muted bl-note bl-note-sm alerts-note">Incidents are always recorded in the bell timeline. External notifications are optional and only sent for incidents at or above the selected severity. Webhooks receive JSON; ntfy receives a plain-text message. A web server outage is sent as a push only: the dashboard itself is unreachable while nginx is down.</p>
       </div>
 
       <div class="card card-wide svc-card sys-alerts-cfg" id="dev-alerts-card" data-state="idle" hidden>
@@ -3184,7 +3186,6 @@
           <button class="btn btn-primary" id="dev-al-save" type="button">Save device alerts</button>
           <span class="muted" id="dev-al-msg" role="status" aria-live="polite"></span>
         </div>
-        <p class="muted bl-note bl-note-sm alerts-note">Device alerts use the notification channels above (they need "Send external notifications") but not its minimum severity. At most 10 detection alerts per hour; the same finding is announced once a day unless it gets worse. "Mark as expected" on a finding stops its alerts.</p>
       </div>
 
       <div class="card card-wide svc-card trip-hist-card sys-alerts-cfg sys-atypes-card" id="sys-atypes-card" data-state="idle">
@@ -3212,13 +3213,13 @@
             <tbody id="sys-atypes-body"><tr><td colspan="3" class="empty">Loading &hellip;</td></tr></tbody>
           </table>
         </div>
-        <p class="muted bl-note bl-note-sm alerts-note"><b>Push + dashboard</b>: the alert opens in the bell and here and is pushed through the channels above (alerts under the minimum severity are not pushed). <b>Dashboard only</b>: it opens in the bell and here, without a push. <b>Off</b>: the router does not raise it at all; an open one closes without a push. Some safety alerts can be kept off the phone but not switched off. Installed plugins add their own alerts; a plugin's alerts are listed while it is installed and enabled. The checks run every 30 seconds.</p>
       </div>
       </div>
       </div>
 
       <!-- ── Pane: Maintenance ──────────────────────────────────────────── -->
       <div class="fw-pane" data-sys-pane="maintenance" hidden>
+      <div class="tw-help-slot" data-help="system/maintenance"></div>
       <div class="card-grid">
         <div class="card card-wide upd-card" id="sys-updates-card" data-state="idle">
           <div class="card-head upd-head">
@@ -3290,6 +3291,7 @@
 
       <!-- ── Pane: Plugins ─────────────────────────────────────────────── -->
       <div class="fw-pane" data-sys-pane="plugins" hidden>
+      <div class="tw-help-slot" data-help="system/plugins"></div>
       <div class="card plugins-manager" id="plugins-card">
         <div class="card-head plugins-head plugins-head-installed">
           <h2>Installed Plugins</h2>
@@ -3464,6 +3466,7 @@
 
       <!-- ── Pane: Backups (create + unified list) ─────────────────────── -->
       <div class="fw-pane" data-bk-pane="archives">
+        <div class="tw-help-slot" data-help="backups/archives"></div>
         <div class="card bk-card" id="bk-create-card">
           <div class="card-head">
             <h2>Create a backup</h2>
@@ -3503,6 +3506,7 @@
 
       <!-- ── Pane: Schedule & copies ───────────────────────────────────── -->
       <div class="fw-pane" data-bk-pane="schedule" hidden>
+        <div class="tw-help-slot" data-help="backups/schedule"></div>
         <div class="bk-grid">
           <div class="card bk-card" id="bk-sched-card">
             <div class="card-head">
@@ -3532,7 +3536,6 @@
                 </div>
                 <label class="fw-switch"><input type="checkbox" id="bk-usb-after" aria-labelledby="bk-usb-after-label"><span class="fw-switch-slider"></span></label>
               </div>
-              <p class="bl-note bl-note-sm bk-tip">Scheduled runs never overlap a manual one. If the router is off at that time, the backup runs once shortly after it starts again. A failed run opens an incident (and sends an alert, if alerts are set up).</p>
             </div>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-sched-status" id="bk-sched-status" aria-live="polite"></span>
@@ -3599,6 +3602,7 @@
 
       <!-- ── Pane: Restore ─────────────────────────────────────────────── -->
       <div class="fw-pane" data-bk-pane="restore" hidden>
+        <div class="tw-help-slot" data-help="backups/restore"></div>
         <div class="card bk-card" id="bk-upload-card">
           <div class="card-head">
             <h2>Upload a backup</h2>
@@ -3656,6 +3660,7 @@
 
       <!-- ── Pane: Settings ────────────────────────────────────────────── -->
       <div class="fw-pane" data-bk-pane="settings" hidden>
+        <div class="tw-help-slot" data-help="backups/settings"></div>
         <div class="bk-grid">
           <div class="card bk-card" id="bk-stale-card">
             <div class="card-head">
@@ -3667,7 +3672,6 @@
                 <label class="fw-field"><span>Warn when the newest backup is older than (days)</span>
                   <input type="number" id="bk-stale-days" min="1" max="90" step="1" value="8"></label>
               </div>
-              <p class="bl-note bl-note-sm bk-tip">The sidebar badge, the Overview backup tile and the incident check all use this one value. A failed backup raises an incident right away, whatever its age.</p>
             </div>
             <div class="card-toolbar bk-foot">
               <span class="muted bk-hint" id="bk-stale-status"></span>
@@ -3710,7 +3714,6 @@
         </div>
       </div>
 
-      <p class="muted bl-note bk-about"><b>About this page.</b> A backup is one root-only archive of the router's configuration (network, DHCP, DNS, firewall, VPN, security sensors, dashboard and its state) plus package lists and a firewall dump, kept in <code>/var/lib/tuxwall/backups/system</code>; databases, logs and caches are not included. Automatic backups follow the schedule and keep 7 daily, 4 weekly and 3 monthly copies (pinned and the newest are never pruned); every archive carries SHA256SUMS so it can be verified. With a passphrase, downloads and USB copies are encrypted (GnuPG AES-256) — keep one copy off this machine. Sanitized exports strip secrets so a config can be shared safely.</p>
       <div class="bk-msg" id="bk-sys-msg" hidden></div>
     </section>
 
@@ -3724,6 +3727,7 @@
         </div>
         <img class="page-hero-art" src="/css/heroes/logs.webp" alt="" loading="lazy" decoding="async">
       </div>
+      <div class="tw-help-slot" data-help="logs"></div>
       <div class="card log-card">
         <div class="card-head log-head">
           <span class="log-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h10M7 12h7M7 16h4"/></svg></span>
@@ -3782,6 +3786,7 @@
 
       <!-- ── Pane: Appearance ────────────────────────────────────────── -->
       <div class="fw-pane" data-settings-pane="appearance">
+      <div class="tw-help-slot" data-help="settings/appearance"></div>
       <div class="card">
         <div class="card-head">
           <h2>Theme</h2>
@@ -3811,6 +3816,7 @@
 
       <!-- ── Pane: Avatar ───────────────────────────────────────────── -->
       <div class="fw-pane" data-settings-pane="avatar" hidden>
+      <div class="tw-help-slot" data-help="settings/avatar"></div>
       <div class="card avatar-card">
         <div class="card-head">
           <h2>Your avatar</h2>
@@ -3836,6 +3842,7 @@
 
       <!-- ── Pane: Map ────────────────────────────────────────────── -->
       <div class="fw-pane" data-settings-pane="map" hidden>
+        <div class="tw-help-slot" data-help="settings/map"></div>
 
       <div class="card">
         <div class="card-head">
@@ -3857,6 +3864,7 @@
 
       <!-- ── Pane: Users ──────────────────────────────────────────── -->
       <div class="fw-pane" data-settings-pane="users" hidden>
+      <div class="tw-help-slot" data-help="settings/users"></div>
       <div class="card" id="users-card" hidden>
         <div class="card-head">
           <h2>User Manager</h2>
@@ -3883,6 +3891,7 @@
 
       <!-- ── Pane: Security ────────────────────────────────────────── -->
       <div class="fw-pane" data-settings-pane="security" hidden>
+      <div class="tw-help-slot" data-help="settings/security"></div>
       <div class="card" id="totp-card" hidden>
         <div class="card-head">
           <h2>Two-Factor Authentication</h2>
@@ -3974,6 +3983,7 @@
 
     <!-- ===== AI Assistant ===== -->
     <section id="view-ai" class="view" hidden>
+      <div class="tw-help-slot" data-help="ai"></div>
       <div class="ai-chat-layout">
 
         <!-- Sidebar panel: model + controls -->
@@ -4226,6 +4236,7 @@
 <script src="/scripts/interfaces.js?v=202612071905"></script>
 <script src="/scripts/firewall-plus.js?v=202612051347"></script>
 <script src="/scripts/ai-panel.js?v=202612051347"></script>
+<script src="/scripts/help-notes.js?v=202612101200"></script>
 <script src="/scripts/ai-models.js?v=202612051347"></script>
 <script src="/scripts/buttons.js?v=202612051517"></script>
 <!-- IP hover card (global, positioned by JS) -->

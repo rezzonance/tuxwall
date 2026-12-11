@@ -26828,6 +26828,16 @@ def build_plugin_catalog():
     return out
 
 
+def _plugin_help(manifest):
+    """plugin.json "help" (3.5.3): the help note shown in the plugin's settings dialog - plain strings only."""
+    h = manifest.get("help")
+    if not isinstance(h, dict) or not isinstance(h.get("summary"), str) or not h["summary"].strip():
+        return None
+    pts = [p[:400] for p in (h.get("points") or []) if isinstance(p, str) and p.strip()][:6]
+    ask = h.get("ask") if isinstance(h.get("ask"), str) else ""
+    return {"summary": h["summary"][:300], "points": pts, "ask": ask[:300]}
+
+
 def list_plugins(include_config=False):
     out = []
     for pid in _plugin_ids():
@@ -26846,6 +26856,7 @@ def list_plugins(include_config=False):
                 "api": manifest.get("api"),
                 "nav": manifest.get("nav") or {},
                 "settings": manifest.get("settings") or [],
+                "help": _plugin_help(manifest),
                 "enabled": bool(cfg.get("enabled", True)),
                 "web": os.path.isdir(os.path.join(PLUGINS_DIR, pid, "web")),
                 "error": "",

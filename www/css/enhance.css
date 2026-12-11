@@ -595,17 +595,16 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
 
 /* --- Notes: compact size of the one note component (.bl-note) ----------- */
 .bl-note.bl-note-sm { padding: 8px 12px 8px 16px; line-height: 1.6; }
-.bl-note.bw-hint { margin: 18px 0 0; }
 
-/* The boxed info note (.vl-info, .if-vl-info) takes the .bl-note look; its
+/* The boxed info note (.vl-info) takes the .bl-note look; its
    own size and text colour stay (readability, no height change). */
-.vl-info, .if-vl-info {
+.vl-info {
   position: relative;
   background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 9%, transparent) 0%, color-mix(in srgb, var(--accent) 4%, transparent) 100%);
   border: 1px solid color-mix(in srgb, var(--accent) 16%, transparent);
   box-shadow: 0 0 20px color-mix(in srgb, var(--accent) 6%, transparent), inset 0 1px 0 rgba(255, 255, 255, .03);
 }
-.vl-info::before, .if-vl-info::before {
+.vl-info::before {
   content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
   border-radius: 0 3px 3px 0;
   background: linear-gradient(180deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 30%, transparent) 100%);
@@ -852,9 +851,7 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
   #sqm-mode .sqm-short { display: inline; }
   #sqm-card .sqm-form input[type="number"] { flex-basis: 90px; }
 }
-/* the pane's one note sits under the card grid, where the interface-rates hint (about the other panes) would be */
 .bl-note.sqm-t-note { margin: 18px 0 0; font-size: 11px; line-height: 1.5; }
-#view-bandwidth .fw-pane[data-bw-pane="shaping"]:not([hidden]) ~ .bw-hint { display: none; }
 /* Ookla's CLI not installed: one compact line under the toolbar, with the command + Copy */
 #sqm-card .sqm-form .sqm-engine-hint { flex: 1 1 100%; order: 9; margin: -2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
 #sqm-card .sqm-form .sqm-engine-hint[hidden] { display: none; }

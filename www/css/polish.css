@@ -1323,7 +1323,6 @@ body.light-theme .topbar {
 #view-backups .bk-card { display: flex; flex-direction: column; }
 #view-backups .bk-grid > .bk-card { align-self: stretch; }
 #view-backups .bk-card > .bk-foot { margin-top: auto; }
-#view-backups .bl-note.bk-about { margin: 18px 0 0; }
 #view-backups .bk-form > .bl-note.bk-tip { margin: 12px 0 0; }
 #view-backups .card > .bl-note.bk-tip { margin: 0 14px 14px; }
 #view-backups .bl-note.bk-tip code { font-size: 11px; }

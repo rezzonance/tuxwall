@@ -434,6 +434,8 @@ Install and update plugins from **System → Plugins → Available Plugins**, or
 
 Third-party plugins can be installed from any public GitHub folder containing `plugin.json`, `main.py` and an optional `web/` directory. Browse the [bundled plugin source](plugins) for working examples of the worker contract.
 
+Every dashboard page, subtab and plugin pane starts with a one-line help note (what the page is for, key points on demand, "Ask AI" for admins; since 3.5.3). A plugin page adds its own with `api.helpNote({ id, summary, points, askText })` from `mount(root, api)` (or `window.twHelpNote`), feature-detected so it still loads on older cores; a plugin without a page describes itself with `"help": {"summary", "points", "ask"}` in `plugin.json`, shown in its settings dialog. `tools/help_notes_check.py` checks the bundled plugins.
+
 A plugin that raises alerts (`"alerts": true`, an `incidents` action returning `{"key", "severity", "title", "detail"}` items) can list the kinds of alert it raises in `plugin.json` so they appear under **System → Alerts → Alert types**, where the admin picks *Push + dashboard*, *Dashboard only* or *Off* per type (TuxWall 3.4.3+; older versions ignore the list):
 
 ```json
