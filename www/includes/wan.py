@@ -18,6 +18,10 @@ deliberate, visible change:
   wan_info()                 default-route device, its addresses and gateways
   role_device()              only the interfaces.json WAN role (wan_watch)
 
+Modules that read the routes through their own runner hand the readings to the
+parsing rules here (route_gateways, first_route_device, text_route_device,
+text_route_via_dev; step 3a-2).
+
 The API for later (multi-WAN failover, PPPoE) sits on top and returns the
 single WAN, exactly as now:
 
@@ -214,6 +218,45 @@ def default_route_iface():
     except Exception:
         pass
     return ""
+
+
+# ── reading the default routes: the parsing rules (3a-2) ──────────────────────
+# Modules that read the routes through their own runner (their tests inject the
+# readings: quarantine env, ddns ip_json, fw_guard run, ipv6_takeover env.text) keep
+# their read and hand the result here, so the rules live in one place.
+
+def route_gateways(routes, nexthops=True):
+    """Gateways of parsed `ip -j route show default` entries, in order; with
+    nexthops also those of multipath routes (QUIRK: community reads without)."""
+    out = []
+    for r in routes or []:              # like the callers: an entry that is no object raises
+        if r.get("gateway"):
+            out.append(r["gateway"])
+        if nexthops:
+            for nh in r.get("nexthops") or []:
+                if (nh or {}).get("gateway"):
+                    out.append(nh["gateway"])
+    return out
+
+
+def first_route_device(routes):
+    """The device of the first parsed default route that names one, or ""."""
+    for r in routes or []:
+        if isinstance(r, dict) and r.get("dev"):
+            return r["dev"]
+    return ""
+
+
+def text_route_device(text):
+    """The device in `ip route show default` text (" dev <name>"), or ""."""
+    m = re.search(r" dev (\S+)", text or "")
+    return m.group(1) if m else ""
+
+
+def text_route_via_dev(text):
+    """(gateway, device) of the first "via <gw> dev <dev>" in route text, or (None, None)."""
+    m = re.search(r"via (\S+) dev (\S+)", text or "")
+    return (m.group(1), m.group(2)) if m else (None, None)
 
 
 def role_device():

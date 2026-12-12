@@ -65,6 +65,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import ipv6_pd as V  # noqa: E402
+import wan as _wan  # noqa: E402  the WAN parsing rules (3.6.0 step 3a-2)
 
 BASE = "/var/lib/tuxwall/ipv6-takeover"
 STATE = V.TAKEOVER_STATE
@@ -1216,8 +1217,7 @@ def undo(env, user=""):
 
 def _gw6(env):
     t = env.text(["ip", "-6", "route", "show", "default"])
-    m = re.search(r"via (\S+) dev (\S+)", t)
-    return (m.group(1), m.group(2)) if m else (None, None)
+    return _wan.text_route_via_dev(t)
 
 
 def _v4(env):

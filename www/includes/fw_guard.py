@@ -19,6 +19,8 @@ import os
 import re
 import subprocess
 
+import wan as _wan          # the WAN parsing rules (3.6.0 step 3a-2)
+
 try:
     import canary_egress as _CE
 except ImportError:  # pragma: no cover
@@ -137,8 +139,7 @@ class Ctx:
         dev = ((self.topo.get("wan") or {}).get("device")) or ""
         if not dev:
             rc, out = self.run(["ip", "route", "show", "default"])
-            m = re.search(r" dev (\S+)", out or "")
-            dev = m.group(1) if m else ""
+            dev = _wan.text_route_device(out)
         self._wan = dev
         return dev
 

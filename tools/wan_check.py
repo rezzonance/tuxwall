@@ -6,9 +6,11 @@ Pure tests on fake readings (no ip command, no files outside a temp dir):
   the differences between them, which are pinned here on purpose (QUIRK):
   step 3b unifies them, and these checks then change deliberately;
 - the multi-WAN / PPPoE API on top returns the single WAN as today;
-- lint: outside wan.py no new code in www/includes asks `ip route show
-  default` or hard-codes the WAN name; the sites that still do (moved in step
-  3a-2) are listed in ALLOWED and must not grow.
+- the parsing rules for modules with their own runner (3a-2);
+- lint: outside wan.py no new code in www/includes reads `ip route show
+  default` or hard-codes the WAN name; the sites that still read (their own
+  runner: DELEGATES) must leave the parsing to wan.py, the rest only show
+  the text (DISPLAY) or are separate services (LATER, step 3a-3).
 """
 import ast
 import json
@@ -155,6 +157,29 @@ def t_info(tmp):
     check(wan.wan_info()["ifname"] == "", "wan_info: nothing -> empty fields")
 
 
+def t_parsing():
+    routes = [{"dst": "default", "gateway": "192.0.2.1", "dev": "wan0"},
+              {"dst": "default", "nexthops": [{"gateway": "198.51.100.1", "dev": "wan1"}, {"dev": "wan2"}, None]},
+              {"dst": "default", "dev": "ppp0"}]
+    check(wan.route_gateways(routes) == ["192.0.2.1", "198.51.100.1"], "route_gateways: route + multipath next-hops")
+    check(wan.route_gateways(routes, nexthops=False) == ["192.0.2.1"],
+          "QUIRK route_gateways: community reads without next-hops (quarantine with) (3b)")
+    try:
+        wan.route_gateways(["junk"])
+        check(False, "route_gateways: an entry that is no object raises, like the callers' r.get()")
+    except AttributeError:
+        check(True, "route_gateways: an entry that is no object raises, like the callers' r.get()")
+    check(wan.first_route_device([{"dst": "default"}, "x", {"dev": "wan1"}]) == "wan1",
+          "first_route_device: the first entry that names a device (non-objects skipped, like ddns)")
+    check(wan.first_route_device([]) == "" and wan.first_route_device(None) == "", "first_route_device: none -> ''")
+    check(wan.text_route_device("default via 192.0.2.1 dev wan0 proto dhcp") == "wan0", "text_route_device")
+    check(wan.text_route_device("") == "" and wan.text_route_device(None) == "", "text_route_device: none -> ''")
+    check(wan.text_route_device("default dev\twan0") == "",
+          "QUIRK text_route_device: ' dev ' with a space only (detect_wan_iface splits, no_config allows any space) (3b)")
+    check(wan.text_route_via_dev("default via fe80::1 dev wan0 proto ra") == ("fe80::1", "wan0"), "text_route_via_dev")
+    check(wan.text_route_via_dev("default dev ppp0") == (None, None), "text_route_via_dev: no gateway -> (None, None)")
+
+
 def t_api(tmp):
     txt = "default via 192.0.2.1 dev wan0 proto dhcp\n"
     setup(tmp, answers={ROUTE_TXT: txt})
@@ -169,22 +194,30 @@ def t_api(tmp):
     check(wan.wan_interfaces() == [] and wan.primary_wan() == "" and not wan.is_wan("wan0"), "no WAN -> empty")
 
 
-# The sites that still find the WAN themselves (step 3a-2 moves them into wan.py): (file, function).
-ALLOWED = {
-    ("api_server.py", "_af_section_system"),           # agent facts: prints the raw route text
+# Sites that still READ the default routes themselves, through their own runner (the tests
+# inject the readings there); the parsing rules are wan.py's - the lint checks they call it.
+DELEGATES = {
     ("community.py", "_community_never_ban_ips"),      # gateways of every default route (never ban them)
-    ("ddns.py", "wan_iface"),                          # its own env (tests inject the readings)
-    ("devicewatch.py", "default_route_devs"),          # separate service (3a-3)
-    ("fw_guard.py", "wan"),
-    ("ipv6_takeover.py", "_gw6"),
-    ("ipv6_takeover.py", "_v4"),
-    ("quarantine.py", "router_context"),
+    ("ddns.py", "wan_iface"),                          # ddns env ip_json
+    ("fw_guard.py", "wan"),                            # fw_guard run()
+    ("ipv6_takeover.py", "_gw6"),                      # takeover env.text
+    ("quarantine.py", "router_context"),               # quarantine env (_json_cmd)
 }
+# Sites that only SHOW the route text (no WAN decision).
+DISPLAY = {
+    ("api_server.py", "_af_section_system"),           # agent facts
+    ("ipv6_takeover.py", "_v4"),                       # the takeover probe report
+}
+# Not yet moved: separate service (step 3a-3).
+LATER = {
+    ("devicewatch.py", "default_route_devs"),
+}
+ALLOWED = DELEGATES | DISPLAY | LATER
 HARDCODED_OK = {("deception.py", "_honey_wan_iface"), ("sqm.py", "_sqm_wan")}    # QUIRK "enp5s0" fallbacks (3b)
 
 
 def t_lint():
-    found, names = set(), set()
+    found, names, calls = set(), set(), {}
     for fn in sorted(os.listdir(INC)):
         if not fn.endswith(".py") or fn == "wan.py":
             continue
@@ -201,6 +234,9 @@ def t_lint():
                     return n.name
             return "<module>"
         for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                calls[(fn, node.name)] = any(isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name)
+                                             and x.value.id in ("_wan", "wan") for x in ast.walk(node))
             if isinstance(node, (ast.List, ast.Tuple)):
                 vals = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
                 if "route" in vals and "default" in vals and vals.index("route") < vals.index("default"):
@@ -211,7 +247,9 @@ def t_lint():
         check(False, "lint: %s %s() asks for the default route itself - use wan.py" % site)
     for site in sorted(ALLOWED - found):
         check(False, "lint: %s %s() no longer asks - remove it from ALLOWED" % site)
-    check(found <= ALLOWED, "lint: no new default-route lookups outside wan.py (%d known, moved in 3a-2)" % len(found))
+    check(found <= ALLOWED, "lint: no new default-route reads outside wan.py (%d known)" % len(found))
+    for site in sorted(DELEGATES):
+        check(calls.get(site), "lint: %s %s() reads the routes and must leave the parsing to wan.py" % site)
     for site in sorted(names - HARDCODED_OK):
         check(False, "lint: %s %s() hard-codes 'enp5s0'" % site)
     check(names <= HARDCODED_OK, "lint: 'enp5s0' only in wan.py and the two pinned fallbacks")
@@ -223,6 +261,7 @@ def main():
         try:
             for t in (t_variants, t_ipv4, t_info, t_api):
                 t(tmp)
+            t_parsing()
         finally:
             wan.subprocess.run, wan._topology, wan.NETWORK_CONF = real_run, real_topo, real_conf
             wan.WG_WAN_IP["ip"] = ""

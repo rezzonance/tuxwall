@@ -25,6 +25,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import wan as _wan          # the WAN parsing rules (3.6.0 step 3a-2)
+
 _host = None
 
 
@@ -381,9 +383,8 @@ def _community_never_ban_ips():
         try:
             out = subprocess.run(["ip", "-j", fam, "route", "show", "default"],
                                  capture_output=True, text=True, timeout=5).stdout
-            for r in json.loads(out or "[]"):
-                if r.get("gateway"):
-                    ips.add(r["gateway"])
+            for gw in _wan.route_gateways(json.loads(out or "[]"), nexthops=False):
+                ips.add(gw)
         except Exception:
             pass
     try:

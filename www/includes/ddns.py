@@ -63,6 +63,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import wan as _wan          # the WAN parsing rules (3.6.0 step 3a-2)
+
 try:
     import fcntl
 except ImportError:            # pragma: no cover - Linux only
@@ -506,9 +508,9 @@ class Detector:
         if wan:
             return wan
         for fam in ("-4", "-6"):
-            for r in self.ip_json([fam, "route", "show", "default"]):
-                if isinstance(r, dict) and r.get("dev"):
-                    return str(r["dev"])
+            dev = _wan.first_route_device(self.ip_json([fam, "route", "show", "default"]))
+            if dev:
+                return str(dev)
         return ""
 
     def _addrs(self, fam, dev=None):

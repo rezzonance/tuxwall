@@ -64,6 +64,8 @@ import sys
 import tempfile
 import time
 
+import wan as _wan          # the WAN parsing rules (3.6.0 step 3a-2)
+
 sys.dont_write_bytecode = True
 
 TABLE = "tuxwall_quarantine"
@@ -299,14 +301,10 @@ def router_context(env, wan=None):
             if v:
                 ips.add(v)
     for fam in ("-4", "-6"):
-        for r in _json_cmd(env, [env.ip, fam, "-j", "route", "show", "default"]):
-            g = norm_ip(r.get("gateway"))
+        for gw in _wan.route_gateways(_json_cmd(env, [env.ip, fam, "-j", "route", "show", "default"])):
+            g = norm_ip(gw)
             if g:
                 gws.add(g)
-            for nh in r.get("nexthops") or []:
-                g = norm_ip((nh or {}).get("gateway"))
-                if g:
-                    gws.add(g)
     for n in _json_cmd(env, [env.ip, "-j", "neigh", "show"]):
         ip, mac = norm_ip(n.get("dst")), norm_mac(n.get("lladdr"))
         if ip and mac:

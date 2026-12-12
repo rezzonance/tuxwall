@@ -896,6 +896,8 @@ MUTANTS = (
      "def detect_wan_iface(", "def detect_wan_iface_gone("),
     ("wan: the system view's WAN info is gone", "/api/system", "wan.py",
      "def wan_info(", "def wan_info_gone("),
+    ("wan: the parsing rule fw_guard uses is gone (3a-2)", "/api/firewall", "wan.py",
+     "def text_route_device(", "def text_route_device_gone("),
     ("agent proxy: a Handler method from AgentProxy is gone", "/api/security/tripwire/recovery", "agent_proxy.py",
      "    def _tripwire_recovery_preview(self, identity):", "    def _tripwire_recovery_preview_gone(self, identity):"),
 )
