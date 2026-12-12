@@ -228,55 +228,55 @@ def t_api():
     mod = load("api_server_canary_libs", os.path.join(ROOT, "www", "includes", "api_server.py"))
     tmp = tempfile.mkdtemp(prefix="canary-libs-api-")
     try:
-        mod.CANARY_LIBS_FILE = os.path.join(tmp, "canary-libs.json")
-        mod._CANARY_LIBS_STATE["data"] = None
-        mod._canary_libs_installed = lambda: True
+        mod._dec.CANARY_LIBS_FILE = os.path.join(tmp, "canary-libs.json")
+        mod._dec._CANARY_LIBS_STATE["data"] = None
+        mod._dec._canary_libs_installed = lambda: True
         started = []
-        mod._canary_libs_start = lambda kind, target, args=(), extra=None: started.append(kind) or True
-        mod._canary_service_active = lambda: True
-        check(mod._canary_libs_conditions() == {} and started == ["check"], "never checked: weekly check started")
+        mod._dec._canary_libs_start = lambda kind, target, args=(), extra=None: started.append(kind) or True
+        mod._dec._canary_service_active = lambda: True
+        check(mod._dec._canary_libs_conditions() == {} and started == ["check"], "never checked: weekly check started")
         r = L.check(venv=fake_venv(tmp, PKGS), conf=CONF, fetch=Fetch(), now=NOW)
         r["checked_at"] = int(time.time())
-        mod._canary_libs_save(result=r, attempted_at=int(time.time()))
+        mod._dec._canary_libs_save(result=r, attempted_at=int(time.time()))
         started.clear()
-        inc = mod._canary_libs_conditions()
+        inc = mod._dec._canary_libs_conditions()
         check(started == [] and inc.get("canary:libs", ("",))[0] == "warning", "fresh result: incident, no new check")
-        mod._canary_service_active = lambda: False
-        check(mod._canary_libs_conditions() == {}, "canary not running: no incident")
-        mod._CANARY_LIBS_STATE["data"] = None
-        check(mod._canary_libs_load().get("result", {}).get("updatable") == r["updatable"], "state persisted")
-        st = mod.canary_libs_status()
+        mod._dec._canary_service_active = lambda: False
+        check(mod._dec._canary_libs_conditions() == {}, "canary not running: no incident")
+        mod._dec._CANARY_LIBS_STATE["data"] = None
+        check(mod._dec._canary_libs_load().get("result", {}).get("updatable") == r["updatable"], "state persisted")
+        st = mod._dec.canary_libs_status()
         check(st["installed"] and st["updatable"] == r["updatable"] and "/opt" not in json.dumps(st),
               "status for the card (no paths)")
-        mod.CANARY_LIBS_HELPER = __file__
-        code, res = mod.canary_libs_update_post({}, "admin1")
+        mod._dec.CANARY_LIBS_HELPER = __file__
+        code, res = mod._dec.canary_libs_update_post({}, "admin1")
         check(code == 400, "update without confirm refused")
-        code, res = mod.canary_libs_update_post({"confirm": True}, "admin1")
+        code, res = mod._dec.canary_libs_update_post({"confirm": True}, "admin1")
         check(code == 202 and res["specs"] == r["updatable"] and started == ["update"],
               "update started with the plan (%r %r %r)" % (code, res, started))
-        mod._canary_libs_save(result=dict(r, checked_at=int(time.time()) - 2 * DAY))
-        code, res = mod.canary_libs_update_post({"confirm": True}, "admin1")
+        mod._dec._canary_libs_save(result=dict(r, checked_at=int(time.time()) - 2 * DAY))
+        code, res = mod._dec.canary_libs_update_post({"confirm": True}, "admin1")
         check(code == 409 and "Check now" in res["error"], "stale plan refused")
-        mod._canary_libs_save(result=dict(r, updatable=[]))
-        code, res = mod.canary_libs_update_post({"confirm": True}, "admin1")
+        mod._dec._canary_libs_save(result=dict(r, updatable=[]))
+        code, res = mod._dec.canary_libs_update_post({"confirm": True}, "admin1")
         check(code == 409, "nothing updatable refused")
-        mod._canary_libs_start = lambda *a, **k: False
-        mod._canary_libs_save(result=r)
-        check(mod.canary_libs_update_post({"confirm": True}, "admin1")[0] == 409, "second job refused")
-        ok, msg, _ = mod._canary_libs_parse(0, 'canary-libs: done\nRESULT {"ok": true, "specs": ["a==1"]}')
+        mod._dec._canary_libs_start = lambda *a, **k: False
+        mod._dec._canary_libs_save(result=r)
+        check(mod._dec.canary_libs_update_post({"confirm": True}, "admin1")[0] == 409, "second job refused")
+        ok, msg, _ = mod._dec._canary_libs_parse(0, 'canary-libs: done\nRESULT {"ok": true, "specs": ["a==1"]}')
         check(ok and "a==1" in msg, "parse: updated")
-        ok, msg, _ = mod._canary_libs_parse(1, 'RESULT {"ok": false, "error": "test copy: no ssh event"}')
+        ok, msg, _ = mod._dec._canary_libs_parse(1, 'RESULT {"ok": false, "error": "test copy: no ssh event"}')
         check(not ok and "nothing changed" in msg, "parse: failed before apply")
-        ok, msg, res = mod._canary_libs_parse(2, 'RESULT {"ok": false, "error": "x", "rolled_back": true}')
+        ok, msg, res = mod._dec._canary_libs_parse(2, 'RESULT {"ok": false, "error": "x", "rolled_back": true}')
         check(not ok and "rolled back" in msg and res["rolled_back"], "parse: rolled back")
-        ok, msg, _ = mod._canary_libs_parse(3, 'RESULT {"ok": false, "error": "x", "backup": "/opt/b"}')
+        ok, msg, _ = mod._dec._canary_libs_parse(3, 'RESULT {"ok": false, "error": "x", "backup": "/opt/b"}')
         check(not ok and "ROLLBACK FAILED" in msg, "parse: rollback failed")
-        check(not mod._canary_libs_parse(None, "")[0], "parse: timeout")
-        mod.CANARY_LIBS_SYSTEMD_RUN = "/bin/sh"
-        cmd = mod._canary_libs_cmd(["a==1"])
+        check(not mod._dec._canary_libs_parse(None, "")[0], "parse: timeout")
+        mod._dec.CANARY_LIBS_SYSTEMD_RUN = "/bin/sh"
+        cmd = mod._dec._canary_libs_cmd(["a==1"])
         if os.path.isdir("/run/systemd/system"):
             check(cmd[:4] == ["/bin/sh", "--wait", "--pipe", "--collect"] and "--unit=tuxwall-canary-libs" in cmd
-                  and cmd[-2:] == [mod.CANARY_LIBS_HELPER, "a==1"], "helper runs via systemd-run (outside the sandbox)")
+                  and cmd[-2:] == [mod._dec.CANARY_LIBS_HELPER, "a==1"], "helper runs via systemd-run (outside the sandbox)")
         import inspect
         src = inspect.getsource(mod._incident_conditions)
         check("_canary_libs_conditions()" in src, "incident monitor schedules the check")

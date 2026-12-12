@@ -141,11 +141,11 @@ A._csfw = FakeCsfw
 LIVE = {"lan": [ipaddress.ip_network(n) for n in ("192.168.1.0/24", "2001:db8:aa::/64", "127.0.0.0/8")],
         "own": {"192.168.1.1", "2001:db8:aa::1", "203.0.113.7", "127.0.0.1"},
         "infra": frozenset({"192.0.2.53", "203.0.113.7"}), "wan": ["203.0.113.7"]}
-A._honey_lan_nets = lambda: LIVE["lan"]
+A._dec._honey_lan_nets = lambda: LIVE["lan"]
 A._recent_wan_ips = lambda: list(LIVE["wan"])
-A._honey_wan_ip = lambda: LIVE["wan"][0]
-A._honey_wan6 = lambda: None
-A._deception_never_ban_ips = lambda: LIVE["infra"]
+A._dec._honey_wan_ip = lambda: LIVE["wan"][0]
+A._dec._honey_wan6 = lambda: None
+A._dec._deception_never_ban_ips = lambda: LIVE["infra"]
 _real_lockout_live = A._allowlist_lockout_live
 
 
@@ -323,13 +323,13 @@ def t_cache_and_guard():
     with A._ALLOWLIST_CACHE_LOCK:
         A._ALLOWLIST_CACHE.update(ts=time.time(), nets=nets, refreshing=False, ok=True)
     FAKE.calls.clear()
-    check(A._deception_guard("203.0.113.9") == "CrowdSec allowlist testlist", "guard: allowlist reason")
-    check(A._deception_guard("2001:db8:1::77") == "CrowdSec allowlist testlist", "guard: v6 allowlist")
-    check(A._deception_guard("198.51.100.9") == "non-global address", "guard: expired entry not used")
+    check(A._dec._deception_guard("203.0.113.9") == "CrowdSec allowlist testlist", "guard: allowlist reason")
+    check(A._dec._deception_guard("2001:db8:1::77") == "CrowdSec allowlist testlist", "guard: v6 allowlist")
+    check(A._dec._deception_guard("198.51.100.9") == "non-global address", "guard: expired entry not used")
     check(not FAKE.calls, "fresh cache: no cscli call on the hot path")
-    ok, err = A._deception_cscli_ban("203.0.113.9", "8760h", "test")
+    ok, err = A._dec._deception_cscli_ban("203.0.113.9", "8760h", "test")
     check(not ok and "allowlist testlist" in err and not FAKE.calls, "deception ban refused, no cscli")
-    r = A._spawn_report("203.0.113.9", "x", "honeypot", "scan")
+    r = A._dec._spawn_report("203.0.113.9", "x", "honeypot", "scan")
     check(isinstance(r, dict) and not r.get("ok") and "allowlist" in r.get("reason", ""),
           "report refused for an allowlisted IP")
 

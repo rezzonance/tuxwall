@@ -167,7 +167,7 @@ TMP = H.scratch
 P_HITS = os.path.join(TMP, "sec-hits.json")
 M.UFW_LOG = os.path.join(TMP, "ufw.log")
 M.SURICATA_EVE_LOG = os.path.join(TMP, "eve.json")
-M.CANARY_LOG = os.path.join(TMP, "opencanary.log")
+M._dec.CANARY_LOG = os.path.join(TMP, "opencanary.log")
 T0 = float((int(time.time()) // 3600) * 3600 - 7200)   # an hour boundary 2 h ago - relative to the
 #   real clock: SecurityMonitor.record() and the 24 h minute window use time.time() (a fixed date failed a day later)
 
@@ -328,7 +328,7 @@ M.SEC_HITS_TAIL_MAX = real_max
 # tick: eve + canary + nft deltas
 with open(M.SURICATA_EVE_LOG, "w") as f:
     f.write("")
-with open(M.CANARY_LOG, "w") as f:
+with open(M._dec.CANARY_LOG, "w") as f:
     f.write("")
 h = fresh()
 nft_vals = iter([100, 160])
@@ -338,7 +338,7 @@ ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(T0 + 3)) + time.strftime(
 with open(M.SURICATA_EVE_LOG, "a") as f:
     f.write('{"timestamp":"%s","event_type":"alert","src_ip":"198.51.100.3","dest_ip":"192.168.50.2"}\n' % ts)
     f.write('{"timestamp":"%s","event_type":"dns"}\n' % ts)
-with open(M.CANARY_LOG, "a") as f:
+with open(M._dec.CANARY_LOG, "a") as f:
     f.write('{"src_host":"198.51.100.5","logtype":2000,"local_time_adjusted":"%s"}\n'
             % time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(T0 + 4)))
 h.tick(now=T0 + 9)

@@ -41,10 +41,11 @@ for name in (
     "_crowdsec_active_decisions",
     "_fetch_crowdsec_active_decisions",
     "report_ban_to_org",
-    "_honey_ban",
 ):
     assert callable(getattr(mod, name, None)), \
         f"{name} is missing or not callable"
+# moved out of api_server.py (3.6.0 split): reached through the module api_server imports
+assert callable(getattr(mod._dec, "_honey_ban", None)), "deception._honey_ban is missing or not callable"
 
 # --- Pure helpers must behave ---------------------------------------------
 assert mod.report_category_for("rdp probe", "") == "rdp"

@@ -149,12 +149,12 @@ A.build_system = lambda: {
                                                                          "2001:db8::3"],
             "gateway4": "192.0.2.254", "gateway6": "fe80::1"},
     "interfaces": [{"name": "lan0"}] * 10, "history": [[1, 2]] * 100}
-A.build_honeypot = lambda: {"ok": True, "conf": {"enabled": True},
+A._dec.build_honeypot = lambda: {"ok": True, "conf": {"enabled": True},
                             "state": {"listening": True, "active_count": 3, "sources_24h": 17,
                                       "stats": {"total": 99, "unique": 40, "banned": 12},
                                       "log": ["[10:00:%02d] line %d" % (i, i) for i in range(20)],
                                       "started_at": NOW - 999}}
-A.build_canary = lambda: {"ok": True, "active": True, "events_24h": 55, "sources_24h": 21, "creds_24h": 4,
+A._dec.build_canary = lambda: {"ok": True, "active": True, "events_24h": 55, "sources_24h": 21, "creds_24h": 4,
                           "bans_active": 300, "events": [{"src": "203.0.113.9"}] * 25}
 TRIP = {"value": {"ok": True, "mode": "medium", "enabled": True, "tripped": False, "trip_mode": "high",
                   "since": NOW - 86400 * 10, "reason": "old trip", "phase": "normal", "strength": "medium",

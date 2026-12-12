@@ -71,18 +71,18 @@ A.REPORT_QUEUE_FILE = os.path.join(TMP, "lib", "report-queue.json")
 A.REPORT_PAUSE_FILE = os.path.join(TMP, "lib", "report-queue.pause")
 A.RECENT_WAN_FILE = os.path.join(TMP, "lib", "recent-wan-ips.json")
 A.HONEY_CONF_FILE = os.path.join(TMP, "lib", "honeypot.json")
-A.CANARY_CONF = os.path.join(TMP, "opencanaryd", "opencanary.conf")
-A.CANARY_LOG = os.path.join(TMP, "opencanary", "opencanary.log")
+A._dec.CANARY_CONF = os.path.join(TMP, "opencanaryd", "opencanary.conf")
+A._dec.CANARY_LOG = os.path.join(TMP, "opencanary", "opencanary.log")
 A.COMMUNITY_AUTO_STATE = os.path.join(TMP, "etc", "community-auto.json")
 A.COMMUNITY_AUDIT_LOG = os.path.join(TMP, "log", "community-settings-audit.log")
 A.COMMUNITY_AUTO_ADDED = os.path.join(TMP, "lib", "community-auto-added.json")
 for d in ("etc", "lib", "opencanaryd", "opencanary"):
     os.makedirs(os.path.join(TMP, d), exist_ok=True)
 for name in ("REPORTING_CONF_FILE", "REPORT_QUEUE_FILE", "REPORT_PAUSE_FILE", "RECENT_WAN_FILE",
-             "HONEY_CONF_FILE",
-             "CANARY_CONF", "CANARY_LOG", "COMMUNITY_AUTO_STATE", "COMMUNITY_AUDIT_LOG",
-             "COMMUNITY_AUTO_ADDED"):
+             "HONEY_CONF_FILE", "COMMUNITY_AUTO_STATE", "COMMUNITY_AUDIT_LOG", "COMMUNITY_AUTO_ADDED"):
     assert getattr(A, name).startswith(TMP), name
+for name in ("CANARY_CONF", "CANARY_LOG"):         # deception.py (3.6.0 split)
+    assert getattr(A._dec, name).startswith(TMP), name
 
 # ── fixtures: the router (documentation / private ranges) ───────────────────
 WAN4 = "198.51.100.1"            # stands in for the WAN IPv4
@@ -177,7 +177,7 @@ class FakeRun:
 
 RUN = FakeRun()
 A.subprocess.run = RUN
-A._canary_libs_installed = lambda: False      # never the host's /opt/opencanary (tools/canary_libs_check.py)
+A._dec._canary_libs_installed = lambda: False      # never the host's /opt/opencanary (tools/canary_libs_check.py)
 # CrowdSec allowlists: none here (tools/allowlist_check.py covers them); a
 # never-stale empty cache keeps cscli out of the guard paths counted below.
 A._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), ok=True)
@@ -225,9 +225,9 @@ ROTATE = {"old": "old-key-" + "a" * 24, "new": "new-key-" + "b" * 24}
 
 
 A._report_http_post = fake_post
-A._honey_wan_ip = lambda: WAN4
-A._honey_wan6 = lambda: WAN6
-A._honey_wan_iface = lambda: "wan0"
+A._dec._honey_wan_ip = lambda: WAN4
+A._dec._honey_wan6 = lambda: WAN6
+A._dec._honey_wan_iface = lambda: "wan0"
 A._lan_subnets = lambda: [A.ipaddress.ip_network(n) for n in
                           ("192.168.1.0/24", "192.168.10.0/24", "192.168.2.0/24", "10.0.0.0/24",
                            "127.0.0.0/8")]
@@ -240,7 +240,7 @@ A.get_security_monitor = lambda: type("M", (), {"by_ip": {}})()
 A._invalidate_crowdsec_decisions_cache = lambda soft=False: None
 # interfaces.json is read from the real path by the LAN guard; harmless (read
 # only) but keep the fixture authoritative
-A._HONEY_LAN.update(ts=0.0, nets=None)
+A._dec._HONEY_LAN.update(ts=0.0, nets=None)
 _real_open = open
 
 
@@ -258,13 +258,13 @@ def reset_queue():
 
 
 def reset_honey():
-    with A.HONEY_APPLY_LOCK:
-        A.HONEY_STATE["active"].clear()
-        A.HONEY_STATE["per_ip"].clear()
-        A.HONEY_STATE["hits"].clear()
-        for k in A.HONEY_STATE["stats"]:
-            A.HONEY_STATE["stats"][k] = 0
-        A.HONEY_STATE["log"] = []
+    with A._dec.HONEY_APPLY_LOCK:
+        A._dec.HONEY_STATE["active"].clear()
+        A._dec.HONEY_STATE["per_ip"].clear()
+        A._dec.HONEY_STATE["hits"].clear()
+        for k in A._dec.HONEY_STATE["stats"]:
+            A._dec.HONEY_STATE["stats"][k] = 0
+        A._dec.HONEY_STATE["log"] = []
 
 
 # the queue worker must not run on its own during the tests: process by hand
@@ -274,7 +274,7 @@ A._report_worker_ensure = lambda: None
 # ── tests ────────────────────────────────────────────────────────────────────
 
 def t_ttl_map():
-    m = A.BoundedTTLMap(3, 10)
+    m = A._dec.BoundedTTLMap(3, 10)
     for i, k in enumerate("abcd"):
         m.set(k, i, now=100 + i)
     check(len(m) == 3 and m.get("a", now=104) is None and m.get("d", now=104) == 3, "LRU cap")
@@ -282,53 +282,53 @@ def t_ttl_map():
     m.set("d", 9, now=120)
     check(m.get("d", now=129) == 9 and m.get("d", now=131) is None, "rewrite refreshes the TTL")
     check(len(m.items(now=200)) == 0, "items() expires")
-    big = A.BoundedTTLMap(1000, 3600)
+    big = A._dec.BoundedTTLMap(1000, 3600)
     for i in range(50000):
         big.set("10.%d.%d.%d" % (i >> 16, (i >> 8) & 255, i & 255), i, now=1000)
     check(len(big) == 1000 and big.evicted == 49000, "never grows with the internet")
-    check(isinstance(A.CANARY_RECENT, A.BoundedTTLMap)
-          and isinstance(A.HONEY_STATE["hits"], A.BoundedTTLMap), "canary + honeypot maps bounded")
+    check(isinstance(A._dec.CANARY_RECENT, A._dec.BoundedTTLMap)
+          and isinstance(A._dec.HONEY_STATE["hits"], A._dec.BoundedTTLMap), "canary + honeypot maps bounded")
 
 
 def t_slots():
     reset_honey()
-    sids = [A._honey_admit(ATTACKER, 23) for _ in range(A.HONEY_MAX_PER_IP + 5)]
+    sids = [A._dec._honey_admit(ATTACKER, 23) for _ in range(A._dec.HONEY_MAX_PER_IP + 5)]
     ok = [s for s in sids if s is not None]
-    check(len(ok) == A.HONEY_MAX_PER_IP, "per-IP cap fires (%d)" % len(ok))
-    check(A.HONEY_STATE["per_ip"][ATTACKER] == A.HONEY_MAX_PER_IP, "per-IP counter")
-    ok2 = [A._honey_admit(ATTACKER, p) for p in (445, 3389, 5555)]
+    check(len(ok) == A._dec.HONEY_MAX_PER_IP, "per-IP cap fires (%d)" % len(ok))
+    check(A._dec.HONEY_STATE["per_ip"][ATTACKER] == A._dec.HONEY_MAX_PER_IP, "per-IP counter")
+    ok2 = [A._dec._honey_admit(ATTACKER, p) for p in (445, 3389, 5555)]
     check(ok2 == [None, None, None], "per-IP cap spans every port (was keyed (ip, port))")
-    check(A.HONEY_STATE["stats"]["dropped"] == 8, "drops counted")
-    A._honey_release(ok[0])
-    check(A._honey_admit(ATTACKER, 445) is not None, "released slot is reusable")
+    check(A._dec.HONEY_STATE["stats"]["dropped"] == 8, "drops counted")
+    A._dec._honey_release(ok[0])
+    check(A._dec._honey_admit(ATTACKER, 445) is not None, "released slot is reusable")
     reset_honey()
     n = 0
-    for i in range(A.HONEY_MAX_TOTAL + 20):
-        if A._honey_admit("45.95.%d.%d" % (i // 200, i % 200), 23) is not None:
+    for i in range(A._dec.HONEY_MAX_TOTAL + 20):
+        if A._dec._honey_admit("45.95.%d.%d" % (i // 200, i % 200), 23) is not None:
             n += 1
-    check(n == A.HONEY_MAX_TOTAL and len(A.HONEY_STATE["active"]) == A.HONEY_MAX_TOTAL,
+    check(n == A._dec.HONEY_MAX_TOTAL and len(A._dec.HONEY_STATE["active"]) == A._dec.HONEY_MAX_TOTAL,
           "total cap holds")
-    for sid in list(A.HONEY_STATE["active"]):
-        A._honey_release(sid)
-    check(not A.HONEY_STATE["active"] and not A.HONEY_STATE["per_ip"], "all released")
-    check(A._honey_release(999999) is None, "double release is harmless")
+    for sid in list(A._dec.HONEY_STATE["active"]):
+        A._dec._honey_release(sid)
+    check(not A._dec.HONEY_STATE["active"] and not A._dec.HONEY_STATE["per_ip"], "all released")
+    check(A._dec._honey_release(999999) is None, "double release is harmless")
 
 
 def t_threshold():
     reset_honey()
-    acts = [A._honey_count_hit(ATTACKER, 3)[1] for _ in range(6)]
+    acts = [A._dec._honey_count_hit(ATTACKER, 3)[1] for _ in range(6)]
     check(acts == [False, False, True, False, False, False], "threshold 3: acts once at 3")
-    acts = [A._honey_count_hit(ATTACKER2, 1)[1] for _ in range(3)]
+    acts = [A._dec._honey_count_hit(ATTACKER2, 1)[1] for _ in range(3)]
     check(acts == [True, False, False], "threshold 1: first hit")
     reset_honey()
     for _ in range(4):
-        A._honey_count_hit(ATTACKER, 5)
-    check(A._honey_count_hit(ATTACKER, 2)[1] is True, "lowered threshold: >= fires (== never would)")
+        A._dec._honey_count_hit(ATTACKER, 5)
+    check(A._dec._honey_count_hit(ATTACKER, 2)[1] is True, "lowered threshold: >= fires (== never would)")
     reset_honey()
-    A._honey_count_hit(ATTACKER, 1)
-    A._honey_unaction(ATTACKER)
-    check(A._honey_count_hit(ATTACKER, 1)[1] is True, "failed catch start retried")
-    check(A.HONEY_STATE["stats"]["unique"] == 1 and A.HONEY_STATE["stats"]["total"] == 2,
+    A._dec._honey_count_hit(ATTACKER, 1)
+    A._dec._honey_unaction(ATTACKER)
+    check(A._dec._honey_count_hit(ATTACKER, 1)[1] is True, "failed catch start retried")
+    check(A._dec.HONEY_STATE["stats"]["unique"] == 1 and A._dec.HONEY_STATE["stats"]["total"] == 2,
           "stats total/unique")
 
 
@@ -365,16 +365,16 @@ class FakeConn:
 
 def t_listener():
     reset_honey()
-    A._HONEY_CONF_CACHE.update(ts=time.time() + 3600,
+    A._dec._HONEY_CONF_CACHE.update(ts=time.time() + 3600,
                                conf={"enabled": True, "ports": [23], "auto_ban": True,
                                      "ban_threshold": 2, "max_hold": 10})
     catches, tarpits = [], []
-    real_catch, real_tarpit, real_sleep = A._honey_catch, A._honey_tarpit, A.time.sleep
-    A._honey_catch = lambda ip, port, auto: catches.append((ip, port, auto))
-    A._honey_tarpit = lambda conn, ip, port, sid=None, gen=None: (tarpits.append(sid),
-                                                                  A._honey_release(sid))
+    real_catch, real_tarpit, real_sleep = A._dec._honey_catch, A._dec._honey_tarpit, A.time.sleep
+    A._dec._honey_catch = lambda ip, port, auto: catches.append((ip, port, auto))
+    A._dec._honey_tarpit = lambda conn, ip, port, sid=None, gen=None: (tarpits.append(sid),
+                                                                  A._dec._honey_release(sid))
     A.time.sleep = lambda s: None
-    A.HONEY_ACCEPT_BACKOFF = 0
+    A._dec.HONEY_ACCEPT_BACKOFF = 0
     try:
         conns = [FakeConn() for _ in range(5)]
         lan = FakeConn()
@@ -383,10 +383,10 @@ def t_listener():
                   (lan, ("192.168.1.50", 3)), (conns[2], (ATTACKER, 4)),
                   OSError(103, "Software caused connection abort"), (conns[3], (ATTACKER2, 5))]
         sock = FakeListenSock(script)
-        A._honey_listener(sock, 23)
+        A._dec._honey_listener(sock, 23)
         check(sock.closed and not sock.script, "listener survives EMFILE/ENFILE/ECONNABORTED")
-        check(A.HONEY_STATE["stats"]["accept_errors"] == 3, "accept errors counted")
-        check(lan.closed and A.HONEY_STATE["stats"]["lan_guard"] == 1, "LAN source closed + counted")
+        check(A._dec.HONEY_STATE["stats"]["accept_errors"] == 3, "accept errors counted")
+        check(lan.closed and A._dec.HONEY_STATE["stats"]["lan_guard"] == 1, "LAN source closed + counted")
         check(len(tarpits) == 4, "four sources trapped")
         check(catches == [(ATTACKER, 23, True)], "threshold 2 -> exactly one catch")
         # thread start failure: slot released, connection closed
@@ -399,39 +399,39 @@ def t_listener():
         try:
             c = FakeConn()
             reset_honey()
-            A._honey_listener(FakeListenSock([(c, (ATTACKER, 9))]), 23)
+            A._dec._honey_listener(FakeListenSock([(c, (ATTACKER, 9))]), 23)
         finally:
             A.threading.Thread = real_thread
-        check(c.closed and not A.HONEY_STATE["active"] and not A.HONEY_STATE["per_ip"],
+        check(c.closed and not A._dec.HONEY_STATE["active"] and not A._dec.HONEY_STATE["per_ip"],
               "thread-start failure: slot released, connection closed")
-        check(A.HONEY_STATE["stats"]["thread_errors"] == 1, "thread error counted")
+        check(A._dec.HONEY_STATE["stats"]["thread_errors"] == 1, "thread error counted")
         # over capacity still counts toward the threshold (never skipped)
         reset_honey()
-        A._HONEY_CONF_CACHE["conf"]["ban_threshold"] = 3
-        for _ in range(A.HONEY_MAX_PER_IP):
-            A._honey_admit(ATTACKER, 23)
+        A._dec._HONEY_CONF_CACHE["conf"]["ban_threshold"] = 3
+        for _ in range(A._dec.HONEY_MAX_PER_IP):
+            A._dec._honey_admit(ATTACKER, 23)
         catches.clear()
         drops = [FakeConn() for _ in range(3)]
-        A._honey_listener(FakeListenSock([(x, (ATTACKER, 1)) for x in drops]), 23)
-        check(all(x.closed for x in drops) and A.HONEY_STATE["stats"]["dropped"] == 3,
+        A._dec._honey_listener(FakeListenSock([(x, (ATTACKER, 1)) for x in drops]), 23)
+        check(all(x.closed for x in drops) and A._dec.HONEY_STATE["stats"]["dropped"] == 3,
               "over the per-IP cap: dropped")
         check(catches == [(ATTACKER, 23, True)], "dropped connections still reach the threshold")
     finally:
-        A._honey_catch, A._honey_tarpit, A.time.sleep = real_catch, real_tarpit, real_sleep
-        A.HONEY_ACCEPT_BACKOFF = 1.0
+        A._dec._honey_catch, A._dec._honey_tarpit, A.time.sleep = real_catch, real_tarpit, real_sleep
+        A._dec.HONEY_ACCEPT_BACKOFF = 1.0
         reset_honey()
 
 
 def t_lan_guard():
-    A._HONEY_LAN.update(ts=0.0, nets=None)
+    A._dec._HONEY_LAN.update(ts=0.0, nets=None)
     lan = ["192.168.1.50", "192.168.10.20", "192.168.2.9", "10.0.0.5", "127.0.0.1",
            DELEGATED + "1234", DELEGATED + "abcd:1", "fd00:1::99", "fd00:2::3", "fe80::1", "::1",
            "::ffff:192.168.1.50", "not-an-ip"]
     for ip in lan:
-        check(A._honey_is_lan(ip), "LAN guard: %s" % ip)
+        check(A._dec._honey_is_lan(ip), "LAN guard: %s" % ip)
     for ip in (ATTACKER, ATTACKER6, "2001:470:ffff:2::1", WAN6, WAN4):
-        check(not A._honey_is_lan(ip), "not LAN: %s" % ip)
-    nets = [str(n) for n in A._honey_lan_nets()]
+        check(not A._dec._honey_is_lan(ip), "not LAN: %s" % ip)
+    nets = [str(n) for n in A._dec._honey_lan_nets()]
     check(DELEGATED + "/64" in nets, "delegated global /64 is a LAN network")
     check(not any(n.startswith("198.51.100.") for n in nets) and WAN6 + "/128" not in nets,
           "the WAN is never a LAN network")
@@ -442,7 +442,7 @@ def t_guard_paths():
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": "k" * 32})
     with A.COMMUNITY_BANS_LOCK:
         A.COMMUNITY_BANS_CACHE["data"] = {"protected": ["203.0.113.0/24", "93.184.0.0/16"]}
-    A._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
+    A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
     blocked = {
         "192.168.1.50": "LAN", DELEGATED + "77": "LAN", "fd00:1::5": "non-global",
         WAN4: "own", WAN6: "own", CF: "protected", "2606:4700::1": "protected",
@@ -457,65 +457,65 @@ def t_guard_paths():
         json.dump(["71.1.2.3"], f)
     blocked["71.1.2.3"] = "recent WAN"
     for ip, what in blocked.items():
-        check(A._deception_guard(ip) is not None, "guard refuses %s (%s)" % (ip, what))
-    check(A._deception_guard(ATTACKER) is None and A._deception_guard(ATTACKER6) is None,
+        check(A._dec._deception_guard(ip) is not None, "guard refuses %s (%s)" % (ip, what))
+    check(A._dec._deception_guard(ATTACKER) is None and A._dec._deception_guard(ATTACKER6) is None,
           "guard passes real attackers")
     RUN.calls.clear()
     reset_honey()
     for ip in blocked:
-        ok, err = A._deception_cscli_ban(ip, "8760h", "test")
+        ok, err = A._dec._deception_cscli_ban(ip, "8760h", "test")
         check(not ok and "never-ban" in err, "cscli helper refuses %s" % ip)
-        A._honey_catch(ip, 23, True)
-        r = A._spawn_report(ip, "x", "honeypot", "scan")
+        A._dec._honey_catch(ip, 23, True)
+        r = A._dec._spawn_report(ip, "x", "honeypot", "scan")
         check(isinstance(r, dict) and not r.get("ok"), "_spawn_report refuses %s" % ip)
     check(not RUN.cscli(), "no cscli call for any protected/own/LAN source")
     check(not A.REPORT_Q["items"], "nothing queued for them")
-    check(A.HONEY_STATE["stats"]["guarded"] == len(blocked), "honeypot guard counted")
+    check(A._dec.HONEY_STATE["stats"]["guarded"] == len(blocked), "honeypot guard counted")
     # canary webhook path
-    A.CANARY_RECENT.clear()
+    A._dec.CANARY_RECENT.clear()
     for ip in [x for x in blocked if ":" not in x or x.startswith("2")]:
-        res = A.handle_canary_hit(canary_body(ip, 4002, 22))
+        res = A._dec.handle_canary_hit(canary_body(ip, 4002, 22))
         check(res.get("ok") and not res.get("banned"), "canary refuses %s (%s)" % (ip, res.get("message")))
     check(not RUN.cscli() and not A.REPORT_Q["items"], "canary: no ban, no report for them")
     # and the real attacker passes every path (stubs only)
-    A.CANARY_RECENT.clear()
-    res = A.handle_canary_hit(canary_body(ATTACKER, 4002, 22))
+    A._dec.CANARY_RECENT.clear()
+    res = A._dec.handle_canary_hit(canary_body(ATTACKER, 4002, 22))
     check(res.get("banned") is True and len(RUN.cscli()) == 1, "canary bans a real attacker (stub)")
     check(RUN.cscli()[0][RUN.cscli()[0].index("--reason") + 1] == "canary/ssh-login-attempt",
           "canary decision reason")
     q = A.REPORT_Q["items"]
     check(len(q) == 1 and q[0]["payload"]["category"] == "ssh"
           and "SSH 22/tcp" in q[0]["payload"]["reason"], "canary report: ssh + port/service")
-    res = A.handle_canary_hit(canary_body(ATTACKER, 4002, 22))
+    res = A._dec.handle_canary_hit(canary_body(ATTACKER, 4002, 22))
     check(res.get("message") == "recently handled" and len(RUN.cscli()) == 1, "canary dedupe")
     # cscli failure: reported, but not counted as banned
     RUN.cscli_rc = 1
-    A.CANARY_RECENT.clear()
-    res = A.handle_canary_hit(canary_body(ATTACKER2, 9001, 1433))
+    A._dec.CANARY_RECENT.clear()
+    res = A._dec.handle_canary_hit(canary_body(ATTACKER2, 9001, 1433))
     check(res.get("banned") is False and "rc=1" in (res.get("ban_error") or ""), "cscli rc checked")
     check(A.REPORT_Q["items"][-1]["payload"]["category"] == "bruteforce", "mssql login -> bruteforce")
     reset_honey()
-    A._honey_ban(ATTACKER2)
-    check(A.HONEY_STATE["stats"]["ban_failed"] == 1 and A.HONEY_STATE["stats"]["banned"] == 0,
+    A._dec._honey_ban(ATTACKER2)
+    check(A._dec.HONEY_STATE["stats"]["ban_failed"] == 1 and A._dec.HONEY_STATE["stats"]["banned"] == 0,
           "honeypot ban failure not counted as banned")
     RUN.cscli_rc = 0
     # SNMP / UDP evidence: never banned or reported
     before = len(RUN.cscli())
-    A.CANARY_RECENT.clear()
-    res = A.handle_canary_hit(canary_body("45.95.147.99", 13001, 161))
+    A._dec.CANARY_RECENT.clear()
+    res = A._dec.handle_canary_hit(canary_body("45.95.147.99", 13001, 161))
     check(res.get("ignored") and len(RUN.cscli()) == before, "UDP (SNMP) evidence never banned")
     check(not any(i["payload"]["ip"] == "45.95.147.99" for i in A.REPORT_Q["items"]),
           "UDP evidence never reported")
     # honeypot catch for a real attacker: ban (stub) + report with the service
     reset_queue()
-    A._honey_catch(ATTACKER6, 3389, True)
+    A._dec._honey_catch(ATTACKER6, 3389, True)
     q = A.REPORT_Q["items"]
     check(len(q) == 1 and q[0]["payload"]["category"] == "rdp"
           and q[0]["payload"]["reason"].startswith("honeypot: RDP probe on 3389/tcp"),
           "honeypot report: rdp + port/service")
-    check(A.HONEY_STATE["stats"]["banned"] == 1 and A.HONEY_STATE["stats"]["reported"] == 1,
+    check(A._dec.HONEY_STATE["stats"]["banned"] == 1 and A._dec.HONEY_STATE["stats"]["reported"] == 1,
           "honeypot catch: banned + reported")
-    A._honey_catch(ATTACKER, 23, False)
+    A._dec._honey_catch(ATTACKER, 23, False)
     check(len(RUN.cscli()) == before + 1, "auto_ban off: no local ban")
     check(A.REPORT_Q["items"][-1]["payload"]["category"] == "scan"
           and "telnet probe on 23/tcp" in A.REPORT_Q["items"][-1]["payload"]["reason"],
@@ -551,9 +551,9 @@ def canary_body(ip, logtype, port, logdata=None):
 
 def hp_hit(ip, port=445, auto_ban=True, now=None):
     """One honeypot connection as the accept loop handles it (catch inline)."""
-    _, act = A._honey_count_hit(ip, 1, now)
+    _, act = A._dec._honey_count_hit(ip, 1, now)
     if act:
-        A._honey_catch(ip, port, auto_ban)
+        A._dec._honey_catch(ip, port, auto_ban)
     return act
 
 
@@ -571,8 +571,8 @@ def t_guard_recheck():
     reset_queue()
     reset_honey()
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": "k" * 32})
-    A._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
-    A.CANARY_RECENT.clear()
+    A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
+    A._dec.CANARY_RECENT.clear()
     RUN.calls.clear()
     RUN.allow = {"lab": []}
     real = (A._csfw, A._allowlist_lockout_live, A._community_never_ban_ips)
@@ -590,13 +590,13 @@ def t_guard_recheck():
     try:
         # honeypot: allowlisted -> spared; removed -> caught on the next hit
         check(allow(X), "allowlist add (API)")
-        g0 = A.HONEY_STATE["stats"]["guarded"]
+        g0 = A._dec.HONEY_STATE["stats"]["guarded"]
         check(hp_hit(X) and bans_of(X) == 0 and not queued(X), "honeypot: allowlisted source spared")
-        check("allowlist lab" in A.HONEY_STATE["log"][-1], "honeypot: guard reason logged")
-        check(not hp_hit(X) and not hp_hit(X) and A.HONEY_STATE["stats"]["guarded"] == g0 + 1,
+        check("allowlist lab" in A._dec.HONEY_STATE["log"][-1], "honeypot: guard reason logged")
+        check(not hp_hit(X) and not hp_hit(X) and A._dec.HONEY_STATE["stats"]["guarded"] == g0 + 1,
               "honeypot: spared source not re-judged on every hit (guard memo)")
-        gen = A._deception_guard_gen()
-        check(allow(X, add=False) and A._deception_guard_gen() > gen,
+        gen = A._dec._deception_guard_gen()
+        check(allow(X, add=False) and A._dec._deception_guard_gen() > gen,
               "allowlist remove (API) bumps the guard generation")
         check(hp_hit(X) and bans_of(X) == 1 and queued(X) == 1,
               "honeypot: caught (ban + report) on the first hit after the removal")
@@ -612,69 +612,69 @@ def t_guard_recheck():
 
         # canary: same sequence
         check(allow(Y), "allowlist add Y")
-        r = A.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "INFO"}))
+        r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "INFO"}))
         check(r.get("guard") == "CrowdSec allowlist lab" and not r.get("banned") and bans_of(Y) == 0,
               "canary: allowlisted source spared")
-        r = A.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "INFO"}))
+        r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "INFO"}))
         check(r.get("guard") == "CrowdSec allowlist lab" and bans_of(Y) == 0,
               "canary: still spared (memo answers with the reason)")
         check(allow(Y, add=False), "allowlist remove Y")
-        r = A.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "CONFIG SET"}))
+        r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "CONFIG SET"}))
         check(r.get("banned") is True and bans_of(Y) == 1 and queued(Y) == 1,
               "canary: caught on the first hit after the removal (not 'recently handled')")
         check(A.REPORT_Q["items"][-1]["payload"]["category"] == "malware",
               "canary: CONFIG SET reported as malware (C3-2)")
-        r = A.handle_canary_hit(canary_body(Y, 17001, 6379))
+        r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379))
         check(r.get("message") == "recently handled" and bans_of(Y) == 1, "canary: catch deduplicated")
         check(A.unban_crowdsec_ip(Y)["ok"], "unban Y")
-        r = A.handle_canary_hit(canary_body(Y, 4002, 22))
+        r = A._dec.handle_canary_hit(canary_body(Y, 4002, 22))
         check(r.get("banned") is True and bans_of(Y) == 2, "canary: unban -> next hit caught again")
 
         # the never-ban set changes (e.g. an old NTP/DNS address goes away)
         A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4, Z}
-        A._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
+        A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
         check(hp_hit(Z) and bans_of(Z) == 0, "honeypot: never-ban source spared")
-        r = A.handle_canary_hit(canary_body(Z, 4002, 22))
+        r = A._dec.handle_canary_hit(canary_body(Z, 4002, 22))
         check(r.get("guard") and bans_of(Z) == 0, "canary: never-ban source spared")
         A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
-        gen = A._deception_guard_gen()
-        A._never_ban_refresh()
-        check(A._deception_guard_gen() > gen, "never-ban change bumps the guard generation")
+        gen = A._dec._deception_guard_gen()
+        A._dec._never_ban_refresh()
+        check(A._dec._deception_guard_gen() > gen, "never-ban change bumps the guard generation")
         check(hp_hit(Z) and bans_of(Z) == 1, "honeypot: caught once it left the never-ban set")
-        r = A.handle_canary_hit(canary_body(Z, 4002, 22))
+        r = A._dec.handle_canary_hit(canary_body(Z, 4002, 22))
         check(r.get("banned") is True and bans_of(Z) == 2, "canary: caught once it left the never-ban set")
-        gen = A._deception_guard_gen()
-        A._never_ban_refresh()
-        check(A._deception_guard_gen() == gen, "unchanged never-ban set: no bump")
+        gen = A._dec._deception_guard_gen()
+        A._dec._never_ban_refresh()
+        check(A._dec._deception_guard_gen() == gen, "unchanged never-ban set: no bump")
 
         # memo expiry without a generation change (LAN/WAN/protected inputs)
         A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4, W}
-        A._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
+        A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
         check(hp_hit(W) and bans_of(W) == 0, "spared W")
         check(not hp_hit(W, now=time.time() + 5), "memo fresh within the recheck window")
         A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
-        gen = A._deception_guard_gen()
+        gen = A._dec._deception_guard_gen()
         # swapped in without a refresh: no bump, only the memo's age expires it
-        A._NEVER_BAN.update(ts=time.time(), ips=frozenset({NTP, "192.168.1.1", WAN4}))
-        check(not hp_hit(W, now=time.time() + 10) and A._deception_guard_gen() == gen,
+        A._dec._NEVER_BAN.update(ts=time.time(), ips=frozenset({NTP, "192.168.1.1", WAN4}))
+        check(not hp_hit(W, now=time.time() + 10) and A._dec._deception_guard_gen() == gen,
               "same generation, fresh memo: still spared")
-        check(hp_hit(W, now=time.time() + A.DECEPTION_GUARD_RECHECK + 1) and bans_of(W) == 1,
+        check(hp_hit(W, now=time.time() + A._dec.DECEPTION_GUARD_RECHECK + 1) and bans_of(W) == 1,
               "stale memo re-judged after DECEPTION_GUARD_RECHECK")
-        check(A._deception_forget("bogus") == 0 and A._deception_forget("45.95.147.0/24") >= 1,
+        check(A._dec._deception_forget("bogus") == 0 and A._dec._deception_forget("45.95.147.0/24") >= 1,
               "_deception_forget: invalid ignored, network form works")
     finally:
         A._csfw, A._allowlist_lockout_live, A._community_never_ban_ips = real
-        A._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
+        A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
         with A._ALLOWLIST_CACHE_LOCK:
             A._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), refreshing=False, ok=True)
         RUN.allow = {}
-        A.CANARY_RECENT.clear()
+        A._dec.CANARY_RECENT.clear()
         reset_honey()
         reset_queue()
 
 
 def t_categories():
-    dc = A.deception_category
+    dc = A._dec.deception_category
     check(dc("honeypot", 3389) == "rdp" and dc("honeypot", 22) == "ssh", "honeypot rdp/ssh")
     check(dc("honeypot", 23) == "scan" and dc("honeypot", 445) == "scan"
           and dc("honeypot", 5555) == "scan", "honeypot telnet/smb/adb -> scan")
@@ -693,7 +693,7 @@ def t_categories():
     check(dc("canary", 6379, 17001, None) == "scan", "redis without logdata -> scan")
     check(all(dc("honeypot", p) in A.REPORT_CATEGORIES for p in range(1, 70000, 97)),
           "always a collector category")
-    check(A.deception_service(445) == "SMB" and A.deception_service(4444) == "port 4444",
+    check(A._dec.deception_service(445) == "SMB" and A._dec.deception_service(4444) == "port 4444",
           "service names")
     # a specific category survives the UFW refinement; a generic one is refined
     reset_queue()
@@ -701,8 +701,8 @@ def t_categories():
     A.ufw_evidence_for_ip = lambda ip: {"packets": 7}
     A.ufw_evidence_phrase = lambda ev: "port scan of 12 ports"
     try:
-        A._spawn_report(ATTACKER, "honeypot: RDP probe on 3389/tcp", "honeypot", "rdp")
-        A._spawn_report(ATTACKER2, "canary: redis command (Redis 6379/tcp)", "canary", "other")
+        A._dec._spawn_report(ATTACKER, "honeypot: RDP probe on 3389/tcp", "honeypot", "rdp")
+        A._dec._spawn_report(ATTACKER2, "canary: redis command (Redis 6379/tcp)", "canary", "other")
     finally:
         A.ufw_evidence_for_ip = lambda ip: None
         A.ufw_evidence_phrase = lambda ev: ""
@@ -721,7 +721,7 @@ def t_reporting():
     write_reporting({"enabled": False, "url": "https://collector.invalid/report", "key": "s3cr3tkey" * 4})
     r = A.report_ban_to_org(ATTACKER, 3, "honeypot: x", "honeypot", "scan")
     check(not r["ok"] and "off" in r["reason"] and not A.REPORT_Q["items"], "switched off: nothing queued")
-    r = A._spawn_report(ATTACKER, "x", "honeypot", "scan")
+    r = A._dec._spawn_report(ATTACKER, "x", "honeypot", "scan")
     check(not A.REPORT_Q["items"], "switched off: _spawn_report queues nothing")
     # turning it off HOLDS what was queued (not sent, not discarded) ...
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": "s3cr3tkey" * 4})
@@ -950,9 +950,9 @@ def t_community_settings():
            "2,cscli,Ip:185.220.101.77,canary/ssh-connection,ban,,\"AS1, Inc\",1,8759h,false,2\n"
            "3,cscli,Ip:185.220.101.78,custom/local-ban,ban,,,1,89d,false,3\n"
            "4,cscli,Ip:185.220.101.79,canary/vnc-connection,captcha,,,1,4h,false,4\n")
-    check(A._deception_bans_count(raw) == (1, 1), "bans 24 h: honeypot + canary bans counted")
-    A._DECEPTION_BANS.update(ts=0.0, data=None)
-    d = A.deception_bans_24h()
+    check(A._dec._deception_bans_count(raw) == (1, 1), "bans 24 h: honeypot + canary bans counted")
+    A._dec._DECEPTION_BANS.update(ts=0.0, data=None)
+    d = A._dec.deception_bans_24h()
     call = [c for c in RUN.calls if c[:3] == [A.CROWDSEC_BIN, "decisions", "list"]
             or (os.path.basename(c[0]) == "cscli" and "--since" in c)][-1]
     check(d["ok"] and "--since" in call and call[call.index("--since") + 1] == "24h"
@@ -1099,47 +1099,47 @@ def t_canary_wan():
     with doc_global():
         for fx in fixtures:
             RUN.ip4 = ip4_json(*fx)
-            mine, theirs = A._canary_wan_ip("wan0"), R.wan_ip()
+            mine, theirs = A._dec._canary_wan_ip("wan0"), R.wan_ip()
             want = next((a for a in fx if ":" not in a and not a.startswith(("192.168.", "10.", "100.64."))), None)
             check(mine == theirs == want, "same WAN IPv4 as render-conf for %s (%r / %r)" % (fx, mine, theirs))
         for bad in ("", "not json", "{}", "[1, 2]", '[{"addr_info": [{"local": 5}]}]'):
             RUN.ip4 = bad
-            check(A._canary_wan_ip("wan0") is None, "malformed ip output -> None (%r)" % bad)
-        check(A._canary_wan_ip_pick(ip4_json("192.168.1.43", "203.0.113.43")) == "203.0.113.43",
+            check(A._dec._canary_wan_ip("wan0") is None, "malformed ip output -> None (%r)" % bad)
+        check(A._dec._canary_wan_ip_pick(ip4_json("192.168.1.43", "203.0.113.43")) == "203.0.113.43",
               "pure picker")
     # reconcile with several IPv4s: the default-route source differs from the
     # canary's address; rules stay, no restart
     CAN, SRC = "203.0.113.43", "198.51.100.9"
     ss = ("LISTEN 0 50 %s:6379 0.0.0.0:* users:((\"twistd\",pid=9,fd=5))\n"
           "LISTEN 0 50 %s:22 0.0.0.0:* users:((\"twistd\",pid=9,fd=6))\n" % (CAN, CAN))
-    with open(A.CANARY_CONF, "w") as f:
+    with open(A._dec.CANARY_CONF, "w") as f:
         json.dump({"device.listen_addr": CAN, "ssh.enabled": True, "ssh.port": 22,
                    "redis.enabled": True, "redis.port": 6379}, f)
     current = {("v4", 22, "tcp"), ("v4", 6379, "tcp")}
-    real = (A._canary_fw_rules, A._canary_can_manage, A._fw_guard, A._honey_wan_ip)
-    A._canary_fw_rules = lambda wan: set(current)
-    A._canary_can_manage = lambda: True
+    real = (A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard, A._dec._honey_wan_ip)
+    A._dec._canary_fw_rules = lambda wan: set(current)
+    A._dec._canary_can_manage = lambda: True
     A._fw_guard = A._fw_guard or object()
-    A._honey_wan_ip = lambda: SRC
+    A._dec._honey_wan_ip = lambda: SRC
     RUN.ss, RUN.active = ss, "active"
-    A.CANARY_FW_STATE.update(pending=None, restart_at=0.0)
+    A._dec.CANARY_FW_STATE.update(pending=None, restart_at=0.0)
     try:
         with doc_global():
             RUN.ip4 = ip4_json("192.168.1.43", CAN, SRC)
             RUN.calls.clear()
-            rs = [A._canary_fw_reconcile() for _ in range(3)]
+            rs = [A._dec._canary_fw_reconcile() for _ in range(3)]
         check(all(r["ok"] and not r["removed"] and not r["pending"] and not r["added"] for r in rs),
               "multi-address WAN: canary rules kept (%r)" % (rs[-1],))
         check(not RUN.ufw() and not any(c[:2] == ["systemctl", "restart"] for c in RUN.calls),
               "multi-address WAN: no ufw change, no canary restart")
         check(rs[-1]["open_ports"] == [22, 6379], "open ports reported")
     finally:
-        A._canary_fw_rules, A._canary_can_manage, A._fw_guard, A._honey_wan_ip = real
+        A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard, A._dec._honey_wan_ip = real
         RUN.ip4, RUN.ss = "[]", ""
 
 
 def t_canary_fw():
-    plan = A._canary_fw_plan
+    plan = A._dec._canary_fw_plan
     conf = {(22, "tcp"), (5900, "tcp"), (1433, "tcp"), (6379, "tcp")}
     rules = {("v4", 22, "tcp"), ("v6", 22, "tcp"), ("v4", 161, "udp"), ("v6", 161, "udp"),
              ("v4", 6379, "tcp"), ("v6", 6379, "tcp")}
@@ -1157,24 +1157,24 @@ def t_canary_fw():
           "LISTEN 0 50 %s:5900 0.0.0.0:* users:((\"twistd\",pid=9,fd=6))\n"
           "LISTEN 0 128 192.168.1.1:22 0.0.0.0:* users:((\"sshd\",pid=3,fd=3))\n"
           "LISTEN 0 128 %s:8443 0.0.0.0:* users:((\"nginx\",pid=4,fd=3))\n" % (WAN4, WAN4, WAN4))
-    check(A._canary_bound_tcp(WAN4, ss) == {22, 5900}, "twistd ports on the WAN IPv4 only")
+    check(A._dec._canary_bound_tcp(WAN4, ss) == {22, 5900}, "twistd ports on the WAN IPv4 only")
     # reconcile with stubs: grace before closing, opens at once
-    with open(A.CANARY_CONF, "w") as f:
+    with open(A._dec.CANARY_CONF, "w") as f:
         json.dump({"device.listen_addr": WAN4, "ssh.enabled": True, "ssh.port": 22,
                    "vnc.enabled": True, "vnc.port": 5900, "snmp.enabled": False}, f)
-    check(A._canary_conf_ports() == {(22, "tcp"), (5900, "tcp")}, "config ports (SNMP off)")
+    check(A._dec._canary_conf_ports() == {(22, "tcp"), (5900, "tcp")}, "config ports (SNMP off)")
     current = {("v4", 22, "tcp"), ("v6", 22, "tcp")}
-    real_rules, real_manage, real_guard = A._canary_fw_rules, A._canary_can_manage, A._fw_guard
-    A._canary_fw_rules = lambda wan: set(current)
-    A._canary_can_manage = lambda: True
+    real_rules, real_manage, real_guard = A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard
+    A._dec._canary_fw_rules = lambda wan: set(current)
+    A._dec._canary_can_manage = lambda: True
     A._fw_guard = A._fw_guard or object()
     RUN.ss, RUN.active = ss, "active"
     RUN.ip4 = ip4_json(WAN4)
-    A.CANARY_FW_STATE.update(pending=None, restart_at=time.time())
+    A._dec.CANARY_FW_STATE.update(pending=None, restart_at=time.time())
     dg = doc_global().__enter__()
     try:
         RUN.calls.clear()
-        r1 = A._canary_fw_reconcile()
+        r1 = A._dec._canary_fw_reconcile()
         u1 = RUN.ufw()
         check(r1["ok"] and r1["added"] == [("v4", 5900, "tcp")] and not r1["removed"]
               and r1["pending"] == [("v6", 22, "tcp")], "pass 1: open 5900, v6 22 pending")
@@ -1182,37 +1182,37 @@ def t_canary_fw():
                       "proto", "tcp", "comment", "tuxwall-canary"]], "IPv4-only add command")
         current.add(("v4", 5900, "tcp"))
         RUN.calls.clear()
-        r2 = A._canary_fw_reconcile()
+        r2 = A._dec._canary_fw_reconcile()
         check(r2["removed"] == [("v6", 22, "tcp")] and RUN.ufw() == [
             ["ufw", "delete", "allow", "in", "on", "wan0", "to", "::/0", "port", "22", "proto", "tcp"]],
             "pass 2: IPv6 leftover deleted (family-specific spec)")
         current.discard(("v6", 22, "tcp"))
         RUN.active = "inactive"
         RUN.calls.clear()
-        r3 = A._canary_fw_reconcile()
+        r3 = A._dec._canary_fw_reconcile()
         check(not r3["removed"] and len(r3["pending"]) == 2 and not RUN.ufw(),
               "canary down: one grace pass (a restart never flaps the firewall)")
         RUN.active = "active"
-        r4 = A._canary_fw_reconcile()
+        r4 = A._dec._canary_fw_reconcile()
         check(not r4["removed"] and not r4["pending"], "back up within the grace: nothing closed")
         RUN.active = "inactive"
-        A._canary_fw_reconcile()
+        A._dec._canary_fw_reconcile()
         RUN.calls.clear()
-        r5 = A._canary_fw_reconcile()
+        r5 = A._dec._canary_fw_reconcile()
         check(sorted(r5["removed"]) == [("v4", 22, "tcp"), ("v4", 5900, "tcp")],
               "still down on the next pass: rules closed")
         RUN.calls.clear()
         current.clear()
         RUN.active = "active"
         RUN.ss = ""
-        r6 = A._canary_fw_reconcile()
+        r6 = A._dec._canary_fw_reconcile()
         check(not r6["added"] and not RUN.ufw(), "nothing bound: nothing opened (bind-first)")
         RUN.ss = ss
-        r7 = A._canary_fw_reconcile()
+        r7 = A._dec._canary_fw_reconcile()
         check(sorted(r7["added"]) == [("v4", 22, "tcp"), ("v4", 5900, "tcp")], "reopened when back")
     finally:
         dg.__exit__()
-        A._canary_fw_rules, A._canary_can_manage, A._fw_guard = real_rules, real_manage, real_guard
+        A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard = real_rules, real_manage, real_guard
         RUN.active = "active"
         RUN.ip4 = "[]"
 
@@ -1224,25 +1224,25 @@ def t_canary_log():
              "local_time_adjusted": time.strftime("%Y-%m-%d %H:%M:%S"),
              "dst_port": 22, "logdata": {"USERNAME": "root", "PASSWORD": "x" * (i % 40)}}
         lines.append(json.dumps(e))
-    with open(A.CANARY_LOG, "w") as f:
+    with open(A._dec.CANARY_LOG, "w") as f:
         f.write("\n".join(lines) + "\n")
-    got = A._canary_tail_lines(A.CANARY_LOG, 64 * 1024, 300)
+    got = A._dec._canary_tail_lines(A._dec.CANARY_LOG, 64 * 1024, 300)
     check(len(got) == 300 and got[-1] == lines[-1] and all(g in lines for g in got),
           "tail: last complete lines only")
-    small = A._canary_tail_lines(A.CANARY_LOG, 2000, 300)
+    small = A._dec._canary_tail_lines(A._dec.CANARY_LOG, 2000, 300)
     check(small and all(g in lines for g in small), "tail: partial first line dropped")
-    A._canary_ban_snapshot = lambda: (3, ATTACKER, time.time())
-    A._CANARY_VIEW.update(ts=0.0, data=None)
-    v1 = A.build_canary()
+    A._dec._canary_ban_snapshot = lambda: (3, ATTACKER, time.time())
+    A._dec._CANARY_VIEW.update(ts=0.0, data=None)
+    v1 = A._dec.build_canary()
     check(v1["ok"] and v1["events_24h"] == 300 and len(v1["events"]) == 25 and v1["bans_active"] == 3,
           "build_canary from the tail")
-    base = A._CANARY_VIEW["data"]
-    with open(A.CANARY_LOG, "a") as f:
+    base = A._dec._CANARY_VIEW["data"]
+    with open(A._dec.CANARY_LOG, "a") as f:
         f.write(json.dumps(dict(json.loads(lines[0]), src_host="45.95.200.1")) + "\n")
-    check(A.build_canary()["events"] == v1["events"] and A._CANARY_VIEW["data"] is base, "cached within the TTL")
-    A._CANARY_VIEW["ts"] = 0.0
-    v2 = A.build_canary()
-    check(A._CANARY_VIEW["data"] is not base and v2["sources_24h"] == 300, "refreshed after the TTL (tail of 300)")
+    check(A._dec.build_canary()["events"] == v1["events"] and A._dec._CANARY_VIEW["data"] is base, "cached within the TTL")
+    A._dec._CANARY_VIEW["ts"] = 0.0
+    v2 = A._dec.build_canary()
+    check(A._dec._CANARY_VIEW["data"] is not base and v2["sources_24h"] == 300, "refreshed after the TTL (tail of 300)")
 
 
 def t_canary_fast():
@@ -1251,55 +1251,55 @@ def t_canary_fast():
     the background - one refresh at a time, queries concurrent - and the
     card shows the last value (pending until the first one)."""
     import threading
-    scen = list(A.CANARY_BAN_SCENARIOS)
+    scen = list(A._dec.CANARY_BAN_SCENARIOS)
     RUN.cscli_delay = 0.4
     RUN.canary_rows = {scen[0]: [(101, "198.51.100.9"), (250, "198.51.100.10")], scen[-1]: [(180, "198.51.100.11")]}
-    A.CANARY_BAN_CACHE.update(ts=0.0, count=None, last_ip=None, running=False, failed_at=0.0)
-    A._CANARY_VIEW.update(ts=0.0, data=None)
-    with open(A.CANARY_CONF, "w") as f:
+    A._dec.CANARY_BAN_CACHE.update(ts=0.0, count=None, last_ip=None, running=False, failed_at=0.0)
+    A._dec._CANARY_VIEW.update(ts=0.0, data=None)
+    with open(A._dec.CANARY_CONF, "w") as f:
         json.dump({"ssh.enabled": True, "ssh.port": 22}, f)
     n0 = len([c for c in RUN.cscli() if "decisions" in c])
     t0 = time.time()
-    v = A.build_canary()
+    v = A._dec.build_canary()
     dt = time.time() - t0
     check(dt < 0.3 and v["active"] is True and v["bans_pending"] and v["bans_active"] is None,
           "build_canary answers at once (%.3f s), active state from systemctl, count pending" % dt)
     for _ in range(20):
-        A.build_canary()
+        A._dec.build_canary()
     refreshers = [t for t in threading.enumerate() if t.name == "canary-bans"]
     check(len(refreshers) <= 1, "one background refresh at a time (%d)" % len(refreshers))
     deadline = time.time() + 6
-    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+    while A._dec.CANARY_BAN_CACHE["running"] and time.time() < deadline:
         time.sleep(0.02)
     took = time.time() - t0
     check(took < 7 * 0.4 * 0.75, "the %d queries run concurrently (%.2f s)" % (len(scen), took))
     calls = len([c for c in RUN.cscli() if "decisions" in c]) - n0
     check(calls == len(scen), "exactly one query per scenario despite 21 polls (%d)" % calls)
-    v = A.build_canary()
+    v = A._dec.build_canary()
     check(v["bans_active"] == 3 and v["last_ban_ip"] == "198.51.100.10" and not v["bans_pending"]
           and v["bans_checked_at"], "the count arrives on the next poll (%r, %r)" % (v["bans_active"], v["last_ban_ip"]))
     # stale: the old value is served at once, one refresh starts
-    A.CANARY_BAN_CACHE["ts"] = time.time() - 120
+    A._dec.CANARY_BAN_CACHE["ts"] = time.time() - 120
     RUN.canary_rows[scen[1]] = [(300, "198.51.100.12")]
     t0 = time.time()
-    v = A.build_canary()
+    v = A._dec.build_canary()
     check(time.time() - t0 < 0.3 and v["bans_active"] == 3, "stale count served without waiting")
     deadline = time.time() + 6
-    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+    while A._dec.CANARY_BAN_CACHE["running"] and time.time() < deadline:
         time.sleep(0.02)
-    check(A.build_canary()["bans_active"] == 4, "refreshed in the background")
+    check(A._dec.build_canary()["bans_active"] == 4, "refreshed in the background")
     # a failed query never lowers a good count; no retry storm
-    A.CANARY_BAN_CACHE["ts"] = time.time() - 120
+    A._dec.CANARY_BAN_CACHE["ts"] = time.time() - 120
     RUN.canary_fail = {scen[0]}
-    A.build_canary()
+    A._dec.build_canary()
     deadline = time.time() + 6
-    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+    while A._dec.CANARY_BAN_CACHE["running"] and time.time() < deadline:
         time.sleep(0.02)
-    check(A.build_canary()["bans_active"] == 4 and A.CANARY_BAN_CACHE["failed_at"],
+    check(A._dec.build_canary()["bans_active"] == 4 and A._dec.CANARY_BAN_CACHE["failed_at"],
           "partial failure keeps the last good count")
-    check(A._canary_ban_kick() is False, "no immediate retry after a failure")
+    check(A._dec._canary_ban_kick() is False, "no immediate retry after a failure")
     deadline = time.time() + 6
-    while A.CANARY_BAN_CACHE["running"] and time.time() < deadline:
+    while A._dec.CANARY_BAN_CACHE["running"] and time.time() < deadline:
         time.sleep(0.02)
     RUN.canary_fail, RUN.cscli_delay, RUN.canary_rows = set(), 0.0, {}
 
@@ -1453,18 +1453,18 @@ def t_load():
     srv.settimeout(0.5)
     port = srv.getsockname()[1]
     reset_honey()
-    A._HONEY_CONF_CACHE.update(ts=time.time() + 3600,
+    A._dec._HONEY_CONF_CACHE.update(ts=time.time() + 3600,
                                conf={"enabled": True, "ports": [port], "auto_ban": True,
                                      "ban_threshold": 1, "max_hold": 30})
     catches = []
-    real = (A._honey_is_lan, A._honey_is_self, A._honey_catch, A.HONEY_TICK)
-    A._honey_is_lan = lambda ip: False          # loopback stands in for an internet source
-    A._honey_is_self = lambda ip: False
-    A._honey_catch = lambda ip, p, auto: catches.append(ip)   # no ban, no report
-    A.HONEY_TICK = 0.2
+    real = (A._dec._honey_is_lan, A._dec._honey_is_self, A._dec._honey_catch, A._dec.HONEY_TICK)
+    A._dec._honey_is_lan = lambda ip: False          # loopback stands in for an internet source
+    A._dec._honey_is_self = lambda ip: False
+    A._dec._honey_catch = lambda ip, p, auto: catches.append(ip)   # no ban, no report
+    A._dec.HONEY_TICK = 0.2
     fd_dir = "/proc/self/fd"
     fds0 = len(os.listdir(fd_dir)) if os.path.isdir(fd_dir) else None
-    t = threading.Thread(target=A._honey_listener, args=(srv, port), daemon=True)
+    t = threading.Thread(target=A._dec._honey_listener, args=(srv, port), daemon=True)
     t.start()
     clients = []
     try:
@@ -1474,40 +1474,40 @@ def t_load():
             c.connect(("127.0.0.2", port))
             clients.append(c)
         deadline = time.time() + 5
-        while time.time() < deadline and A.HONEY_STATE["stats"]["total"] < 60:
+        while time.time() < deadline and A._dec.HONEY_STATE["stats"]["total"] < 60:
             time.sleep(0.05)
         time.sleep(0.3)
-        with A.HONEY_APPLY_LOCK:
-            active = len(A.HONEY_STATE["active"])
-            per_ip = dict(A.HONEY_STATE["per_ip"])
-            st = dict(A.HONEY_STATE["stats"])
+        with A._dec.HONEY_APPLY_LOCK:
+            active = len(A._dec.HONEY_STATE["active"])
+            per_ip = dict(A._dec.HONEY_STATE["per_ip"])
+            st = dict(A._dec.HONEY_STATE["stats"])
         check(st["total"] == 60, "load: 60 connections accepted (%d)" % st["total"])
-        check(active == A.HONEY_MAX_PER_IP and per_ip.get("127.0.0.1") == A.HONEY_MAX_PER_IP,
+        check(active == A._dec.HONEY_MAX_PER_IP and per_ip.get("127.0.0.1") == A._dec.HONEY_MAX_PER_IP,
               "load: one client held to the per-IP cap (%d)" % active)
-        check(st["dropped"] == 60 - A.HONEY_MAX_PER_IP, "load: the rest dropped (%d)" % st["dropped"])
+        check(st["dropped"] == 60 - A._dec.HONEY_MAX_PER_IP, "load: the rest dropped (%d)" % st["dropped"])
         check(catches == ["127.0.0.1"], "load: one catch per source")
         tarpits = [x for x in threading.enumerate() if x.name == "honey-tarpit"]
-        check(len(tarpits) == A.HONEY_MAX_PER_IP, "load: tarpit threads bounded (%d)" % len(tarpits))
+        check(len(tarpits) == A._dec.HONEY_MAX_PER_IP, "load: tarpit threads bounded (%d)" % len(tarpits))
         if fds0 is not None:
             fds = len(os.listdir(fd_dir))
             # 60 client sockets are ours; the server side may only add its 8 held fds
-            check(fds - fds0 <= 60 + A.HONEY_MAX_PER_IP + 4,
+            check(fds - fds0 <= 60 + A._dec.HONEY_MAX_PER_IP + 4,
                   "load: server-side fds bounded (+%d)" % (fds - fds0 - 60))
         held = [c for c in clients if _peer_alive(c)]
-        check(len(held) <= A.HONEY_MAX_PER_IP + 1, "load: dropped clients see a close (%d held)" % len(held))
+        check(len(held) <= A._dec.HONEY_MAX_PER_IP + 1, "load: dropped clients see a close (%d held)" % len(held))
     finally:
         for c in clients:
             c.close()
-        with A.HONEY_APPLY_LOCK:
-            A.HONEY_STATE["gen"] += 1
+        with A._dec.HONEY_APPLY_LOCK:
+            A._dec.HONEY_STATE["gen"] += 1
         t.join(timeout=5)
         deadline = time.time() + 5
-        while time.time() < deadline and A.HONEY_STATE["active"]:
+        while time.time() < deadline and A._dec.HONEY_STATE["active"]:
             time.sleep(0.05)
-        check(not A.HONEY_STATE["active"] and not A.HONEY_STATE["per_ip"],
+        check(not A._dec.HONEY_STATE["active"] and not A._dec.HONEY_STATE["per_ip"],
               "load: every slot released after stop")
         check(not t.is_alive(), "load: listener exited on the generation bump")
-        A._honey_is_lan, A._honey_is_self, A._honey_catch, A.HONEY_TICK = real
+        A._dec._honey_is_lan, A._dec._honey_is_self, A._dec._honey_catch, A._dec.HONEY_TICK = real
         reset_honey()
 
 

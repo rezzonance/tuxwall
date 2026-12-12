@@ -280,8 +280,8 @@ def make_cover(entries):
 
 # ── resolving the audit list ─────────────────────────────────────────────────
 
-def api_constants():
-    src = open(os.path.join(INC, "api_server.py")).read()
+def api_constants(fname="api_server.py"):
+    src = open(os.path.join(INC, fname)).read()
     tree = ast.parse(src)
     env = {}
 
@@ -439,12 +439,13 @@ def t_zeek_switch():
 
 def t_canary_libs():
     """Update honeypot libraries runs canary-libs-update.py through
-    systemd-run (a transient unit outside the sandbox) - never in-process."""
-    src = open(os.path.join(INC, "api_server.py")).read()
+    systemd-run (a transient unit outside the sandbox) - never in-process.
+    The glue lives in deception.py since the 3.6.0 split."""
+    src = open(os.path.join(INC, "deception.py")).read()
     tree = ast.parse(src)
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_canary_libs_cmd"), None)
     body = ast.get_source_segment(src, fn) if fn else ""
-    api = api_constants()
+    api = api_constants("deception.py")
     check(api.get("CANARY_LIBS_SYSTEMD_RUN") == "/usr/bin/systemd-run" and "CANARY_LIBS_SYSTEMD_RUN" in body
           and '"--wait"' in body and '"--pipe"' in body and "--unit=" in body and "CANARY_LIBS_HELPER" in body,
           "canary libs: canary-libs-update.py runs via systemd-run --wait --pipe (outside the sandbox)")

@@ -656,6 +656,8 @@ MUTANTS = (
      '        elif path == "/api/sqm":', '        elif path == "/api/sqm-gone":'),
     ("plugin host: the pin check lacks an import (fixture plugins)", "/api/plugins", "plugin_host.py",
      "import hmac\n", "\n"),
+    ("deception: api_server's names are not handed in (_host)", "/api/security", "api_server.py",
+     "            return self._g[name]\n", "            return None\n"),
 )
 
 
