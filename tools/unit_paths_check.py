@@ -109,7 +109,7 @@ WRITES = [
     ("api RPZ feeds conf + .bak", "dnsfilter.RPZ_FEEDS_CONF"),
     ("api ui.json", "api:UI_CONF_FILE"),
     ("api device monitoring: names/expected/local indicators/abuse.ch key (mkstemp in dir)",
-     "dir:api:DEVICES_CONF_DIR"),
+     "dir:devices_api.DEVICES_CONF_DIR"),
     ("api auth.json", "api:AUTH_FILE"),
     ("api internal token", "api:INTERNAL_TOKEN_FILE"),
     ("api agent api.token (mkstemp in dir)", "api:AGENT_API_TOKEN_FILE"),
@@ -424,12 +424,13 @@ def t_static():
 def t_zeek_switch():
     """The Zeek checksum switch runs zeek-site-setup.sh through systemd-run
     (a transient unit outside ProtectSystem=full), so a Zeek under /usr
-    works too (3.3.7 known gap, fixed in 3.3.8)."""
-    src = open(os.path.join(INC, "api_server.py")).read()
+    works too (3.3.7 known gap, fixed in 3.3.8). In devices_api.py since the
+    3.6.0 split."""
+    src = open(os.path.join(INC, "devices_api.py")).read()
     tree = ast.parse(src)
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_zeek_checksums_cmd"), None)
     body = ast.get_source_segment(src, fn) if fn else ""
-    api = api_constants()
+    api = api_constants("devices_api.py")
     check(api.get("ZEEK_SYSTEMD_RUN") == "/usr/bin/systemd-run" and "ZEEK_SYSTEMD_RUN" in body and '"--wait"' in body
           and '"--pipe"' in body and "--unit=" in body and "ZEEK_SITE_SETUP" in body,
           "Zeek switch: zeek-site-setup.sh runs via systemd-run --wait --pipe (outside the sandbox)")

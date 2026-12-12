@@ -280,7 +280,7 @@ def t_api():
         S2.tempfile.tempdir = sc
         st = os.path.join(sc, "dw-state")
         os.makedirs(st)
-        A.DEVICES_STATE_DIR = st
+        A._devm.DEVICES_STATE_DIR = st
         dev = {"id": "m00005e005301", "name": "phone-a", "mac": "00:00:5e:00:53:01", "type": "phone",
                "ips": ["192.0.2.10", "192.0.2.77"], "ipv6": ["2001:db8::10"], "current_ips": ["192.0.2.10", "2001:db8::10"]}
         with open(st + "/devices.json", "w") as f:

@@ -282,10 +282,10 @@ finally:
 check(not u4.devs[MAC_TV]["five"] and len(u4.devs[MAC_TV]["hour"]) == 1, "load: 5 min rows older than 24 h dropped")
 
 # ── device inventory merge ─────────────────────────────────────────────────
-real_state = M._devices_state
+real_state = M._devm._devices_state
 try:
     M._bwm._BW_DEVIDX.update(at=0.0, idx=None)
-    M._devices_state = lambda: ([
+    M._devm._devices_state = lambda: ([
         {"id": "m1", "name": "TV", "name_source": "user", "mac": MAC_TV.upper(), "type": "tv", "zone": "lan",
          "zone_name": "LAN", "vendor": "Example TV", "current_ips": [IP_TV], "ips": [IP_TV],
          "top_destinations": [{"name": "a.example", "ip": "203.0.113.1"}, {"name": "", "ip": "203.0.113.2"},
@@ -297,15 +297,15 @@ try:
     check(ix["mac"][MAC_TV]["id"] == "m1" and ix["mac"][MAC_TV]["dests"] == ["a.example", "203.0.113.2", "c.example"],
           "inventory: by MAC (lower-case), top 3 destinations (name, else address)")
     check(ix["ip"][IP_PC]["id"] == "m3", "inventory: the current holder claims an address first")
-    M._devices_state = lambda: (_ for _ in ()).throw(RuntimeError("x"))
+    M._devm._devices_state = lambda: (_ for _ in ()).throw(RuntimeError("x"))
     check(M._bwm._bw_device_index(now=1010.0) is ix, "inventory: cached for 30 s")
     check(M._bwm._bw_device_index(now=2000.0) == {"mac": {}, "ip": {}}, "inventory: unreadable -> empty, no exception")
 finally:
-    M._devices_state = real_state
+    M._devm._devices_state = real_state
     M._bwm._BW_DEVIDX.update(at=0.0, idx=None)
 
 # ── client targets: active leases + fresh WireGuard peers ──────────────────
-real_bl, real_arp, real_wg, real_own = M.build_leases, M.arp_online, M._devices_wg_peers, M._bwm._host_ipv4_addrs
+real_bl, real_arp, real_wg, real_own = M.build_leases, M.arp_online, M._devm._devices_wg_peers, M._bwm._host_ipv4_addrs
 try:
     M._bwm._host_ipv4_addrs = lambda: {"192.0.2.1"}
     M.build_leases = lambda: {"ok": True, "leases": [
@@ -313,7 +313,7 @@ try:
         {"ip": IP_TV, "hostname": "tv", "mac": MAC_TV}, {"ip": IP_PC, "hostname": "pc", "mac": MAC_PC},
         {"ip": "fe80::1", "hostname": "v6", "mac": MAC_PH}]}
     M.arp_online = lambda ip: ip in (IP_TV, "192.0.2.1")
-    M._devices_wg_peers = lambda: [
+    M._devm._devices_wg_peers = lambda: [
         {"name": "laptop", "allowed_ips": [IP_VPN + "/32", "10.50.0.0/24"], "last_handshake": 10_000},
         {"name": "stale", "allowed_ips": ["198.51.100.8/32"], "last_handshake": 1},
         "junk"]
@@ -321,7 +321,7 @@ try:
     check(sorted(tg) == sorted([IP_TV, IP_VPN]), "targets: online leases + fresh VPN /32 peers only, never the router %s" % sorted(tg))
     check(tg[IP_VPN]["hostname"] == "laptop" and tg[IP_VPN]["mac"] == "", "targets: VPN peer named like the peer")
 finally:
-    M.build_leases, M.arp_online, M._devices_wg_peers, M._bwm._host_ipv4_addrs = real_bl, real_arp, real_wg, real_own
+    M.build_leases, M.arp_online, M._devm._devices_wg_peers, M._bwm._host_ipv4_addrs = real_bl, real_arp, real_wg, real_own
 
 # ── endpoint ───────────────────────────────────────────────────────────────
 r = H.request("GET", "/api/bandwidth/top?range=24h&dir=down")

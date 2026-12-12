@@ -588,7 +588,7 @@ def _bw_client_targets(now=None):
         if online:
             active[ip] = lease
     try:
-        peers = _host._devices_wg_peers()
+        peers = _host._devm._devices_wg_peers()
     except Exception:
         peers = []
     for p in peers:
@@ -940,7 +940,7 @@ def _bw_device_index(now=None):
         return _BW_DEVIDX["idx"]
     by_mac, by_ip = {}, {}
     try:
-        devices = _host._devices_state()[0] or []
+        devices = _host._devm._devices_state()[0] or []
     except Exception as exc:
         print("[bw-clients] device inventory unreadable: %r" % (exc,), flush=True)
         devices = []

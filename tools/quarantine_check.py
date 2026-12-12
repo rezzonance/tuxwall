@@ -334,7 +334,7 @@ def t_api():
         st = os.path.join(H.scratch, "dw-state")
         conf = os.path.join(H.scratch, "dw-conf")
         os.makedirs(st)
-        A.DEVICES_STATE_DIR, A.DEVICES_CONF_DIR = st, conf
+        A._devm.DEVICES_STATE_DIR, A._devm.DEVICES_CONF_DIR = st, conf
         A.DEVICES_WG_SNAPSHOT = os.path.join(H.scratch, "wg-peers.json")
         A.DEVICES_WG_SNAPSHOT_LEGACY = os.path.join(H.scratch, "legacy-wg-peers.json")
         A.ALERT_CONFIG_FILE = os.path.join(H.scratch, "alerts.json")
@@ -348,7 +348,7 @@ def t_api():
         env = Q.Env(state_file=os.path.join(qd, "quarantine.json"), log_file=os.path.join(qd, "actions.jsonl"),
                     run=net, sys_net=os.path.join(qd, "sysnet"))
         env.nft, env.ip = "/usr/sbin/nft", "/usr/sbin/ip"
-        A._QUAR["env"] = env
+        A._devm._QUAR["env"] = env
         A._detect_wan_iface = lambda: "wan0"
         sent = []
         A._notify_async = lambda inc, tr, force=False, priority=None, gate=None: sent.append((inc, tr, force, priority))
@@ -407,18 +407,18 @@ def t_api():
         check(r.status == 403 and r.json["code"] == "router", "API: router refused")
         # minute sync: address change + expiry
         n0 = len(net.scripts)
-        A.devices_quarantine_sync()
+        A._devm.devices_quarantine_sync()
         check(len(net.scripts) == n0, "sync: nothing changed -> no rewrite")
         write_devices([dict(da, ips=["192.0.2.52"], current_ips=["192.0.2.52"], ipv6=[]), db])
         net.neigh = [n for n in net.neigh if n["dst"] != "192.0.2.50"]
-        A.devices_quarantine_sync()
+        A._devm.devices_quarantine_sync()
         check(len(net.scripts) == n0 + 1 and "192.0.2.52" in net.table and "192.0.2.50" not in net.table,
               "sync: new address -> table rewritten")
         # the neighbour table is read directly: a new address of the MAC is
         # blocked before the inventory knows it (DW-7)
         net.neigh.append({"dst": "192.0.2.53", "lladdr": MAC_A})
         net.neigh.append({"dst": "2001:db8::53", "lladdr": MAC_A})
-        A.devices_quarantine_sync()
+        A._devm.devices_quarantine_sync()
         check(len(net.scripts) == n0 + 2 and "192.0.2.53" in net.table and "2001:db8::53" in net.table
               and "192.0.2.52" in net.table, "sync: new neighbour address of the MAC blocked at once (DW-7)")
         r = H.request("POST", "/api/devices/%s/quarantine" % db["id"], role="admin", origin=H.SAME,
@@ -431,7 +431,7 @@ def t_api():
         with open(env.state_file, "w") as f:
             json.dump(data, f)
         sent.clear()
-        res = A.devices_quarantine_sync()
+        res = A._devm.devices_quarantine_sync()
         check(res["expired"] == 1 and MAC_B not in net.table and sent and "expired" in sent[-1][0]["detail"],
               "sync: expiry -> removed from the table + alert")
         check(Q.read_actions(env, db["id"])[-1]["action"] == "expire", "expiry logged")
@@ -451,7 +451,7 @@ def t_api():
         # device alert settings
         check(H.request("GET", "/api/devices/alerts", role="viewer").status == 403, "alerts config: viewer 403")
         r = H.request("GET", "/api/devices/alerts", role="admin")
-        check(r.json["config"] == A.DEVICE_ALERT_DEFAULTS, "alerts config: defaults")
+        check(r.json["config"] == A._devm.DEVICE_ALERT_DEFAULTS, "alerts config: defaults")
         with open(A.ALERT_CONFIG_FILE, "w") as f:
             json.dump({"enabled": True, "ntfy_url": "https://ntfy.example/x", "min_severity": "critical"}, f)
         r = H.request("POST", "/api/devices/alerts", role="admin", origin=H.SAME,
@@ -464,13 +464,13 @@ def t_api():
         A.save_alert_config({"enabled": True, "ntfy_url": "https://ntfy.example/x", "min_severity": "warning"})
         check(json.load(open(A.ALERT_CONFIG_FILE)).get("devices", {}).get("new_device") == "all",
               "saving the incident alert settings keeps the device settings")
-        A.save_device_alert_config({"new_device": "lan", "min_severity": "medium"})
+        A._devm.save_device_alert_config({"new_device": "lan", "min_severity": "medium"})
         # alert pass over events.jsonl
         ev = st + "/events.jsonl"
         with open(ev, "w") as f:
             f.write(json.dumps({"type": "new_device", "device": "m0000000000aa", "ts": int(now)}) + "\n")
         sent.clear()
-        check(A.devices_alert_pass() == 0 and not sent, "alerts: first pass starts at the end (no history replay)")
+        check(A._devm.devices_alert_pass() == 0 and not sent, "alerts: first pass starts at the end (no history replay)")
         iot = dict(base, **dev("m02005e005303", "02:00:5e:00:53:03", ["192.0.2.70"], name="plug"), zone="opt1",
                    zone_name="IoT", baseline=False, first_seen=int(now))
         newlan = dict(base, **dev("m02005e005304", "02:00:5e:00:53:04", ["192.0.2.71"], name="newbie"),
@@ -486,7 +486,7 @@ def t_api():
                       {"type": "finding", "device": da["id"], "finding": f_lo["id"], "severity": "low"}):
                 f.write(json.dumps(dict(e, ts=int(now))) + "\n")
             f.write('{"type": "finding", "partial')        # incomplete line: left for the next pass
-        check(A.devices_alert_pass() == 2, "alerts: LAN new device + critical finding sent")
+        check(A._devm.devices_alert_pass() == 2, "alerts: LAN new device + critical finding sent")
         titles = [s[0]["title"] for s in sent]
         check(titles == ["New device on LAN: newbie", "Device flagged: laptop"] and sent[0][3] == "default"
               and sent[1][0]["severity"] == "critical", "alerts: IoT new device and low finding skipped (%r)" % titles)
@@ -500,10 +500,10 @@ def t_api():
         f_loc = {"title": "Connected to a known malware host (local indicator list)", "source": "local",
                  "kind": "intel_connection", "indicator": "203.0.113.10", "count": 4,
                  "details": {"port": 443, "proto": "tcp"}}
-        txt = A._device_alert_what(f_loc)
+        txt = A._devm._device_alert_what(f_loc)
         check(txt.count("local indicator list") == 1 and "203.0.113.10" in txt and "port 443/tcp" in txt
               and "seen 4 times" in txt, "DW-10: no '(local indicator list) - local indicator list' (%r)" % txt)
-        t2 = A._device_alert_what({"title": "ET MALWARE Example", "source": "suricata", "kind": "ids_alert",
+        t2 = A._devm._device_alert_what({"title": "ET MALWARE Example", "source": "suricata", "kind": "ids_alert",
                                    "indicator": "sid:2024897", "details": {"peer": "203.0.113.11"}})
         check("signature 2024897" in t2 and "203.0.113.11" in t2 and "(Suricata)" in t2, "DW-10: IDS alert text (%r)" % t2)
         check("Example Corp." in sent[0][0]["detail"] and "private" not in sent[0][0]["detail"].lower(),
@@ -513,11 +513,11 @@ def t_api():
             f.write(json.dumps({"type": "finding", "device": da["id"], "finding": f_hi["id"], "severity": "critical",
                                 "ts": int(now)}) + "\n")
         sent.clear()
-        check(A.devices_alert_pass() == 0 and not sent, "alerts: same finding again -> deduped")
+        check(A._devm.devices_alert_pass() == 0 and not sent, "alerts: same finding again -> deduped")
         with open(ev, "a") as f:
             f.write(json.dumps({"type": "finding", "device": da["id"], "finding": f_hi["id"], "severity": "critical",
                                 "escalated": True, "ts": int(now)}) + "\n")
-        check(A.devices_alert_pass() == 1, "alerts: escalation re-alerts")
+        check(A._devm.devices_alert_pass() == 1, "alerts: escalation re-alerts")
         # rate limit
         fl = [dict(f_hi, id="%016x" % i) for i in range(15)]
         write_devices([da, db], fl)
@@ -526,7 +526,7 @@ def t_api():
                 f.write(json.dumps({"type": "finding", "device": da["id"], "finding": x["id"], "severity": "critical",
                                     "ts": int(now)}) + "\n")
         sent.clear()
-        n = A.devices_alert_pass()
+        n = A._devm.devices_alert_pass()
         stj = json.load(open(A.DEVICE_ALERT_STATE))
         check(n == 7 and stj["held"] == 8 and len(stj["window"]) == 10, "alerts: max 10 per hour, rest held (%d, %r)"
               % (n, {k: stj[k] for k in ("held",)}))
@@ -538,9 +538,9 @@ def t_api():
         with open(A.DEVICE_ALERT_STATE, "w") as f:
             json.dump(stj, f)
         write_devices([da, db, newlan], [])
-        A.save_device_alert_config({"new_device": "all"})
+        A._devm.save_device_alert_config({"new_device": "all"})
         sent.clear()
-        A.devices_alert_pass()
+        A._devm.devices_alert_pass()
         check(any("held back" in s[0]["detail"] or "held back" in s[0]["title"] for s in sent),
               "alerts: held-back count reported once the window has room")
         check(os.stat(A.DEVICE_ALERT_STATE).st_mode & 0o777 == 0o600, "alert state 0600")
@@ -550,7 +550,7 @@ def t_api():
         with open(ev, "a") as f:
             f.write(json.dumps({"type": "new_device", "device": priv["id"], "private_mac": True, "ts": int(now)}) + "\n")
         sent.clear()
-        A.devices_alert_pass()
+        A._devm.devices_alert_pass()
         d0 = [s[0]["detail"] for s in sent if priv["name"] in s[0]["title"]]
         check(d0 and d0[0].startswith("Private (randomised) MAC address.") and "(private MAC)" not in d0[0],
               "DW-10: new-device alert says 'private MAC' once (%r)" % d0)

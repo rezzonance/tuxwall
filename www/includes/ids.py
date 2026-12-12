@@ -174,7 +174,7 @@ def _suricata_sid_hits(sid, addrs=None, window=SURICATA_WINDOW):
 def _suricata_suppress_device(body):
     """Inventory record for scope "device": by device id or by one of its
     addresses (Sensors rows) -> {id, name, addrs = current v4/v6}."""
-    devices = (_host._devices_state()[0] if _host._dw is not None else None) or []
+    devices = (_host._devm._devices_state()[0] if _host._dw is not None else None) or []
     did = str(body.get("device") or "")
     ip = str(body.get("ip") or "").strip()
     dev = None

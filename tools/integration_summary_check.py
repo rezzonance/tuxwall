@@ -188,7 +188,7 @@ A.https_status = lambda: json.loads(json.dumps(HTTPS["value"]))
 A._dpkg_version = lambda pkg: "3.3.6"
 A.APT_LISTS_DIR = APT_DIR
 A._boot_time = lambda: int(NOW) - 5000
-A.build_devices_summary = lambda: {
+A._devm.build_devices_summary = lambda: {
     "ok": True, "available": True, "running": True, "generated_at": int(NOW), "devices": 12, "online": 9,
     "new_24h": 1, "flagged": 2, "critical": 1, "warning": 1, "quarantined": 0, "findings_active": 3,
     "worst": {"severity": "critical", "reason": "Connected to a known botnet C2 server (Feodo Tracker)",

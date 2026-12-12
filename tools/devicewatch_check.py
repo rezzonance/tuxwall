@@ -1154,11 +1154,11 @@ def t_api():
         st = os.path.join(H.scratch, "dw-state")
         conf = os.path.join(H.scratch, "dw-conf")
         os.makedirs(st)
-        A.DEVICES_STATE_DIR, A.DEVICES_CONF_DIR = st, conf
+        A._devm.DEVICES_STATE_DIR, A._devm.DEVICES_CONF_DIR = st, conf
         A.DEVICES_WG_SNAPSHOT = os.path.join(H.scratch, "shared", "wg-peers.json")
         A.DEVICES_WG_SNAPSHOT_LEGACY = os.path.join(H.scratch, "wg-peers.json")
         if A._qm is not None:      # never the router's real quarantine list
-            A._QUAR["env"] = A._qm.Env(state_file=os.path.join(H.scratch, "quarantine.json"),
+            A._devm._QUAR["env"] = A._qm.Env(state_file=os.path.join(H.scratch, "quarantine.json"),
                                        log_file=os.path.join(H.scratch, "device-actions.jsonl"))
         r = H.request("GET", "/api/devices", role="viewer")
         check(r.status == 200 and r.json["available"] is False and r.json["devices"] == [],
@@ -1179,7 +1179,7 @@ def t_api():
         r = H.request("GET", "/api/devices", role="viewer")
         d = (r.json or {}).get("devices", [{}])[0]
         check(r.status == 200 and d.get("health") == "critical" and d.get("risk") == 60
-              and set(d) == set(A.DEVICE_VIEWER_FIELDS) | {"quarantine"} and C2_IP not in r.body.decode(),
+              and set(d) == set(A._devm.DEVICE_VIEWER_FIELDS) | {"quarantine"} and C2_IP not in r.body.decode(),
               "API list (viewer): recomputed health, viewer fields only, no indicator/destination (%r)" % sorted(d))
         r = H.request("GET", "/api/devices", role="admin")
         check("findings" in r.json["devices"][0] and "top_destinations" not in r.json["devices"][0],
@@ -1242,7 +1242,7 @@ def t_api():
         H.request("POST", "/api/devices/feeds/key", role="admin", origin=H.SAME, body={"key": ""})
         check(not os.path.exists(kp), "key: cleared")
         # DW-8 through the API: the router's own addresses and LAN networks refused
-        A._devices_local_context = lambda: (["192.0.2.1", "198.51.100.2"], ["192.0.2.0/26", "2001:db8:1::/64"])
+        A._devm._devices_local_context = lambda: (["192.0.2.1", "198.51.100.2"], ["192.0.2.0/26", "2001:db8:1::/64"])
         for v in ("192.0.2.1", "192.0.2.30", "2001:db8:1::99", "0.0.0.0"):
             r = H.request("POST", "/api/devices/indicators", role="admin", origin=H.SAME,
                           body={"action": "add", "indicator": {"value": v}})
@@ -1270,11 +1270,11 @@ def t_api():
         mine = dict(dev, ips=["192.0.2.10", "192.0.2.77"], current_ips=["192.0.2.10"])
         A._dnsf.load_bans = lambda: [{"ip": "192.0.2.77"}, {"ip": "192.0.2.10"}]
         if A._qm is not None:
-            check(A._quar_detail(mine, [mine, other])["lease_banned"] == ["192.0.2.10"]
-                  and A._quar_detail(other, [mine, other])["lease_banned"] == ["192.0.2.77"],
+            check(A._devm._quar_detail(mine, [mine, other])["lease_banned"] == ["192.0.2.10"]
+                  and A._devm._quar_detail(other, [mine, other])["lease_banned"] == ["192.0.2.77"],
                   "DW-5: the ban note names only the device's own current address")
         # integration summary section
-        A.build_devices_summary.__globals__["_INTEG_CACHES"]["devices"].drop()
+        A._INTEG_CACHES["devices"].drop()
         j = A._integ_devices()
         check(j["ok"] and j["flagged"] == 1 and j["quarantined"] == 0 and set(j["worst"]) ==
               {"severity", "reason", "device_name", "last", "guidance"} and C2_IP not in json.dumps(j),
@@ -1293,7 +1293,7 @@ def t_api():
         real_dg = A._dg
         A._dg = None
         try:
-            check(A._devices_guidance(fnd, "phone") is None and
+            check(A._devm._devices_guidance(fnd, "phone") is None and
                   H.request("GET", "/api/devices/" + dev["id"], role="admin").status == 200,
                   "guidance: without the module the views still answer (guidance null)")
         finally:
@@ -1307,11 +1307,11 @@ def t_api():
         A._wgm.load_wg_state = lambda: {"peers": [{"public_key": WG_PK, "name": "Laptop VPN", "address": "192.0.2.130/24",
                                               "private_key": "c2VjcmV0"}]}
         w(A.DEVICES_WG_SNAPSHOT_LEGACY, "{}")
-        check(A._devices_wg_snapshot() is True and A._devices_wg_snapshot() is False, "WG snapshot: written once, unchanged -> no write")
+        check(A._devm._devices_wg_snapshot() is True and A._devm._devices_wg_snapshot() is False, "WG snapshot: written once, unchanged -> no write")
         check(os.path.dirname(A.DEVICES_WG_SNAPSHOT).endswith("/shared") and not os.path.exists(A.DEVICES_WG_SNAPSHOT_LEGACY)
               and os.stat(os.path.dirname(A.DEVICES_WG_SNAPSHOT)).st_mode & 0o777 == 0o755,
               "DW-4: snapshot in its own directory (mapped by the unit), the old single file removed")
-        check(A._devices_wg_peers()[0]["public_key"] == WG_PK, "DW-4: quarantine reads the new snapshot")
+        check(A._devm._devices_wg_peers()[0]["public_key"] == WG_PK, "DW-4: quarantine reads the new snapshot")
         snap = open(A.DEVICES_WG_SNAPSHOT).read()
         sj = json.loads(snap)
         check(pre not in snap and "c2VjcmV0" not in snap and "privkeyAAA" not in snap and "203.0.113.9" not in snap
@@ -1329,7 +1329,7 @@ def t_api():
           "PublicKey = %s\nAllowedIPs = 198.18.0.0/24\n" % (WG_PK, pre, pk3))
         A._wgm.load_wg_state = lambda: {"peers": [{"public_key": WG_PK, "name": "Laptop VPN", "address": "192.0.2.130/24"},
                                              {"public_key": pk2, "name": "new-phone", "address": "192.0.2.131/24"}]}
-        A._devices_wg_snapshot()
+        A._devm._devices_wg_snapshot()
         sj = {p["public_key"]: p for p in json.load(open(A.DEVICES_WG_SNAPSHOT))["peers"]}
         check(sj[WG_PK]["allowed_ips"] == ["192.0.2.130/32", "2001:db8:2::82/128"] and sj[WG_PK]["name"] == "Laptop VPN"
               and sj[pk2]["allowed_ips"][0] == "192.0.2.131/32" and sj[pk2]["allowed_ips"][1].endswith("/128")
@@ -1338,7 +1338,7 @@ def t_api():
         if A._qm is not None:
             ctx = {"macs": set(), "ips": set(), "gateways": set(), "gateway_macs": set(), "wan": ["wan0"], "neigh": {}}
             site = {"id": dw.wg_id(pk3), "wg_public_key": pk3, "current_ips": ["198.18.0.0/24"]}
-            t = A._qm.device_targets(site, [site], A._devices_wg_peers())
+            t = A._qm.device_targets(site, [site], A._devm._devices_wg_peers())
             check((A._qm.check_request(site, t, "isolate", "none", ctx) or (0, {}))[1].get("code") == "wide_peer",
                   "DW-15: the site-to-site peer from the config is refused")
         # INFO-2: the router's own names (hostname, .local, DHCP domain, Local domains on its addresses)
@@ -1348,7 +1348,7 @@ def t_api():
                                   {"domain": "nas.home.arpa", "ip": "192.0.2.40"}]
         A.discover_local_domains = lambda: [{"domain": "fw.lab.example", "ip": "198.51.100.2"}]
         A._read_kea = lambda: {"Dhcp4": {"subnet4": [{"option-data": [{"name": "domain-name", "data": "lan.example"}]}]}}
-        names = A._devices_router_names(["192.0.2.1", "198.51.100.2"])
+        names = A._devm._devices_router_names(["192.0.2.1", "198.51.100.2"])
         check({"gateway.home.arpa", "fw.lab.example", host, host + ".local", host + ".lan.example"} <= set(names)
               and "nas.home.arpa" not in names, "INFO-2: router names collected (%d)" % len(names))
         for v in ("gateway.home.arpa", host + ".local"):
@@ -1479,24 +1479,24 @@ def t_api():
         A.ALERT_CONFIG_FILE = os.path.join(H.scratch, "alerts.json")
         A.DEVICE_ALERT_STATE = os.path.join(H.scratch, "device-alerts.json")
         sent_a = []
-        real_send = A._device_alert_send
-        A._device_alert_send = lambda key, sev, title, detail, priority=None: sent_a.append(title)
+        real_send = A._devm._device_alert_send
+        A._devm._device_alert_send = lambda key, sev, title, detail, priority=None: sent_a.append(title)
         try:
             evp = st + "/events.jsonl"
             open(evp, "a").close()
-            A.devices_alert_pass()
+            A._devm.devices_alert_pass()
             with open(evp, "a") as fh:
                 fh.write(json.dumps({"type": "finding", "device": dw.mac_id(MAC_B), "finding": f_tv["id"],
                                      "severity": "high", "ts": int(tnow)}) + "\n")
-            n_sil = A.devices_alert_pass()
+            n_sil = A._devm.devices_alert_pass()
             for x in H.request("GET", "/api/devices/silence", role="admin").json["rules"]:
                 rr = H.request("POST", "/api/devices/silence", role="admin", origin=H.SAME, body={"action": "remove", "id": x["id"]})
             with open(evp, "a") as fh:
                 fh.write(json.dumps({"type": "finding", "device": dw.mac_id(MAC_B), "finding": f_tv["id"],
                                      "severity": "high", "ts": int(tnow) + 1}) + "\n")
-            n_unsil = A.devices_alert_pass()
+            n_unsil = A._devm.devices_alert_pass()
         finally:
-            A._device_alert_send = real_send
+            A._devm._device_alert_send = real_send
         check(n_sil == 0 and n_unsil == 1 and sent_a == ["Device flagged: tv-b"] and rr.status == 200
               and rr.json["rules"] == [] and json.load(open(conf + "/silence.json"))["rules"] == [],
               "alerts: silenced -> no push; Unsilence -> rules empty, the next event alerts (%r)" % sent_a)
@@ -1512,29 +1512,29 @@ def t_api():
               and "ads.tv-vendor.example" not in json.dumps(s) and C2_IP not in json.dumps(s),
               "summary: active/new zones/feeds key/quarantine expiry, no indicator (%r)" % sorted(s))
         # Zeek checksum switch: command building, result parsing, state (no zeekctl is ever run here)
-        real_sr = A.ZEEK_SYSTEMD_RUN
+        real_sr = A._devm.ZEEK_SYSTEMD_RUN
         try:
-            A.ZEEK_SYSTEMD_RUN = os.path.join(H.scratch, "no-systemd-run")
-            direct = (A._zeek_checksums_cmd(True), A._zeek_checksums_cmd(False))
-            A.ZEEK_SYSTEMD_RUN = sys.executable          # any existing file stands in for systemd-run
-            via = A._zeek_checksums_cmd(True) if os.path.isdir("/run/systemd/system") else None
+            A._devm.ZEEK_SYSTEMD_RUN = os.path.join(H.scratch, "no-systemd-run")
+            direct = (A._devm._zeek_checksums_cmd(True), A._devm._zeek_checksums_cmd(False))
+            A._devm.ZEEK_SYSTEMD_RUN = sys.executable          # any existing file stands in for systemd-run
+            via = A._devm._zeek_checksums_cmd(True) if os.path.isdir("/run/systemd/system") else None
         finally:
-            A.ZEEK_SYSTEMD_RUN = real_sr
-        check(direct[0] == [A.ZEEK_SITE_SETUP, "--checksums", "on"] and direct[1][-1] == "off",
+            A._devm.ZEEK_SYSTEMD_RUN = real_sr
+        check(direct[0] == [A._devm.ZEEK_SITE_SETUP, "--checksums", "on"] and direct[1][-1] == "off",
               "zeek: command per state (no systemd: the script directly)")
         check(via is None or (via[0] == sys.executable and "--wait" in via and "--pipe" in via
-                              and "--unit=" + A.ZEEK_SETUP_UNIT in via and via[-3:] == [A.ZEEK_SITE_SETUP, "--checksums", "on"]),
+                              and "--unit=" + A._devm.ZEEK_SETUP_UNIT in via and via[-3:] == [A._devm.ZEEK_SITE_SETUP, "--checksums", "on"]),
               "zeek: on systemd the script runs as a transient unit outside the API sandbox (%r)" % via)
-        okb, msgb = A._zeek_checksums_result(1, "Failed to start transient service unit: Unit %s.service was already loaded "
-                                                "or has a fragment file.\n" % A.ZEEK_SETUP_UNIT)
+        okb, msgb = A._devm._zeek_checksums_result(1, "Failed to start transient service unit: Unit %s.service was already loaded "
+                                                "or has a fragment file.\n" % A._devm.ZEEK_SETUP_UNIT)
         check(not okb and "already running" in msgb, "zeek: a second transient run -> 'already running'")
-        check(A._zeek_checksums_policy("## x\n@load policy/protocols/conn/mac-logging\nredef ignore_checksums = T;\n")
-              and A._zeek_checksums_policy("  redef  ignore_checksums=T ;")
-              and not A._zeek_checksums_policy("# redef ignore_checksums = T;\n@load policy/protocols/conn/mac-logging")
-              and not A._zeek_checksums_policy("redef ignore_checksums = F;"), "zeek: policy parser (commented / F = off)")
-        ok, msg = A._zeek_checksums_result(0, "zeek: site policy deployed (mac-logging + ignore_checksums)\n")
-        ok1, msg1 = A._zeek_checksums_result(1, "zeek: 'zeekctl check' failed\n/opt/zeek/share/zeek/site/local.zeek, line 3\n")
-        ok2, _m2 = A._zeek_checksums_result(None, "")
+        check(A._devm._zeek_checksums_policy("## x\n@load policy/protocols/conn/mac-logging\nredef ignore_checksums = T;\n")
+              and A._devm._zeek_checksums_policy("  redef  ignore_checksums=T ;")
+              and not A._devm._zeek_checksums_policy("# redef ignore_checksums = T;\n@load policy/protocols/conn/mac-logging")
+              and not A._devm._zeek_checksums_policy("redef ignore_checksums = F;"), "zeek: policy parser (commented / F = off)")
+        ok, msg = A._devm._zeek_checksums_result(0, "zeek: site policy deployed (mac-logging + ignore_checksums)\n")
+        ok1, msg1 = A._devm._zeek_checksums_result(1, "zeek: 'zeekctl check' failed\n/opt/zeek/share/zeek/site/local.zeek, line 3\n")
+        ok2, _m2 = A._devm._zeek_checksums_result(None, "")
         check(ok and "deployed" in msg and not ok1 and "restored" in msg1 and "/opt" not in msg1 and not ok2,
               "zeek: result parsing (deployed / check failed -> restored, no paths / timeout)")
         site = os.path.join(H.scratch, "zeek-site")
@@ -1543,7 +1543,7 @@ def t_api():
         w(site + "/tuxwall-devicewatch.zeek", "@load policy/protocols/conn/mac-logging\n")
         script = os.path.join(H.scratch, "zeek-site-setup.sh")
         w(script, "#!/bin/bash\n# zeek-site-setup.sh [--checksums on|off]\n")
-        A.ZEEK_SITE_DIRS, A.ZEEK_SITE_SETUP = (site,), script
+        A._devm.ZEEK_SITE_DIRS, A._devm.ZEEK_SITE_SETUP = (site,), script
         w(st + "/status.json", json.dumps({"generated_at": int(time.time()), "warnings": [
             {"code": "zeek_bad_checksums", "text": "Zeek sees bad checksums", "hint": "x"}],
             "sources": {"zeek": {"lines": 900, "tcp": 400, "bad_checksum": 376, "l2": 900}}}))
@@ -1559,10 +1559,10 @@ def t_api():
               and H.request("POST", "/api/devices/zeek-checksums", role="admin", origin=H.SAME, body={"enabled": "yes"}).status == 400,
               "zeek POST: viewer 403, foreign Origin 403, enabled must be a bool")
         ran = []
-        real_run = A._zeek_checksums_run
-        A._zeek_checksums_run = lambda on, who: ran.append((on, who))
+        real_run = A._devm._zeek_checksums_run
+        A._devm._zeek_checksums_run = lambda on, who: ran.append((on, who))
         try:
-            A._ZEEK_CK_JOB.clear()
+            A._devm._ZEEK_CK_JOB.clear()
             r = H.request("POST", "/api/devices/zeek-checksums", role="admin", origin=H.SAME, body={"enabled": False})
             busy = H.request("POST", "/api/devices/zeek-checksums", role="admin", origin=H.SAME, body={"enabled": True})
             for _i in range(50):
@@ -1570,15 +1570,15 @@ def t_api():
                     break
                 time.sleep(0.02)
         finally:
-            A._zeek_checksums_run = real_run
-            A._ZEEK_CK_JOB.clear()
-            A._ZEEK_CK_JOB["running"] = False
+            A._devm._zeek_checksums_run = real_run
+            A._devm._ZEEK_CK_JOB.clear()
+            A._devm._ZEEK_CK_JOB["running"] = False
         check(r.status == 202 and r.json["started"] and busy.status == 409 and ran == [(False, "boss")],
               "zeek POST: starts one background job, a second one while it runs -> 409 (%r)" % ran)
         w(script, "#!/bin/bash\n# old script\n")
         check(H.request("POST", "/api/devices/zeek-checksums", role="admin", origin=H.SAME, body={"enabled": True}).status == 409,
               "zeek POST: an old zeek-site-setup.sh without --checksums -> 409")
-        A.ZEEK_SITE_DIRS = (os.path.join(H.scratch, "no-zeek"),)
+        A._devm.ZEEK_SITE_DIRS = (os.path.join(H.scratch, "no-zeek"),)
         check(H.request("GET", "/api/devices/feeds", role="viewer").json["zeek_checksums"]["installed"] is False
               and H.request("POST", "/api/devices/zeek-checksums", role="admin", origin=H.SAME, body={"enabled": True}).status == 409,
               "zeek: not installed -> hidden state, POST 409")
@@ -1673,9 +1673,9 @@ def t_forget_api():
         st = os.path.join(H.scratch, "dw-state")
         conf = os.path.join(H.scratch, "dw-conf")
         os.makedirs(st)
-        A.DEVICES_STATE_DIR, A.DEVICES_CONF_DIR = st, conf
+        A._devm.DEVICES_STATE_DIR, A._devm.DEVICES_CONF_DIR = st, conf
         if A._qm is not None:
-            A._QUAR["env"] = A._qm.Env(state_file=os.path.join(H.scratch, "quarantine.json"),
+            A._devm._QUAR["env"] = A._qm.Env(state_file=os.path.join(H.scratch, "quarantine.json"),
                                        log_file=os.path.join(H.scratch, "device-actions.jsonl"))
         now = int(time.time())
 
@@ -1713,7 +1713,7 @@ def t_forget_api():
         w(st + "/devices.json", json.dumps({"schema": 1, "generated_at": now, "devices": [a2, b, c]}))
         ids = {d["id"] for d in H.request("GET", "/api/devices", role="admin").json["devices"]}
         check(a["id"] in ids, "seen again after the request: shown again")
-        src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
+        src = open(os.path.join(ROOT, "www", "includes", "devices_api.py")).read()     # out of api_server.py (3.6.0)
         check("forget.json" in src and "engine.json" not in src.split("def _devices_forget")[1].split("\ndef ")[0],
               "the API never edits the engine state (overlay only)")
     finally:
@@ -2242,7 +2242,7 @@ def t_behaviour_api():
         conf = os.path.join(H.scratch, "dw-conf")
         os.makedirs(st)
         os.makedirs(conf)
-        A.DEVICES_STATE_DIR, A.DEVICES_CONF_DIR = st, conf
+        A._devm.DEVICES_STATE_DIR, A._devm.DEVICES_CONF_DIR = st, conf
         now = time.time()
         dev = {"id": dw.mac_id(MAC_I), "kind": "mac", "name": "esp-a1b2c3", "mac": MAC_I, "type": "iot",
                "first_seen": int(now - 86400 * 9), "last_seen": int(now), "online": True, "baseline": True,
@@ -2278,7 +2278,7 @@ def t_behaviour_api():
         s = H.request("GET", "/api/devices/summary", role="viewer").json
         rec = H.request("GET", "/api/devices/findings/recent?limit=50&silenced=1", role="admin").json
         det = H.request("GET", "/api/devices/" + dev["id"], role="admin").json
-        A.build_devices_summary.__globals__["_INTEG_CACHES"]["devices"].drop()
+        A._INTEG_CACHES["devices"].drop()
         integ = A._integ_devices()
         check(s["flagged"] == 0 and s["findings_active"] == 0 and not [x for x in rec["findings"] if x["kind"] == "beaconing"]
               and det["findings"] == [] and det["device"]["health"] == "normal" and integ["findings"] == []

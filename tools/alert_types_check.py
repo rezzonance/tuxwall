@@ -285,7 +285,7 @@ def t_api():
         A.save_alert_config({})
         check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
               "alerts.json written 0600 (was 0644), same settings")
-        A.save_device_alert_config({})
+        A._devm.save_device_alert_config({})
         check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600, "device alert save keeps 0600")
         with open(A.ALERT_CONFIG_FILE + ".tmp", "w") as f:
             f.write("{}")
@@ -381,9 +381,9 @@ def t_api():
         A.save_alert_types({"modes": {"device-quarantine": "off", "device-new": "dashboard"}}, {"username": "boss"})
         dispatched.clear()
         n = len(AH.load_log())
-        A._device_alert_send("q-aa", "warning", "Device quarantined: cam", "Internet blocked by boss.")
-        A._device_alert_send("n:bb", "info", "New device on LAN: printer", "Unknown vendor.")
-        A._device_alert_send("f:cc", "critical", "Device flagged: tv", "C2 contact.")
+        A._devm._device_alert_send("q-aa", "warning", "Device quarantined: cam", "Internet blocked by boss.")
+        A._devm._device_alert_send("n:bb", "info", "New device on LAN: printer", "Unknown vendor.")
+        A._devm._device_alert_send("f:cc", "critical", "Device flagged: tv", "C2 contact.")
         settle(n, 2)
         check(not log_for("device:q-aa") and ("device:q-aa", "device") not in dispatched,
               "device alert of an Off type: nothing sent or listed")
@@ -397,7 +397,7 @@ def t_api():
         raw = json.load(open(A.ALERT_CONFIG_FILE))
         check(raw.get("types", {}).get("disk") == "off" and raw["min_severity"] == "critical",
               "save_alert_config keeps types")
-        A.save_device_alert_config({"new_device": "all"})
+        A._devm.save_device_alert_config({"new_device": "all"})
         raw = json.load(open(A.ALERT_CONFIG_FILE))
         check(raw.get("types", {}).get("disk") == "off" and raw["devices"]["new_device"] == "all",
               "save_device_alert_config keeps types")
