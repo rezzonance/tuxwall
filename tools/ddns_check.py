@@ -798,7 +798,7 @@ def t_alert_registry():
     t = [x for x in alert_types.compose([]) if x["id"] == "ddns-failed"][0]
     check(t["default"] == "dashboard" and t["title"] == "Dynamic DNS update failed", "default Dashboard only")
     check(alert_history.source_of("ddns:failed:0a1b2c3d")[0] == "wan", "System > Alerts source: WAN")
-    src = open(os.path.join(INC, "api_server.py")).read()
+    src = open(os.path.join(INC, "alerts_glue.py")).read()     # out of api_server.py (3.6.0)
     body = src[src.index("def _incident_conditions():"):src.index("def _svc_health_conditions():")]
     check('add("ddns:failed:%s" % eid, "warning", title, detail)' in body, "incident monitor raises ddns:failed:<id>")
 

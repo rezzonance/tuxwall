@@ -1377,9 +1377,9 @@ def t_api():
         try:
             inc = {"id": "x", "severity": "warning", "title": "Suricata IDS is not running",
                    "detail": "suricata.service is not active. Check the service on System > Maintenance."}
-            A._dispatch_alert({"enabled": True, "ntfy_url": "http://127.0.0.1:9/t", "notify_resolved": True},
+            A._alg._dispatch_alert({"enabled": True, "ntfy_url": "http://127.0.0.1:9/t", "notify_resolved": True},
                               inc, "resolved")
-            A._dispatch_alert({"enabled": True, "ntfy_url": "http://127.0.0.1:9/t", "min_severity": "info"},
+            A._alg._dispatch_alert({"enabled": True, "ntfy_url": "http://127.0.0.1:9/t", "min_severity": "info"},
                               inc, "opened")
         finally:
             A.urllib.request.urlopen = real_open
@@ -1476,7 +1476,7 @@ def t_api():
                             body={"action": "remove", "id": "s000000000000"}).status == 404,
               "silence: unknown device 404, too-broad suffix 400, bad action 400, unknown id 404")
         # alerts: an event for a silenced finding sends nothing; after Unsilence it does
-        A.ALERT_CONFIG_FILE = os.path.join(H.scratch, "alerts.json")
+        A._alg.ALERT_CONFIG_FILE = os.path.join(H.scratch, "alerts.json")
         A.DEVICE_ALERT_STATE = os.path.join(H.scratch, "device-alerts.json")
         sent_a = []
         real_send = A._devm._device_alert_send

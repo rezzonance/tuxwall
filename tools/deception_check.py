@@ -1308,35 +1308,35 @@ def t_canary_fast():
 def t_collector_alert():
     """2026-12-08: collector:down / collector:stale only where the collector
     runs, debounced."""
-    saved = (A.COLLECTOR_PATHS, A._collector_health)
+    saved = (A._alg.COLLECTOR_PATHS, A._alg._collector_health)
     try:
-        A.COLLECTOR_PATHS = (os.path.join(TMP, "no-such-collector"),)
-        A._collector_health = lambda: (None, "refused")
-        check(all(A._collector_conditions() == [] for _ in range(6)),
+        A._alg.COLLECTOR_PATHS = (os.path.join(TMP, "no-such-collector"),)
+        A._alg._collector_health = lambda: (None, "refused")
+        check(all(A._alg._collector_conditions() == [] for _ in range(6)),
               "no local collector: never a collector alert (normal installs)")
         marker = os.path.join(TMP, "tuxwall-collector.py")
         open(marker, "w").close()
-        A.COLLECTOR_PATHS = (marker,)
-        A._COLLECTOR_WATCH.update(fails=0, detail="")
-        runs = [A._collector_conditions() for _ in range(4)]
+        A._alg.COLLECTOR_PATHS = (marker,)
+        A._alg._COLLECTOR_WATCH.update(fails=0, detail="")
+        runs = [A._alg._collector_conditions() for _ in range(4)]
         check(runs[:3] == [[], [], []] and runs[3] and runs[3][0][0] == "collector:down"
               and runs[3][0][1] == "critical", "down only after 4 failed checks in a row")
-        A._collector_health = lambda: ({"status": "ok", "db_ok": True, "last_ingest_age_s": 120}, "")
-        check(A._collector_conditions() == [], "healthy again: resolves, counter reset")
-        A._collector_health = lambda: (None, "refused")
-        check(A._collector_conditions() == [], "a single failed check (restart) raises nothing")
-        A._collector_health = lambda: ({"status": "error", "db_ok": False}, "HTTP 503")
+        A._alg._collector_health = lambda: ({"status": "ok", "db_ok": True, "last_ingest_age_s": 120}, "")
+        check(A._alg._collector_conditions() == [], "healthy again: resolves, counter reset")
+        A._alg._collector_health = lambda: (None, "refused")
+        check(A._alg._collector_conditions() == [], "a single failed check (restart) raises nothing")
+        A._alg._collector_health = lambda: ({"status": "error", "db_ok": False}, "HTTP 503")
         for _ in range(3):
-            last = A._collector_conditions()
+            last = A._alg._collector_conditions()
         check(last and "database" in last[0][3], "database check failure counts as down")
-        A._collector_health = lambda: ({"status": "degraded", "db_ok": True,
+        A._alg._collector_health = lambda: ({"status": "degraded", "db_ok": True,
                                         "last_ingest_age_s": 7 * 3600}, "")
-        r = A._collector_conditions()
+        r = A._alg._collector_conditions()
         check(len(r) == 1 and r[0][0] == "collector:stale" and r[0][1] == "warning",
               "no accepted report for > 6 h: collector:stale (warning)")
     finally:
-        A.COLLECTOR_PATHS, A._collector_health = saved
-        A._COLLECTOR_WATCH.update(fails=0, detail="")
+        A._alg.COLLECTOR_PATHS, A._alg._collector_health = saved
+        A._alg._COLLECTOR_WATCH.update(fails=0, detail="")
 
 
 def t_community_removals():
@@ -1417,7 +1417,7 @@ def t_community_removals():
         world.update(stale=False, truncated=False, list=ips[2:10])    # 18 -> 8: shrank > 20 %
         W._pass()
         st = A._com._load_community_auto()
-        cond = [k for k in A._incident_conditions() if k == "community:removal-held"]
+        cond = [k for k in A._alg._incident_conditions() if k == "community:removal-held"]
         check(not deleted and "shrank" in (st["removal_held"] or "") and cond,
               "list shrank > 20 %%: nothing removed, held + Dashboard alert (%s)" % st["removal_held"])
         with open(A._com.COMMUNITY_AUTO_STATE) as f:

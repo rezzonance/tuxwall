@@ -1312,7 +1312,7 @@ _DEVICE_ALERT_LOCK = threading.Lock()
 
 
 def _device_alert_config():
-    raw = _host._incident_read_json(_host.ALERT_CONFIG_FILE, {}).get("devices")
+    raw = _host._alg._incident_read_json(_host._alg.ALERT_CONFIG_FILE, {}).get("devices")
     cfg = dict(DEVICE_ALERT_DEFAULTS)
     if isinstance(raw, dict):
         if raw.get("new_device") in DEVICE_ALERT_NEW:
@@ -1338,18 +1338,18 @@ def save_device_alert_config(body):
     for k in ("findings", "quarantine"):
         if k in body:
             cfg[k] = bool(body[k])
-    with _host._INCIDENT_LOCK:
-        raw = _host._incident_read_json(_host.ALERT_CONFIG_FILE, {})
+    with _host._alg._INCIDENT_LOCK:
+        raw = _host._alg._incident_read_json(_host._alg.ALERT_CONFIG_FILE, {})
         raw = dict(raw) if isinstance(raw, dict) else {}
         if not raw:
-            raw = _host._load_alert_config()
+            raw = _host._alg._load_alert_config()
         raw["devices"] = cfg
-        _host._incident_write_json(_host.ALERT_CONFIG_FILE, raw)
+        _host._alg._incident_write_json(_host._alg.ALERT_CONFIG_FILE, raw)
     return cfg
 
 
 def _device_alert_send(key, severity, title, detail, priority=None):
-    _host._notify_async({"id": "device-" + key, "key": "device:" + key, "severity": severity, "title": title,
+    _host._alg._notify_async({"id": "device-" + key, "key": "device:" + key, "severity": severity, "title": title,
                    "detail": detail, "status": "active", "first_seen": int(time.time()),
                    "last_seen": int(time.time())}, "device", force=True, priority=priority)
 
@@ -1405,7 +1405,7 @@ def _device_alert_what(f, ev=None):
 
 
 def _device_alert_state():
-    data = _host._incident_read_json(_host.DEVICE_ALERT_STATE, {})
+    data = _host._alg._incident_read_json(_host.DEVICE_ALERT_STATE, {})
     return data if isinstance(data, dict) else {}
 
 
@@ -1491,7 +1491,7 @@ def devices_alert_pass():
             devices, findings, _g, _r = _devices_state()
         by_dev = {d["id"]: d for d in devices or []}
         by_fid = {f.get("id"): f for f in findings or []}
-        mode_of = _host._alert_mode_fn() if events else None
+        mode_of = _host._alg._alert_mode_fn() if events else None
         for ev in events[-500:]:
             typ = ev.get("type")
             dev = by_dev.get(ev.get("device")) or {}
@@ -1535,12 +1535,12 @@ def devices_alert_pass():
                 continue
             sent_keys[key] = now
             if mode == "dashboard":            # listed in System > Alerts, no push, not rate-limited
-                _host._alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
+                _host._alg._alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
                                  "title": msg[0], "detail": msg[1]}, "device", "dashboard_only")
                 continue
             if len(window) >= DEVICE_ALERT_MAX_PER_HOUR:
                 held += 1
-                _host._alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
+                _host._alg._alert_log_push({"id": "device-" + key, "key": "device:" + key, "severity": msg[2],
                                  "title": msg[0], "detail": msg[1]}, "device", "rate_limited")
                 continue
             title, detail, sev = msg

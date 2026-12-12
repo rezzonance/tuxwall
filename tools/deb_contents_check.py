@@ -51,6 +51,7 @@ REQUIRED = {
     "./var/www/html/includes/bandwidth.py": None,       # bandwidth monitors + Top Downloaders, out of api_server.py (3.6.0)
     "./var/www/html/includes/security_feed.py": None,   # attack map + Hits over time, out of api_server.py (3.6.0)
     "./var/www/html/includes/devices_api.py": None,     # device views, quarantine, device alerts, out of api_server.py (3.6.0)
+    "./var/www/html/includes/alerts_glue.py": None,     # incidents, alert config/types, incident checks, out of api_server.py (3.6.0)
     # dashboard HTTPS (3.3.6)
     "./usr/local/sbin/tuxwall-tls": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-tls-renew.service": "-rw-r--r--",

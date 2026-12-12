@@ -216,9 +216,9 @@ def t_api():
     h = api_harness.Harness()
     try:
         mod = h.mod
-        mod.INCIDENTS_FILE = os.path.join(h.scratch, "incidents.json")
+        mod._alg.INCIDENTS_FILE = os.path.join(h.scratch, "incidents.json")
         A.LOG_FILE = os.path.join(h.scratch, "alert-log.json")
-        with open(mod.INCIDENTS_FILE, "w") as fh:
+        with open(mod._alg.INCIDENTS_FILE, "w") as fh:
             json.dump({"items": [i for i in incidents() if isinstance(i, dict)]}, fh)
         for e in push_log():
             A.append_log(e)
@@ -230,16 +230,16 @@ def t_api():
               "viewer: incidents only (%s %s)" % (r.status, d.get("total")))
         r = h.request("GET", "/api/incidents/history?status=notice", role="admin")
         d = (r.json or {}) if r.status == 200 else {}
-        check(r.status == 200 and d.get("total") == 2 and d.get("retention", {}).get("incidents") == mod.INCIDENT_MAX,
+        check(r.status == 200 and d.get("total") == 2 and d.get("retention", {}).get("incidents") == mod._alg.INCIDENT_MAX,
               "admin: device alert rows + retention info")
 
         # notify path records the outcome (dispatch stubbed, no network)
-        mod._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: ["webhook: HTTP Error 500"]
-        mod._load_alert_config = lambda: {"enabled": True, "min_severity": "warning", "notify_resolved": True,
+        mod._alg._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: ["webhook: HTTP Error 500"]
+        mod._alg._load_alert_config = lambda: {"enabled": True, "min_severity": "warning", "notify_resolved": True,
                                           "ntfy_url": "https://ntfy.example/t", "webhook_url": "https://hook.example/x"}
         before = len(A.load_log())
-        mod._notify_async({"id": "zz9", "key": "disk:root", "severity": "critical", "title": "Disk"}, "opened")
-        mod._notify_async({"id": "zz9", "key": "disk:root", "severity": "info", "title": "Disk"}, "resolved")
+        mod._alg._notify_async({"id": "zz9", "key": "disk:root", "severity": "critical", "title": "Disk"}, "opened")
+        mod._alg._notify_async({"id": "zz9", "key": "disk:root", "severity": "info", "title": "Disk"}, "resolved")
         deadline = time.time() + 5
         while time.time() < deadline and len(A.load_log()) < before + 2:
             time.sleep(0.05)

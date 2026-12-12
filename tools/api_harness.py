@@ -265,7 +265,7 @@ def install_sandbox():
 # its own fresh instance of them, as it had of the code when it lived in
 # api_server.py: state and test patches never leak from one copy to the next.
 # tools/api_server_usage.py --check: every module with a bind() is listed here.
-SPLIT_MODULES = ("sqm", "plugin_host", "deception", "community", "firewall", "crowdsec", "wireguard", "tripwire_api", "integrity", "ids", "dnsfilter", "bandwidth", "security_feed", "devices_api")
+SPLIT_MODULES = ("sqm", "plugin_host", "deception", "community", "firewall", "crowdsec", "wireguard", "tripwire_api", "integrity", "ids", "dnsfilter", "bandwidth", "security_feed", "devices_api", "alerts_glue")
 
 
 def load_module(target=TARGET, name="api_server_harness", quiet=True):
@@ -358,7 +358,7 @@ class Harness:
         mod.AUTH_FILE = os.path.join(s, "auth.json")
         # the tuxwall.org collector's alert types depend on the host having
         # /opt/tuxwall-collector: never on a test run
-        mod.COLLECTOR_PATHS = (os.path.join(s, "no-collector"),)
+        mod._alg.COLLECTOR_PATHS = (os.path.join(s, "no-collector"),)
         mod.INTERNAL_TOKEN_FILE = os.path.join(s, "internal-token")
         mod.CANARY_TOKEN_FILE = os.path.join(s, "canary-token")
         mod.AGENT_API_TOKEN_DIR = os.path.join(s, "agent")

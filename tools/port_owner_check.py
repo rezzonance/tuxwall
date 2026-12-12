@@ -67,18 +67,18 @@ CANARY = row(WAN + ":22", '("twistd",pid=5812,fd=10)')
 
 
 def run(ss_tcp, sockets_text, ss_udp=""):
-    sockets = A._systemd_socket_listeners(sockets_text)
-    listeners = A._parse_ss_listeners("tcp", ss_tcp, sockets, comm_of=COMMS.get)
-    listeners += A._parse_ss_listeners("udp", ss_udp, sockets, comm_of=COMMS.get)
-    return listeners, A._port_owner_incidents(listeners, CLAIMED, set(),
-                                              A.PORT_EXPECTED_COMMS, {WAN})
+    sockets = A._alg._systemd_socket_listeners(sockets_text)
+    listeners = A._alg._parse_ss_listeners("tcp", ss_tcp, sockets, comm_of=COMMS.get)
+    listeners += A._alg._parse_ss_listeners("udp", ss_udp, sockets, comm_of=COMMS.get)
+    return listeners, A._alg._port_owner_incidents(listeners, CLAIMED, set(),
+                                              A._alg.PORT_EXPECTED_COMMS, {WAN})
 
 
 # --- list-sockets parsing -------------------------------------------------
-socks = A._systemd_socket_listeners(LIST_SOCKETS)
+socks = A._alg._systemd_socket_listeners(LIST_SOCKETS)
 check(socks.get(("tcp", "192.168.1.1", 22)) == ("ssh.socket", "sshd"), "ssh.socket -> sshd")
 check(len(socks) == 2, "only IP listeners are mapped (unix/netlink lines ignored): %r" % socks)
-socks = A._systemd_socket_listeners(
+socks = A._alg._systemd_socket_listeners(
     "[::]:22  Stream  ssh.socket  ssh@.service\n"
     "0.0.0.0:5353  Datagram  foo.socket  -\n")
 check(socks.get(("tcp", "[::]", 22)) == ("ssh.socket", "sshd"), "Accept=yes ssh@.service -> sshd")

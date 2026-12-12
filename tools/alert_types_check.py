@@ -123,9 +123,10 @@ def t_registry():
 
 
 def t_core_keys_covered():
-    """Every incident key literal the core raises maps to a listed type."""
+    """Every incident key literal the core raises maps to a listed type.
+    The incident checks live in alerts_glue.py since the 3.6.0 split."""
     inc = os.path.join(ROOT, "www", "includes")
-    src = open(os.path.join(inc, "api_server.py")).read()
+    src = open(os.path.join(inc, "alerts_glue.py")).read()
     body = src[src.index("def _incident_conditions():"):src.index("def _svc_health_conditions():")]
     keys = set(re.findall(r'add\("([a-z0-9-]+:[a-z0-9%./:-]*)"', body))
     keys |= set(re.findall(r'add\("([a-z0-9-]+:[^"]*)" %', body))
@@ -242,11 +243,11 @@ def t_api():
     try:
         A = h.mod
         s = h.scratch
-        A.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
-        A.INCIDENTS_FILE = os.path.join(s, "incidents.json")
+        A._alg.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
+        A._alg.INCIDENTS_FILE = os.path.join(s, "incidents.json")
         AH.LOG_FILE = os.path.join(s, "alert-log.json")
         A._ah.LOG_FILE = AH.LOG_FILE
-        with open(A.ALERT_CONFIG_FILE, "w") as f:
+        with open(A._alg.ALERT_CONFIG_FILE, "w") as f:
             json.dump(OLD_ALERTS, f)
         # plugins: alpha ok, beta disabled, gamma blocked, delta unreadable manifest
         man = {"alpha": {"name": "Alpha APs"}, "beta": {"name": "Beta"}, "gamma": {"name": "Gamma"}}
@@ -260,10 +261,10 @@ def t_api():
         A._ph._plugin_load_manifest = load_manifest
         A._ph._plugin_load_config = lambda pid, m=None: {"enabled": pid != "beta"}
         dispatched = []
-        A._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []
+        A._alg._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []
 
         # registry composition: only installed + enabled + not blocked plugins
-        reg, idx = A._alert_registry(fresh=True)
+        reg, idx = A._alg._alert_registry(fresh=True)
         srcs = {t["source"] for t in reg}
         check("plugin:alpha" in srcs and not {"plugin:beta", "plugin:gamma", "plugin:delta"} & srcs,
               "registry: enabled plugin listed; disabled / blocked / broken not (%r)" % sorted(srcs))
@@ -272,32 +273,32 @@ def t_api():
               "plugin types labelled with the plugin name")
 
         # migration: the old file -> every type in its default mode, channels as before
-        cfg = A._load_alert_config()
-        check(cfg == dict(A._alert_config_defaults(), **OLD_ALERTS), "old alerts.json loads unchanged")
-        code, v = A.build_alert_types({"username": "boss", "role": "admin"})
+        cfg = A._alg._load_alert_config()
+        check(cfg == dict(A._alg._alert_config_defaults(), **OLD_ALERTS), "old alerts.json loads unchanged")
+        code, v = A._alg.build_alert_types({"username": "boss", "role": "admin"})
         check(code == 200 and all(r["mode"] == r["default"] == "push" for r in v["types"]
                                   if r["id"] not in NEWER_DASHBOARD_TYPES)
               and all(r["mode"] == r["default"] == "dashboard" for r in v["types"] if r["id"] in NEWER_DASHBOARD_TYPES),
               "old alerts.json: every older type keeps push, the newer ones start as Dashboard only")
         check(not [r for r in v["types"] if r["customised"]], "old alerts.json: nothing customised")
-        before = json.load(open(A.ALERT_CONFIG_FILE))
-        os.chmod(A.ALERT_CONFIG_FILE, 0o644)
-        A.save_alert_config({})
-        check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
+        before = json.load(open(A._alg.ALERT_CONFIG_FILE))
+        os.chmod(A._alg.ALERT_CONFIG_FILE, 0o644)
+        A._alg.save_alert_config({})
+        check(os.stat(A._alg.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A._alg.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
               "alerts.json written 0600 (was 0644), same settings")
         A._devm.save_device_alert_config({})
-        check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600, "device alert save keeps 0600")
-        with open(A.ALERT_CONFIG_FILE + ".tmp", "w") as f:
+        check(os.stat(A._alg.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600, "device alert save keeps 0600")
+        with open(A._alg.ALERT_CONFIG_FILE + ".tmp", "w") as f:
             f.write("{}")
-        os.chmod(A.ALERT_CONFIG_FILE + ".tmp", 0o666)
-        A.save_alert_config({})
-        check(os.stat(A.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
+        os.chmod(A._alg.ALERT_CONFIG_FILE + ".tmp", 0o666)
+        A._alg.save_alert_config({})
+        check(os.stat(A._alg.ALERT_CONFIG_FILE).st_mode & 0o777 == 0o600 and all(json.load(open(A._alg.ALERT_CONFIG_FILE)).get(k) == v for k, v in before.items()),
               "a leftover world-readable temp file does not widen it")
-        check(os.stat(A.INCIDENTS_FILE).st_mode & 0o777 == 0o644 if os.path.exists(A.INCIDENTS_FILE) else True,
+        check(os.stat(A._alg.INCIDENTS_FILE).st_mode & 0o777 == 0o644 if os.path.exists(A._alg.INCIDENTS_FILE) else True,
               "incidents.json stays 0644")
-        before = open(A.ALERT_CONFIG_FILE).read()
-        A._reconcile_incidents({})
-        check(open(A.ALERT_CONFIG_FILE).read() == before, "the incident check never writes alerts.json")
+        before = open(A._alg.ALERT_CONFIG_FILE).read()
+        A._alg._reconcile_incidents({})
+        check(open(A._alg.ALERT_CONFIG_FILE).read() == before, "the incident check never writes alerts.json")
 
         def log_for(key):
             return [e for e in AH.load_log() if e.get("key") == key]
@@ -309,15 +310,15 @@ def t_api():
 
         # push (default): dispatched + logged as before
         n = len(AH.load_log())
-        A._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route")})
+        A._alg._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route")})
         settle(n)
         check(("wan:route", "opened") in dispatched and log_for("wan:route")[-1]["result"] == "sent",
               "push type: dispatched and logged sent")
 
         # store modes: disk off, memory dashboard, lan-link push for now, alpha Other dashboard
-        code, out = A.save_alert_types({"modes": {"disk": "off", "memory": "dashboard",
+        code, out = A._alg.save_alert_types({"modes": {"disk": "off", "memory": "dashboard",
                                                   "plugin:alpha:other": "dashboard"}}, {"username": "boss"})
-        raw = json.load(open(A.ALERT_CONFIG_FILE))
+        raw = json.load(open(A._alg.ALERT_CONFIG_FILE))
         check(code == 200 and raw.get("types") == {"disk": "off", "memory": "dashboard",
                                                    "plugin:alpha:other": "dashboard"},
               "save_alert_types stores the non-default modes (%r)" % raw.get("types"))
@@ -327,9 +328,9 @@ def t_api():
         # Off: never opened
         dispatched.clear()
         n = len(AH.load_log())
-        opened, _r = A._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route"),
+        opened, _r = A._alg._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route"),
                                              "disk:root": ("critical", "Disk full", "99 %")})
-        items = A._load_incidents()
+        items = A._alg._load_incidents()
         check(not [i for i in items if i["key"] == "disk:root"] and not [i for i in opened if i["key"] == "disk:root"],
               "Off: the incident is not opened")
         check(not [d for d in dispatched if d[0] == "disk:root"] and not log_for("disk:root"),
@@ -337,11 +338,11 @@ def t_api():
 
         # Dashboard only: opened, not pushed, logged dashboard_only (dynamic plugin key too)
         n = len(AH.load_log())
-        A._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route"),
+        A._alg._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route"),
                                 "memory:root": ("critical", "Memory low", "98 %"),
                                 "plugin:alpha:flap:02:00:00:00:00:09": ("warning", "Flapping", "x")})
         settle(n, 2)
-        active = {i["key"] for i in A._load_incidents() if i["status"] == "active"}
+        active = {i["key"] for i in A._alg._load_incidents() if i["status"] == "active"}
         check({"memory:root", "plugin:alpha:flap:02:00:00:00:00:09"} <= active, "Dashboard only: opened")
         check(not [d for d in dispatched if d[0] in ("memory:root", "plugin:alpha:flap:02:00:00:00:00:09")],
               "Dashboard only: not dispatched")
@@ -351,10 +352,10 @@ def t_api():
         check(AH.PUSH_LABELS["dashboard_only"] == "Dashboard only", "push label Dashboard only")
 
         # an open push incident whose type is switched off resolves silently
-        A.save_alert_types({"modes": {"wan-route": "off"}}, {"username": "boss"})
+        A._alg.save_alert_types({"modes": {"wan-route": "off"}}, {"username": "boss"})
         dispatched.clear()
         n = len(AH.load_log())
-        _o, resolved = A._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route"),
+        _o, resolved = A._alg._reconcile_incidents({"wan:route": ("critical", "WAN down", "no route"),
                                                "memory:root": ("critical", "Memory low", "98 %"),
                                                "plugin:alpha:flap:02:00:00:00:00:09": ("warning", "Flapping", "x")})
         settle(n)
@@ -364,13 +365,13 @@ def t_api():
               and log_for("wan:route")[-1]["transition"] == "resolved", "... without a push (logged type_off)")
         # resolving a dashboard-only incident is not pushed either
         n = len(AH.load_log())
-        A._reconcile_incidents({"plugin:alpha:flap:02:00:00:00:00:09": ("warning", "Flapping", "x")})
+        A._alg._reconcile_incidents({"plugin:alpha:flap:02:00:00:00:00:09": ("warning", "Flapping", "x")})
         settle(n)
         check(not dispatched and [e["result"] for e in log_for("memory:root")] == ["dashboard_only", "dashboard_only"],
               "Dashboard only: resolved without a push")
 
         # history rows carry the type and mode
-        code, hist = A.build_alert_history({"limit": "50"}, {"username": "boss", "role": "admin"})
+        code, hist = A._alg.build_alert_history({"limit": "50"}, {"username": "boss", "role": "admin"})
         row = next((r for r in hist["items"] if r["key"] == "memory:root"), {})
         check((row.get("alert_type") or {}).get("id") == "memory" and row["alert_type"]["mode"] == "dashboard",
               "history row: alert type + mode (%r)" % row.get("alert_type"))
@@ -378,7 +379,7 @@ def t_api():
               "history row: push 'Dashboard only'")
 
         # device alerts: Off -> dropped, Dashboard only -> listed, push -> dispatched with force
-        A.save_alert_types({"modes": {"device-quarantine": "off", "device-new": "dashboard"}}, {"username": "boss"})
+        A._alg.save_alert_types({"modes": {"device-quarantine": "off", "device-new": "dashboard"}}, {"username": "boss"})
         dispatched.clear()
         n = len(AH.load_log())
         A._devm._device_alert_send("q-aa", "warning", "Device quarantined: cam", "Internet blocked by boss.")
@@ -393,16 +394,16 @@ def t_api():
         check(("device:f:cc", "device") in dispatched, "device alert, push: dispatched")
 
         # saving the channels / the device alerts keeps the types
-        A.save_alert_config({"min_severity": "critical"})
-        raw = json.load(open(A.ALERT_CONFIG_FILE))
+        A._alg.save_alert_config({"min_severity": "critical"})
+        raw = json.load(open(A._alg.ALERT_CONFIG_FILE))
         check(raw.get("types", {}).get("disk") == "off" and raw["min_severity"] == "critical",
               "save_alert_config keeps types")
         A._devm.save_device_alert_config({"new_device": "all"})
-        raw = json.load(open(A.ALERT_CONFIG_FILE))
+        raw = json.load(open(A._alg.ALERT_CONFIG_FILE))
         check(raw.get("types", {}).get("disk") == "off" and raw["devices"]["new_device"] == "all",
               "save_device_alert_config keeps types")
-        A.save_alert_config({"min_severity": "warning"})
-        check(json.load(open(A.ALERT_CONFIG_FILE)).get("devices", {}).get("new_device") == "all",
+        A._alg.save_alert_config({"min_severity": "warning"})
+        check(json.load(open(A._alg.ALERT_CONFIG_FILE)).get("devices", {}).get("new_device") == "all",
               "save_alert_config keeps devices")
 
         # HTTP
@@ -417,9 +418,9 @@ def t_api():
         r = h.request("POST", "/api/alerts/types", role="admin", origin="https://evil.example",
                       body={"modes": {"disk": "push"}})
         check(r.status == 403, "foreign Origin refused (%s)" % r.status)
-        check(json.load(open(A.ALERT_CONFIG_FILE))["types"].get("disk") == "off", "refused requests changed nothing")
+        check(json.load(open(A._alg.ALERT_CONFIG_FILE))["types"].get("disk") == "off", "refused requests changed nothing")
         r = h.request("POST", "/api/alerts/types", role="admin", origin=h.SAME, body={"modes": {"disk": "push"}})
-        check(r.status == 200 and r.json["ok"] and "disk" not in json.load(open(A.ALERT_CONFIG_FILE))["types"],
+        check(r.status == 200 and r.json["ok"] and "disk" not in json.load(open(A._alg.ALERT_CONFIG_FILE))["types"],
               "admin sets disk back to its default (dropped from the file)")
         r = h.request("POST", "/api/alerts/types", role="admin", origin=h.SAME, body={"modes": {"sshd-wan": "off"}})
         check(r.status == 400 and "cannot be switched off" in (r.json or {}).get("error", ""),
@@ -462,16 +463,16 @@ def t_silence_api():
     try:
         A = h.mod
         s = h.scratch
-        A.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
-        A.INCIDENTS_FILE = os.path.join(s, "incidents.json")
+        A._alg.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
+        A._alg.INCIDENTS_FILE = os.path.join(s, "incidents.json")
         AH.LOG_FILE = os.path.join(s, "alert-log.json")
         T.SILENCE_FILE = os.path.join(s, "alert-silences.json")
-        with open(A.ALERT_CONFIG_FILE, "w") as f:
+        with open(A._alg.ALERT_CONFIG_FILE, "w") as f:
             json.dump(OLD_ALERTS, f)
         A._ph._plugin_ids = lambda: []
-        A._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
+        A._alg._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
         dispatched = []
-        A._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []
+        A._alg._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []
 
         def results(key):
             return [(e["transition"], e["result"]) for e in AH.load_log() if e.get("key") == key]
@@ -483,26 +484,26 @@ def t_silence_api():
 
         def run(desired, n=0):
             before = len(AH.load_log())
-            out = A._reconcile_incidents(dict(desired))
+            out = A._alg._reconcile_incidents(dict(desired))
             settle(before, n)
             return out
 
         disk = {"disk:root": ("critical", "Disk", "99 %")}
         lan = {"lan:eth9": ("critical", "LAN missing", "gone")}
         run(dict(disk, **lan), 2)
-        inc_disk = next(i for i in A._load_incidents() if i["key"] == "disk:root")
-        inc_lan = next(i for i in A._load_incidents() if i["key"] == "lan:eth9" and i["status"] == "active")
+        inc_disk = next(i for i in A._alg._load_incidents() if i["key"] == "disk:root")
+        inc_lan = next(i for i in A._alg._load_incidents() if i["key"] == "lan:eth9" and i["status"] == "active")
         check(results("disk:root") == [("opened", "sent")], "fixture: disk alert opened + pushed")
 
-        code, r = A.silence_incident({"id": inc_disk["id"], "duration": "1h"}, {"username": "boss"})
+        code, r = A._alg.silence_incident({"id": inc_disk["id"], "duration": "1h"}, {"username": "boss"})
         check(code == 200 and r["ok"] and r["silenced"]["duration"] == "1h", "silence 1 h")
         check(oct(os.stat(T.SILENCE_FILE).st_mode & 0o777) == "0o600", "silence file 0600")
-        b = A.build_incidents()
+        b = A._alg.build_incidents()
         row = next(i for i in b["incidents"] if i["key"] == "disk:root")
         check(row.get("silenced", {}).get("duration") == "1h" and b["silenced"] == 1
               and b["attention"] == b["unacknowledged"] - 1, "bell: silenced flag, left out of the badge (%r)" %
               {k: b[k] for k in ("silenced", "attention", "unacknowledged")})
-        code, hist = A.build_alert_history({}, {"username": "boss", "role": "admin"})
+        code, hist = A._alg.build_alert_history({}, {"username": "boss", "role": "admin"})
         hr = next(x for x in hist["items"] if x["id"] == inc_disk["id"])
         check((hr.get("silenced") or {}).get("label") == "1 hour", "history row carries the silence")
 
@@ -521,11 +522,11 @@ def t_silence_api():
         run(lan, 1)
         check(("disk:root", "resolved") in dispatched and "disk:root" not in T.load_silences(),
               "after the silence ends: pushed again, entry pruned")
-        b = A.build_incidents()
+        b = A._alg.build_incidents()
         check(not [i for i in b["incidents"] if i.get("silenced")], "expired silence no longer greys the bell")
 
         # until resolved: covers this incident only; its resolve is not pushed; then over
-        code, r = A.silence_incident({"id": inc_lan["id"], "duration": "resolved"}, {"username": "boss"})
+        code, r = A._alg.silence_incident({"id": inc_lan["id"], "duration": "resolved"}, {"username": "boss"})
         check(r["ok"] and r["silenced"]["until"] is None, "silence until resolved")
         dispatched.clear()
         run({}, 1)
@@ -535,19 +536,19 @@ def t_silence_api():
         check(("lan:eth9", "opened") in dispatched, "the next occurrence is pushed again")
 
         # refusals
-        inc_lan = next(i for i in A._load_incidents() if i["key"] == "lan:eth9" and i["status"] == "active")
-        code, r = A.silence_incident({"id": "nope", "duration": "1h"}, {"username": "boss"})
+        inc_lan = next(i for i in A._alg._load_incidents() if i["key"] == "lan:eth9" and i["status"] == "active")
+        code, r = A._alg.silence_incident({"id": "nope", "duration": "1h"}, {"username": "boss"})
         check(code == 200 and not r["ok"], "unknown / closed alert refused")
-        code, r = A.silence_incident({"id": inc_lan["id"], "duration": "cancel"}, {"username": "boss"})
+        code, r = A._alg.silence_incident({"id": inc_lan["id"], "duration": "cancel"}, {"username": "boss"})
         check(not r["ok"], "cancel without a silence refused")
         for bad in ({"id": inc_lan["id"], "duration": "2h"}, {"duration": "1h"}):
             try:
-                A.silence_incident(bad, {"username": "boss"})
+                A._alg.silence_incident(bad, {"username": "boss"})
                 check(False, "bad request refused %r" % bad)
             except ValueError:
                 check(True, "bad request refused %r" % bad)
-        A.silence_incident({"id": inc_lan["id"], "duration": "24h"}, {"username": "boss"})
-        code, r = A.silence_incident({"id": inc_lan["id"], "duration": "cancel"}, {"username": "boss"})
+        A._alg.silence_incident({"id": inc_lan["id"], "duration": "24h"}, {"username": "boss"})
+        code, r = A._alg.silence_incident({"id": inc_lan["id"], "duration": "cancel"}, {"username": "boss"})
         check(r["ok"] and "lan:eth9" not in T.load_silences(), "unsilence")
 
         # bounded state
@@ -590,17 +591,17 @@ def t_attention_count():
     try:
         A = h.mod
         s = h.scratch
-        A.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
-        A.INCIDENTS_FILE = os.path.join(s, "incidents.json")
+        A._alg.ALERT_CONFIG_FILE = os.path.join(s, "alerts.json")
+        A._alg.INCIDENTS_FILE = os.path.join(s, "incidents.json")
         T.SILENCE_FILE = os.path.join(s, "alert-silences.json")
-        with open(A.ALERT_CONFIG_FILE, "w") as f:
+        with open(A._alg.ALERT_CONFIG_FILE, "w") as f:
             json.dump(dict(OLD_ALERTS, types={"memory": "dashboard",
                                               "plugin:alpha:weak-signal-clients": "dashboard"}), f)
-        A._alert_registry_plugins = lambda: [plugin("alpha", "Alpha APs", [
+        A._alg._alert_registry_plugins = lambda: [plugin("alpha", "Alpha APs", [
             {"type": "flapping-client", "title": "Flapping", "severity": "warning"},
             {"type": "weak-signal-clients", "title": "Weak", "severity": "warning"},
             {"type": "tx-failed-clients", "title": "Tx", "severity": "info", "default": "dashboard"}])]
-        A._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
+        A._alg._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
         now = time.time()
 
         def inc(n, key, sev, **kw):
@@ -618,12 +619,12 @@ def t_attention_count():
             inc(9, "plugin:zeta:gone", "warning"),                            # untyped (no plugin) -> push -> counts
             inc(10, "vlan:eth0.5", "warning", status="resolved"),             # resolved -> nothing
         ]
-        with open(A.INCIDENTS_FILE, "w") as f:
+        with open(A._alg.INCIDENTS_FILE, "w") as f:
             json.dump({"items": items}, f)
         sil = {}
         T.add_silence(sil, items[2], "8h", "boss", now)
         T.save_silences(sil)
-        b = A.build_incidents()
+        b = A._alg.build_incidents()
         check(b["active"] == 9 and b["unacknowledged"] == 8, "active / unacknowledged unchanged (%r)" %
               {k: b[k] for k in ("active", "unacknowledged")})
         check(b["attention_degraded"] == 4 and b["notices"] == 5,
@@ -633,17 +634,17 @@ def t_attention_count():
         check(b["silenced"] == 1 and b["critical"] == 2 and b["warning"] == 5, "silenced / critical / warning counts")
 
         # only notices -> 0 (the label says Healthy, tooltip "N notices")
-        with open(A.INCIDENTS_FILE, "w") as f:
+        with open(A._alg.INCIDENTS_FILE, "w") as f:
             json.dump({"items": [items[2], items[3], items[5], items[6], items[7]]}, f)
-        b = A.build_incidents()
+        b = A._alg.build_incidents()
         check(b["attention_degraded"] == 0 and b["attention"] == 0 and b["notices"] == 5 and b["active"] == 5,
               "only silenced / Dashboard only / info alerts: 0 degraded, 5 notices")
         T.save_silences({})
-        b = A.build_incidents()
+        b = A._alg.build_incidents()
         check(b["attention_degraded"] == 1 and b["notices"] == 4, "unsilenced warning counts again")
-        with open(A.INCIDENTS_FILE, "w") as f:
+        with open(A._alg.INCIDENTS_FILE, "w") as f:
             json.dump({"items": []}, f)
-        b = A.build_incidents()
+        b = A._alg.build_incidents()
         check(b["attention_degraded"] == 0 and b["notices"] == 0 and b["attention"] == 0, "no alerts: all 0")
     finally:
         T.SILENCE_FILE = "/var/lib/tuxwall/alert-silences.json"

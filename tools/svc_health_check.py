@@ -509,31 +509,43 @@ def t_ssh():
           "ssh: healthy -> no problem, ssh.socket not queried")
 
 
-def t_api_glue():
-    tmp = tempfile.mkdtemp(prefix="svc-health-")
-    spec = importlib.util.spec_from_file_location("api_server_svc_health", os.path.join(INC_DIR, "api_server.py"))
+def load_api(name):
+    """A fresh api_server copy. Since the 3.6.0 split the incident code keeps
+    its state in alerts_glue.py (and the other split modules), which a second
+    copy would share through sys.modules - so each copy gets fresh ones, like
+    the copies before the split."""
+    from api_harness import SPLIT_MODULES
+    for m in SPLIT_MODULES:
+        sys.modules.pop(m, None)
+    spec = importlib.util.spec_from_file_location(name, os.path.join(INC_DIR, "api_server.py"))
     A = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(A)
-    A.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
-    A.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
+    return A
+
+
+def t_api_glue():
+    tmp = tempfile.mkdtemp(prefix="svc-health-")
+    A = load_api("api_server_svc_health")
+    A._alg.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+    A._alg.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
     check(A._svch is not None, "api_server loads svc_health")
     pushed = []
-    A._notify_async = lambda inc, transition, force=False, priority=None, gate=None: pushed.append((transition, dict(inc)))
+    A._alg._notify_async = lambda inc, transition, force=False, priority=None, gate=None: pushed.append((transition, dict(inc)))
     steps = ["Restart it over SSH: sudo systemctl restart nginx", "Check: sudo nginx -t"]
     web = ("critical", "Web server (nginx) is down", "nginx is failed - ...", {"steps": steps, "push_only": True})
     dhcp = ("critical", "DHCP is not running on lan0 (LAN)", "Kea is active but ...", {"steps": steps[:1]})
-    opened, _r = A._reconcile_incidents({"health:web:nginx": web, "health:dhcp:lan0": dhcp,
+    opened, _r = A._alg._reconcile_incidents({"health:web:nginx": web, "health:dhcp:lan0": dhcp,
                                          "disk:root": ("warning", "Root filesystem is filling up", "88%")})
     check(len(opened) == 3 and len(pushed) == 3, "opened + pushed (3)")
-    stored = {i["key"]: i for i in A._load_incidents()}
+    stored = {i["key"]: i for i in A._alg._load_incidents()}
     check(stored["health:web:nginx"].get("push_only") is True and stored["health:web:nginx"]["steps"] == steps
           and stored["health:dhcp:lan0"]["steps"] == steps[:1] and "push_only" not in stored["health:dhcp:lan0"]
           and "steps" not in stored["disk:root"], "steps / push_only stored; plain 3-tuples unchanged")
-    bell = A.build_incidents()
+    bell = A._alg.build_incidents()
     check([i["key"] for i in bell["incidents"]].count("health:web:nginx") == 0 and bell["active"] == 2,
           "push-only incident hidden from the bell (%r)" % [i["key"] for i in bell["incidents"]])
     pushed.clear()
-    _o, resolved = A._reconcile_incidents({"health:dhcp:lan0": dhcp, "disk:root": ("warning", "Root filesystem "
+    _o, resolved = A._alg._reconcile_incidents({"health:dhcp:lan0": dhcp, "disk:root": ("warning", "Root filesystem "
                                                                                   "is filling up", "88%")})
     check([r["key"] for r in resolved] == ["health:web:nginx"] and pushed and pushed[0][0] == "resolved",
           "nginx back: resolved push for the push-only incident")
@@ -554,20 +566,20 @@ def t_api_glue():
         sent.append((req.get_header("Title"), req.data.decode()))
         return Resp()
     A.urllib.request.urlopen = urlopen
-    cfg = dict(A._alert_config_defaults(), ntfy_url="http://127.0.0.1:9/topic")
+    cfg = dict(A._alg._alert_config_defaults(), ntfy_url="http://127.0.0.1:9/topic")
     inc = dict(stored["health:dhcp:lan0"], steps=["One.", "Two."])
-    A._dispatch_alert(cfg, inc, "opened")
+    A._alg._dispatch_alert(cfg, inc, "opened")
     check(sent and sent[-1][0] == "[CRITICAL] DHCP is not running on lan0 (LAN)"
           and "What to do:\n1. One.\n2. Two." in sent[-1][1], "push: title + What to do steps (%r)" % (sent[-1:],))
-    A._dispatch_alert(cfg, inc, "resolved")
+    A._alg._dispatch_alert(cfg, inc, "resolved")
     check(sent[-1][0] == "[RESOLVED] DHCP is not running on lan0 (LAN)" and "What to do" not in sent[-1][1]
           and "This problem has cleared." in sent[-1][1], "[RESOLVED] push without steps")
     # setting: default on, saved off, kept on other saves
-    check(A._load_alert_config()["notify_web_down"] is True, "notify_web_down defaults to on")
-    A.save_alert_config({"notify_web_down": False})
-    check(A._load_alert_config()["notify_web_down"] is False, "notify_web_down saved off")
-    A.save_alert_config({"min_severity": "critical"})
-    check(A._load_alert_config()["notify_web_down"] is False, "other saves keep notify_web_down")
+    check(A._alg._load_alert_config()["notify_web_down"] is True, "notify_web_down defaults to on")
+    A._alg.save_alert_config({"notify_web_down": False})
+    check(A._alg._load_alert_config()["notify_web_down"] is False, "notify_web_down saved off")
+    A._alg.save_alert_config({"min_severity": "critical"})
+    check(A._alg._load_alert_config()["notify_web_down"] is False, "other saves keep notify_web_down")
     seen = {}
 
     class Mon:
@@ -576,15 +588,15 @@ def t_api_glue():
         def step(self, env, web_push=True):
             seen["web"] = web_push
             return {"health:dhcp:lan0": H.Problem("health:dhcp:lan0", H.KEA_UNIT, "critical", "t", "d", ["s"])}
-    A._SVC_HEALTH = Mon()
-    out = A._svc_health_conditions()
+    A._alg._SVC_HEALTH = Mon()
+    out = A._alg._svc_health_conditions()
     check(seen["web"] is False and out["health:dhcp:lan0"][3]["steps"] == ["s"],
           "conditions: setting passed to the checks, incident tuple with steps")
     Mon.active = {"health:dhcp:lan0": H.Problem("health:dhcp:lan0", H.KEA_UNIT, "critical", "t", "d", ["s"]),
                   "health:web:nginx": H.Problem("health:web:nginx", H.NGINX_UNIT, "critical", "w", "d", [],
                                                 push_only=True)}
-    A._SVC_HEALTH.status = lambda: {"report": [], "active": []}
-    check(A._svc_health_problems() == [{"key": "health:dhcp:lan0", "unit": H.KEA_UNIT, "severity": "critical",
+    A._alg._SVC_HEALTH.status = lambda: {"report": [], "active": []}
+    check(A._alg._svc_health_problems() == [{"key": "health:dhcp:lan0", "unit": H.KEA_UNIT, "severity": "critical",
                                         "title": "t"}], "integration summary health: push-only left out")
     # routes: no new route; the alert settings stay on the admin + CSRF POST
     sys.path.insert(0, os.path.join(ROOT_DIR, "tools"))
@@ -599,13 +611,11 @@ def t_api_glue():
 def t_restart():
     """3.4.3: an API restart / reload with open incidents (no reload noise)."""
     tmp = tempfile.mkdtemp(prefix="svc-health-restart-")
-    spec = importlib.util.spec_from_file_location("api_server_svc_restart", os.path.join(INC_DIR, "api_server.py"))
-    A = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(A)
-    A.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
-    A.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
+    A = load_api("api_server_svc_restart")
+    A._alg.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+    A._alg.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
     pushed = []
-    A._notify_async = lambda inc, transition, force=False, priority=None, gate=None: pushed.append(
+    A._alg._notify_async = lambda inc, transition, force=False, priority=None, gate=None: pushed.append(
         (transition, inc["key"]))
     env = {"e": FakeEnv(pkt=SS_PKT_NO_IOT, units={H.KEA_UNIT: unit(enter=10.0)})}
     A._svch.Env = lambda: env["e"]
@@ -614,17 +624,17 @@ def t_restart():
     A._svch.time.monotonic = lambda: clock["t"]
     try:
         def check_run():
-            desired = A._svc_health_conditions()
-            return A._reconcile_incidents(desired, A._incident_pending())
+            desired = A._alg._svc_health_conditions()
+            return A._alg._reconcile_incidents(desired, A._alg._incident_pending())
 
         def restart():
-            A._SVC_HEALTH = None
+            A._alg._SVC_HEALTH = None
         # before the restart: Kea has no socket on lan0.10 and on lan0 -> both open (2 pushes)
         env["e"] = FakeEnv(pkt="", units={H.KEA_UNIT: unit(enter=10.0)})
         check_run()
         clock["t"] += 61
         opened, _r = check_run()
-        ids = {i["key"]: i["id"] for i in A._load_incidents() if i["status"] == "active"}
+        ids = {i["key"]: i["id"] for i in A._alg._load_incidents() if i["status"] == "active"}
         check(sorted(k for k, _t in [(o["key"], 0) for o in opened]) == ["health:dhcp:lan0", "health:dhcp:lan0.10"]
               and len(pushed) == 2, "before: two incidents opened + pushed (%r)" % pushed)
         # restart; lan0 recovered during the downtime, lan0.10 still failing
@@ -637,15 +647,15 @@ def t_restart():
               and pushed == [("resolved", "health:dhcp:lan0")],
               "first run after the restart: the recovered one -> exactly one [RESOLVED]; the failing one kept (%r)"
               % pushed)
-        act = {i["key"]: i["id"] for i in A._load_incidents() if i["status"] == "active"}
+        act = {i["key"]: i["id"] for i in A._alg._load_incidents() if i["status"] == "active"}
         check(act == {"health:dhcp:lan0.10": ids["health:dhcp:lan0.10"]}, "still failing: same incident, still open")
         for _n in range(3):
             clock["t"] += 30
             check_run()
         check(pushed == [("resolved", "health:dhcp:lan0")], "still failing after the grace: no push at all (%r)"
               % pushed)
-        act = {i["key"]: i["id"] for i in A._load_incidents() if i["status"] == "active"}
-        check(act == {"health:dhcp:lan0.10": ids["health:dhcp:lan0.10"]} and A._SVC_HEALTH.active,
+        act = {i["key"]: i["id"] for i in A._alg._load_incidents() if i["status"] == "active"}
+        check(act == {"health:dhcp:lan0.10": ids["health:dhcp:lan0.10"]} and A._alg._SVC_HEALTH.active,
               "two strikes again: the SAME incident held (no re-open)")
         # a reload while it is open, then it recovers: one [RESOLVED]
         restart()
@@ -661,7 +671,7 @@ def t_restart():
         opened, resolved = check_run()
         check(not opened and not resolved and not pushed, "after a restart: nothing new opens on the first run")
         # restart-loop incident: kept until the baseline exists
-        A._reconcile_incidents({"health:restarts:unbound.service": ("critical", "loop", "d")})
+        A._alg._reconcile_incidents({"health:restarts:unbound.service": ("critical", "loop", "d")})
         pushed.clear()
         restart()
         env["e"] = FakeEnv(units={H.UNBOUND_UNIT: unit(restarts=7)})
@@ -673,20 +683,20 @@ def t_restart():
         check([r["key"] for r in resolved] == ["health:restarts:unbound.service"] and len(pushed) == 1,
               "no new restarts on the second run: resolved once")
         # a whole check family that raised: its incidents are kept
-        A._reconcile_incidents({"disk:root": ("warning", "Disk", "88 %"), "health:dns:192.0.2.1": ("critical", "x", "y")})
+        A._alg._reconcile_incidents({"disk:root": ("warning", "Disk", "88 %"), "health:dns:192.0.2.1": ("critical", "x", "y")})
         pushed.clear()
-        A._INCIDENT_CHECK_ERRORS.add("health:*")
-        _o, resolved = A._reconcile_incidents({}, A._incident_pending())
+        A._alg._INCIDENT_CHECK_ERRORS.add("health:*")
+        _o, resolved = A._alg._reconcile_incidents({}, A._alg._incident_pending())
         check([r["key"] for r in resolved] == ["disk:root"], "check error: health incidents kept, others resolve")
-        A._INCIDENT_CHECK_ERRORS.clear()
+        A._alg._INCIDENT_CHECK_ERRORS.clear()
         # an Off type is not held by pending
-        A._reconcile_incidents({"health:dns:192.0.2.1": ("critical", "x", "y")})
-        with open(A.ALERT_CONFIG_FILE, "w") as f:
+        A._alg._reconcile_incidents({"health:dns:192.0.2.1": ("critical", "x", "y")})
+        with open(A._alg.ALERT_CONFIG_FILE, "w") as f:
             json.dump({"types": {"health-dns": "off"}}, f)
-        A._ALERT_REGISTRY["reg"] = None
-        _o, resolved = A._reconcile_incidents({}, {"health:dns:192.0.2.1"})
+        A._alg._ALERT_REGISTRY["reg"] = None
+        _o, resolved = A._alg._reconcile_incidents({}, {"health:dns:192.0.2.1"})
         check([r["key"] for r in resolved] == ["health:dns:192.0.2.1"], "an Off type resolves even while pending")
-        src = open(os.path.join(INC_DIR, "api_server.py")).read()
+        src = open(os.path.join(INC_DIR, "alerts_glue.py")).read()     # out of api_server.py (3.6.0)
         check("_reconcile_incidents(desired, _incident_pending())" in src, "the incident monitor passes the pending keys")
     finally:
         A._svch.time.monotonic = real_mono

@@ -278,7 +278,7 @@ def t_api():
             check(cmd[:4] == ["/bin/sh", "--wait", "--pipe", "--collect"] and "--unit=tuxwall-canary-libs" in cmd
                   and cmd[-2:] == [mod._dec.CANARY_LIBS_HELPER, "a==1"], "helper runs via systemd-run (outside the sandbox)")
         import inspect
-        src = inspect.getsource(mod._incident_conditions)
+        src = inspect.getsource(mod._alg._incident_conditions)
         check("_canary_libs_conditions()" in src, "incident monitor schedules the check")
     finally:
         shutil.rmtree(tmp)

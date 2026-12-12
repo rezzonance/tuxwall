@@ -932,8 +932,9 @@ def main():
     check("inc.attention_degraded" in tk and "inc.notices" in tk and '" notice"' in tk
           and "inc.critical" not in tk and '"All checks passing"' in tk,
           "status label: Degraded from attention_degraded, tooltip adds N notices")
-    check('"attention_degraded": len(degraded)' in api and '"notices": len(active) - len(degraded)' in api
-          and '"attention": len([i for i in degraded if not i.get("acknowledged")])' in api,
+    glue = read(os.path.join(ROOT, "www", "includes", "alerts_glue.py"))   # build_incidents, since 3.6.0
+    check('"attention_degraded": len(degraded)' in glue and '"notices": len(active) - len(degraded)' in glue
+          and '"attention": len([i for i in degraded if not i.get("acknowledged")])' in glue,
           "api: /api/incidents attention_degraded / notices / attention share one rule")
     check(".incident-item.is-silenced" in read(os.path.join(CSS_DIR, "bento.css")), "CSS for silenced alerts")
     check('alertsFetch("/api/incidents/history?"' in dash and '"/api/incidents/history"' in api,

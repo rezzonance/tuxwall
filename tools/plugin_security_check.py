@@ -408,11 +408,11 @@ def t_plugin_incidents():
     import threading
     import time
     tmp = setup()
-    saved = (mod.INCIDENTS_FILE, mod._notify_async, mod._ph.PLUGIN_INCIDENT_TIMEOUT)
+    saved = (mod._alg.INCIDENTS_FILE, mod._alg._notify_async, mod._ph.PLUGIN_INCIDENT_TIMEOUT)
     pushes = []
     try:
-        mod.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
-        mod._notify_async = lambda inc, event, **kw: pushes.append((event, inc["key"]))
+        mod._alg.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+        mod._alg._notify_async = lambda inc, event, **kw: pushes.append((event, inc["key"]))
         mod._ph.PLUGIN_INCIDENT_TIMEOUT = 2
         os.makedirs(mod._ph.PLUGINS_DIR)
         ma, mb = os.path.join(tmp, "alpha.runs"), os.path.join(tmp, "beta.runs")
@@ -420,7 +420,7 @@ def t_plugin_incidents():
         make_stub("beta", "raise", mb)
         mod._ph._PLUGIN_INCIDENTS_RUNNING.clear()
 
-        src = inspect.getsource(mod._incident_conditions)
+        src = inspect.getsource(mod._alg._incident_conditions)
         check("_plugin_incident_conditions()" in src, "incident monitor calls the plugin checks again")
 
         inc = mod._ph._plugin_incident_conditions(wait=True)
@@ -432,7 +432,7 @@ def t_plugin_incidents():
         check(inc.get("plugin:beta:check-error", ("",))[0] == "warning"
               and "stub exploded" in inc["plugin:beta:check-error"][2],
               "raising plugin: one check-error item, the other plugin unaffected")
-        opened, _ = mod._reconcile_incidents(inc)
+        opened, _ = mod._alg._reconcile_incidents(inc)
         check({i["key"] for i in opened} >= {"plugin:alpha:ap-down:ap1", "plugin:beta:check-error"},
               "reconcile opens the plugin incidents")
 
@@ -447,7 +447,7 @@ def t_plugin_incidents():
         for pid in ("alpha", "beta"):
             mod._ph._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
         inc = mod._ph._plugin_incident_conditions(wait=True)
-        _, resolved = mod._reconcile_incidents(inc)
+        _, resolved = mod._alg._reconcile_incidents(inc)
         check({i["key"] for i in resolved} == {"plugin:alpha:ap-down:ap1", "plugin:alpha:odd",
                                                "plugin:beta:check-error"},
               "cleared plugin conditions resolve (%r)" % [i["key"] for i in resolved])
@@ -472,14 +472,14 @@ def t_plugin_incidents():
               "slow plugin times out -> check-error (%r)" % (inc.get("plugin:beta:check-error"),))
         check(inc.get("plugin:alpha:ap-down:ap1", ("",))[0] == "critical", "fast plugin unaffected by the slow one")
         check(time.time() - t0 < 10, "timeout bounded by PLUGIN_INCIDENT_TIMEOUT")
-        mod._reconcile_incidents(inc)
+        mod._alg._reconcile_incidents(inc)
 
         # API restart: no cached result yet -> active plugin incidents are kept
         set_stub_mode("alpha", "slow", ma)
         mod._ph._PLUGIN_INCIDENTS_CACHE.clear()
         inc = mod._ph._plugin_incident_conditions()
         check("plugin:alpha:ap-down:ap1" in inc, "pending first check keeps the active incident (no resolve/reopen)")
-        _, resolved = mod._reconcile_incidents(inc)
+        _, resolved = mod._alg._reconcile_incidents(inc)
         check(not [i for i in resolved if i["key"].startswith("plugin:alpha:")], "nothing resolved while pending")
         deadline = time.time() + 15
         while mod._ph._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
@@ -504,7 +504,7 @@ def t_plugin_incidents():
         check(not [k for k in inc if k.startswith("plugin:beta:")], "disabled plugin raises nothing")
         check(mod._ph.plugin_action.__defaults__ == (20,), "interactive plugin actions keep the 20 s timeout")
     finally:
-        mod.INCIDENTS_FILE, mod._notify_async, mod._ph.PLUGIN_INCIDENT_TIMEOUT = saved
+        mod._alg.INCIDENTS_FILE, mod._alg._notify_async, mod._ph.PLUGIN_INCIDENT_TIMEOUT = saved
         mod._ph._PLUGIN_INCIDENTS_CACHE.clear()
         shutil.rmtree(tmp)
 
@@ -558,9 +558,9 @@ def t_alert_type_registry():
     pinned -> listed with its declarations; disabled / blocked / uninstalled
     -> not listed; their stored modes stay but are inert."""
     tmp = setup()
-    saved = (mod.ALERT_CONFIG_FILE,)
+    saved = (mod._alg.ALERT_CONFIG_FILE,)
     try:
-        mod.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
+        mod._alg.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
         os.makedirs(mod._ph.PLUGINS_DIR)
         decl = {"alert_types": [{"type": "ap-down", "title": "AP down", "severity": "critical"},
                                 {"type": "noisy", "title": "Noisy", "severity": "info", "default": "off"},
@@ -571,7 +571,7 @@ def t_alert_type_registry():
             json.dump({"enabled": False}, f)
         with open(os.path.join(mod._ph.PLUGINS_DIR, "gamma", "main.py"), "a") as f:
             f.write("\n# tampered\n")
-        reg, idx = mod._alert_registry(fresh=True)
+        reg, idx = mod._alg._alert_registry(fresh=True)
         ids = {t["id"] for t in reg}
         check({"plugin:alpha:ap-down", "plugin:alpha:noisy", "plugin:alpha:check-error", "plugin:alpha:other"} <= ids,
               "enabled pinned plugin: declared + check-error + Other types")
@@ -581,39 +581,39 @@ def t_alert_type_registry():
         check(idx.type_id("plugin:alpha:ap-down:ap1") == "plugin:alpha:ap-down", "dynamic key -> declared type")
         check(idx.type_id("plugin:alpha:surprise") == "plugin:alpha:other", "undeclared key -> the plugin's Other")
         check(idx.type_id("plugin:gamma:integrity") == "plugin-integrity", "blocked plugin's integrity alert typed")
-        mode = mod._alert_mode_fn()
+        mode = mod._alg._alert_mode_fn()
         check(mode("plugin:alpha:noisy") == "off" and mode("plugin:alpha:ap-down") == "push",
               "declared defaults apply (off = opt-in, push)")
         # a plugin incident of an Off type is not opened; the rest are
-        saved_notify = mod._notify_async
-        mod._notify_async = lambda inc, event, **kw: None
-        mod.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
+        saved_notify = mod._alg._notify_async
+        mod._alg._notify_async = lambda inc, event, **kw: None
+        mod._alg.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
         try:
-            opened, _r = mod._reconcile_incidents({"plugin:alpha:noisy": ("info", "N", ""),
+            opened, _r = mod._alg._reconcile_incidents({"plugin:alpha:noisy": ("info", "N", ""),
                                                    "plugin:alpha:ap-down:ap1": ("critical", "AP", ""),
                                                    "plugin:alpha:surprise": ("warning", "S", "")})
         finally:
-            mod._notify_async = saved_notify
+            mod._alg._notify_async = saved_notify
         check(sorted(i["key"] for i in opened) == ["plugin:alpha:ap-down:ap1", "plugin:alpha:surprise"],
               "opt-in (off) plugin type not opened; declared + undeclared keys opened")
-        code, _v = mod.save_alert_types({"modes": {"plugin:alpha:noisy": "push"}}, {"username": "boss"})
-        check(code == 200 and mod._alert_mode_fn()("plugin:alpha:noisy") == "push", "requesting an opt-in type")
+        code, _v = mod._alg.save_alert_types({"modes": {"plugin:alpha:noisy": "push"}}, {"username": "boss"})
+        check(code == 200 and mod._alg._alert_mode_fn()("plugin:alpha:noisy") == "push", "requesting an opt-in type")
         # uninstall: types gone, the stored choice kept but inert
         shutil.rmtree(os.path.join(mod._ph.PLUGINS_DIR, "alpha"))
-        reg, idx = mod._alert_registry(fresh=True)
+        reg, idx = mod._alg._alert_registry(fresh=True)
         check(not [t for t in reg if t["id"].startswith("plugin:alpha:")], "uninstalled plugin: types hidden")
-        check(json.load(open(mod.ALERT_CONFIG_FILE)).get("types") == {"plugin:alpha:noisy": "push"},
+        check(json.load(open(mod._alg.ALERT_CONFIG_FILE)).get("types") == {"plugin:alpha:noisy": "push"},
               "uninstalled plugin: stored choice kept")
-        check(mod._alert_mode_fn()("plugin:alpha:noisy") == "push" and idx.type_id("plugin:alpha:noisy") == "",
+        check(mod._alg._alert_mode_fn()("plugin:alpha:noisy") == "push" and idx.type_id("plugin:alpha:noisy") == "",
               "... and inert")
         try:
-            mod.save_alert_types({"modes": {"plugin:alpha:noisy": "off"}}, {"username": "boss"})
+            mod._alg.save_alert_types({"modes": {"plugin:alpha:noisy": "off"}}, {"username": "boss"})
             check(False, "cannot set a type of an uninstalled plugin")
         except ValueError:
             check(True, "cannot set a type of an uninstalled plugin")
     finally:
-        (mod.ALERT_CONFIG_FILE,) = saved
-        mod._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
+        (mod._alg.ALERT_CONFIG_FILE,) = saved
+        mod._alg._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
         shutil.rmtree(tmp)
 
 

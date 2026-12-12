@@ -337,7 +337,7 @@ def t_api():
         A._devm.DEVICES_STATE_DIR, A._devm.DEVICES_CONF_DIR = st, conf
         A.DEVICES_WG_SNAPSHOT = os.path.join(H.scratch, "wg-peers.json")
         A.DEVICES_WG_SNAPSHOT_LEGACY = os.path.join(H.scratch, "legacy-wg-peers.json")
-        A.ALERT_CONFIG_FILE = os.path.join(H.scratch, "alerts.json")
+        A._alg.ALERT_CONFIG_FILE = os.path.join(H.scratch, "alerts.json")
         A.DEVICE_ALERT_STATE = os.path.join(H.scratch, "device-alerts.json")
         A.CLIENT_BANS_FILE = os.path.join(H.scratch, "bans.json")
         net = FakeNet()
@@ -351,7 +351,7 @@ def t_api():
         A._devm._QUAR["env"] = env
         A._detect_wan_iface = lambda: "wan0"
         sent = []
-        A._notify_async = lambda inc, tr, force=False, priority=None, gate=None: sent.append((inc, tr, force, priority))
+        A._alg._notify_async = lambda inc, tr, force=False, priority=None, gate=None: sent.append((inc, tr, force, priority))
         now = time.time()
         base = {"kind": "mac", "name_source": "kea", "vendor": "", "type": "laptop", "iface": "lan0", "zone": "lan",
                 "zone_name": "LAN", "vlan": None, "first_seen": int(now - 86400 * 9), "last_seen": int(now),
@@ -452,17 +452,17 @@ def t_api():
         check(H.request("GET", "/api/devices/alerts", role="viewer").status == 403, "alerts config: viewer 403")
         r = H.request("GET", "/api/devices/alerts", role="admin")
         check(r.json["config"] == A._devm.DEVICE_ALERT_DEFAULTS, "alerts config: defaults")
-        with open(A.ALERT_CONFIG_FILE, "w") as f:
+        with open(A._alg.ALERT_CONFIG_FILE, "w") as f:
             json.dump({"enabled": True, "ntfy_url": "https://ntfy.example/x", "min_severity": "critical"}, f)
         r = H.request("POST", "/api/devices/alerts", role="admin", origin=H.SAME,
                       body={"new_device": "all", "min_severity": "high"})
-        raw = json.load(open(A.ALERT_CONFIG_FILE))
+        raw = json.load(open(A._alg.ALERT_CONFIG_FILE))
         check(r.status == 200 and raw["devices"]["new_device"] == "all" and raw["ntfy_url"] == "https://ntfy.example/x",
               "alerts config: saved next to the channel settings")
         check(H.request("POST", "/api/devices/alerts", role="admin", origin=H.SAME,
                         body={"new_device": "sometimes"}).status == 400, "alerts config: invalid -> 400")
-        A.save_alert_config({"enabled": True, "ntfy_url": "https://ntfy.example/x", "min_severity": "warning"})
-        check(json.load(open(A.ALERT_CONFIG_FILE)).get("devices", {}).get("new_device") == "all",
+        A._alg.save_alert_config({"enabled": True, "ntfy_url": "https://ntfy.example/x", "min_severity": "warning"})
+        check(json.load(open(A._alg.ALERT_CONFIG_FILE)).get("devices", {}).get("new_device") == "all",
               "saving the incident alert settings keeps the device settings")
         A._devm.save_device_alert_config({"new_device": "lan", "min_severity": "medium"})
         # alert pass over events.jsonl
