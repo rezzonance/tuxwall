@@ -60,6 +60,7 @@ EPOCH = 1924992000.0            # 2031-01-01 00:00:00 UTC
 STEP = 3600.0                   # virtual time between two requests
 MONO_BASE = 1000000.0
 REQUEST_TIMEOUT = 10.0
+THREAD_SETTLE = 2.0             # seconds (real) to wait for threads a request started
 # requests that are not discovered routes but belong to the inventory
 EXTRA_CASES = (
     ("GET", "/api/route-inventory-unknown"),
@@ -521,16 +522,30 @@ def run_child(mode, target, cases_file, out_file):
                     inflight.notify_all()
         http.server.BaseHTTPRequestHandler.send_response = counting_send_response
         h.mod.Handler.handle_one_request = tracked_handle_one
+
+        def settle(before):
+            """Wait for the request and for threads it started (a speed test, a refresh)
+            to finish, up to THREAD_SETTLE s in all: the next request must not see a job
+            that is still running on one machine and done on another. Long-lived workers
+            started lazily (monitors) use up the budget once per process."""
+            with inflight:
+                inflight.wait_for(lambda: busy[0] == 0, timeout=REQUEST_TIMEOUT)
+            end = clock.real_mono() + THREAD_SETTLE
+            for t in [t for t in threading.enumerate() if t not in before]:
+                left = end - clock.real_mono()
+                if left <= 0:
+                    break
+                t.join(left)
         for n, (method, path) in enumerate(cases, start=1):
             for role in ROLES:
                 clock.at(n * len(ROLES) + ROLES.index(role))
                 t0 = clock.real_mono()
                 body = {} if method not in ("GET", "HEAD") else None
                 origin = h.SAME if method not in ("GET", "HEAD") else None
+                before = set(threading.enumerate())
                 r = h.request(method, path, role=None if role == "anon" else role, origin=origin, body=body,
                               timeout=REQUEST_TIMEOUT)
-                with inflight:
-                    inflight.wait_for(lambda: busy[0] == 0, timeout=REQUEST_TIMEOUT)
+                settle(before)
                 dt = clock.real_mono() - t0
                 if dt > 2.0:
                     slow.append("%s %s %s %.1fs" % (role, method, path, dt))
