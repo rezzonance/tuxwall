@@ -912,7 +912,7 @@ def t_api():
         env = Fake(root, copy.deepcopy(SYNC_UNITS))
         X.Env = lambda *a, **k: env
         sched = []
-        h.mod._fw_schedule_revert = lambda cid, desc, fn, ttl=60: sched.append((cid, ttl, fn))
+        h.mod._fw._fw_schedule_revert = lambda cid, desc, fn, ttl=60: sched.append((cid, ttl, fn))
         U = "/api/interfaces/ipv6-takeover"
         r = h.request("GET", U)
         check(r.status == 401, "GET without a session -> 401 (%s)" % r.status)

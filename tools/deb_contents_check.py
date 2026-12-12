@@ -41,6 +41,7 @@ REQUIRED = {
     "./var/www/html/includes/plugin_host.py": None,     # plugin host, out of api_server.py (3.6.0)
     "./var/www/html/includes/deception.py": None,       # deception layer, out of api_server.py (3.6.0)
     "./var/www/html/includes/community.py": None,       # community (tuxwall.org), out of api_server.py (3.6.0)
+    "./var/www/html/includes/firewall.py": None,        # firewall (ufw), out of api_server.py (3.6.0)
     # dashboard HTTPS (3.3.6)
     "./usr/local/sbin/tuxwall-tls": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-tls-renew.service": "-rw-r--r--",

@@ -73,7 +73,7 @@ WRITES = [
      "dir:/etc/ufw"),
     ("canary_egress.apply: containment in before*.rules", "canary_egress.FILES"),
     ("fw_edit side state (disabled rules)", "fw_edit.DISABLED_FILE"),
-    ("api save_firewall_baseline (legacy baseline dir)", "dir:api:FW_BASELINE_DIR"),
+    ("api save_firewall_baseline (legacy baseline dir)", "dir:firewall.FW_BASELINE_DIR"),
     # interface assignments (assign_apply._write: mkstemp in the target dir)
     ("assign: netplan files", "dir:topology.NETPLAN_DIR"),
     ("assign: kea", "topology.KEA_CONF"),

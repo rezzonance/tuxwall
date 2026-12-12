@@ -1301,7 +1301,7 @@ def _canary_fw_plan(active, bound_tcp, conf_ports, rules):
 
 
 def _canary_fw_rules(wan):
-    rs = _host._fw_guard.load_ruleset(_host._fw_ctx(raw=False))
+    rs = _host._fw_guard.load_ruleset(_host._fw._fw_ctx(raw=False))
     out = set()
     for r in rs["v4"] + rs["v6"]:
         if not (r.get("comment") or "").startswith("tuxwall-canary"):
@@ -1344,7 +1344,7 @@ def _canary_fw_reconcile(force=False):
             CANARY_FW_STATE["pending"] = list(remove) if remove else None
         do_remove = list(remove) if force else [r for r in remove if prev and r in prev]
         res["pending"] = [r for r in remove if r not in do_remove]
-        with _host._fw_move_lock:
+        with _host._fw._fw_move_lock:
             for fam, port, proto in do_remove:
                 try:
                     _host._ufw(["delete", "allow", "in", "on", wan, "to",
@@ -1964,7 +1964,7 @@ def _honey_rule_present(port):
     if _host._fw_guard is None:
         return False
     try:
-        rs = _host._fw_guard.load_ruleset(_host._fw_ctx(raw=False))
+        rs = _host._fw_guard.load_ruleset(_host._fw._fw_ctx(raw=False))
         return _host._fw_guard._has_allow(rs["v4"], _honey_wan_iface(), "tcp", int(port))
     except Exception:
         return False
@@ -2144,7 +2144,7 @@ def build_honeypot():
 def set_honeypot_conf(body):
     conf = _honey_load_conf()
     if "enabled" in body and bool(body.get("enabled")) != bool(conf.get("enabled")):
-        _host._fw_autosnap("honeypot %s" % ("on" if body.get("enabled") else "off"), None)
+        _host._fw._fw_autosnap("honeypot %s" % ("on" if body.get("enabled") else "off"), None)
     if "enabled" in body:
         conf["enabled"] = bool(body.get("enabled"))
     if body.get("ports") is not None:
@@ -2155,14 +2155,14 @@ def set_honeypot_conf(body):
             # firewall guard: a decoy port must never expose a real service,
             # a management port, the canary or a port forward on the WAN
             try:
-                probs = _host._fw_honeypot_port_problems(_host._fw_ctx(raw=False),
+                probs = _host._fw._fw_honeypot_port_problems(_host._fw._fw_ctx(raw=False),
                                                    [p for p in ports if p not in conf["ports"]])
             except Exception as exc:
                 print("[fw] honeypot guard error: %r" % exc, flush=True)
                 probs = []
             if probs:
                 return {"ok": False, "error": "Refused by the firewall guard: " + "; ".join(probs)}
-            _host._fw_autosnap("honeypot ports", None)
+            _host._fw._fw_autosnap("honeypot ports", None)
         old_ports = conf["ports"]
         conf["ports"] = ports
     else:

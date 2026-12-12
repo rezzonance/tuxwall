@@ -660,6 +660,8 @@ MUTANTS = (
      "            return self._g[name]\n", "            return None\n"),
     ("community: a function the routes call is gone", "/api/crowdsec/reporting", "community.py",
      "def community_reporting_status(", "def community_reporting_status_gone("),
+    ("firewall: the rule list lacks an import", "/api/firewall", "firewall.py",
+     "import subprocess\n", "\n"),
 )
 
 

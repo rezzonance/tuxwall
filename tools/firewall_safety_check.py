@@ -1545,36 +1545,36 @@ def t_api():
             raise AssertionError("host firewall command in API test: %s" % c)
         return real_sub(cmd, *a, **k)
     api.subprocess.run = guarded
-    api._fw_ctx = lambda client_ip="", raw=True: G.Ctx(root=root, run=run, run_in=run.run_in,
+    api._fw._fw_ctx = lambda client_ip="", raw=True: G.Ctx(root=root, run=run, run_in=run.run_in,
                                                        client_ip=client_ip or "192.168.1.50", raw=raw)
-    api._fw_reapply_owned = lambda: []
+    api._fw._fw_reapply_owned = lambda: []
     sched = {}
-    api._fw_snap_schedule = lambda cid, d, fn, ttl: sched.setdefault(cid, fn)
-    api._fw_ufw_log_tail = lambda limit=0: ""
+    api._fw._fw_snap_schedule = lambda cid, d, fn, ttl: sched.setdefault(cid, fn)
+    api._fw._fw_ufw_log_tail = lambda limit=0: ""
     try:
-        code, f = api.fw_findings_view("findings", "192.168.1.50")
+        code, f = api._fw.fw_findings_view("findings", "192.168.1.50")
         check(code == 200 and f["counts"]["high"] >= 1, "api: findings")
-        code, s = api.fw_findings_view("suggestions", "192.168.1.50")
+        code, s = api._fw.fw_findings_view("suggestions", "192.168.1.50")
         check(code == 200 and s["suggestions"], "api: suggestions")
-        rs = G.load_ruleset(api._fw_ctx())
+        rs = G.load_ruleset(api._fw._fw_ctx())
         num = next(i for i, r in enumerate(G.numbered(rs), 1) if r["text"].startswith("allow in on eth2 from any to any port 53 proto udp"))
-        code, p = api.fw_plan_view({"op": "disable", "number": str(num)}, "192.168.1.50")
+        code, p = api._fw.fw_plan_view({"op": "disable", "number": str(num)}, "192.168.1.50")
         check(code == 200 and p["dry_run"] and p["guard"]["ok"] and len(p["changes"]) == 2, "api: plan (dry run)")
         check(not run.mutations(), "api: plan ran no ufw")
-        code, r = api.fw_apply({"op": "disable", "number": num}, {"username": "t"}, "192.168.1.50")
+        code, r = api._fw.fw_apply({"op": "disable", "number": num}, {"username": "t"}, "192.168.1.50")
         check(code == 200 and r["needs_confirmation"] in sched and ["ufw", "reload"] in run.calls, "api: apply disable")
-        code, dl = api.fw_disabled_view()
+        code, dl = api._fw.fw_disabled_view()
         check(code == 200 and len(dl["rules"]) == 2 and dl["rules"][0]["plain"], "api: disabled list")
         sched[r["needs_confirmation"]]()
         api._fw_snap.confirmed(r["needs_confirmation"])
-        code, dl = api.fw_disabled_view()
+        code, dl = api._fw.fw_disabled_view()
         check(not dl["rules"], "api: revert empties the disabled list")
-        hp = next(i for i, r in enumerate(G.numbered(rs), 1) if G.classify_rule(r, api._fw_ctx())["owner"] == "honeypot")
-        code, r = api.fw_apply({"op": "disable", "number": hp}, {"username": "t"}, "192.168.1.50")
+        hp = next(i for i, r in enumerate(G.numbered(rs), 1) if G.classify_rule(r, api._fw._fw_ctx())["owner"] == "honeypot")
+        code, r = api._fw.fw_apply({"op": "disable", "number": hp}, {"username": "t"}, "192.168.1.50")
         check(code == 403 and r.get("managed"), "api: managed rule -> 403")
-        code, r = api.fw_plan_view({"op": "honeypot-add", "port": "8008"}, "192.168.1.50")
+        code, r = api._fw.fw_plan_view({"op": "honeypot-add", "port": "8008"}, "192.168.1.50")
         check(code == 200 and not r["guard"]["ok"], "api: honeypot port 8008 refused by guard")
-        code, h = api.fw_hits_view()
+        code, h = api._fw.fw_hits_view()
         check(code == 200 and "rules" in h, "api: hits view")
     finally:
         api.subprocess.run = real_sub

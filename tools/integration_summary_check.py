@@ -131,6 +131,7 @@ def fake_open(path, *a, **k):
 
 
 A.open = fake_open
+A._fw.open = fake_open      # _ufw_log_traffic lives in firewall.py since the 3.6.0 split
 A.list_system_services = lambda: {"ok": True, "services": [dict(s) for s in SERVICES], "conflicts": []}
 A.get_security_monitor = lambda: FakeSecurity()
 A.get_latency_monitor = lambda: LAT
@@ -473,12 +474,12 @@ def t_isolation():
 
 
 def t_firewall_unchanged():
-    t = A._ufw_log_traffic()
+    t = A._fw._ufw_log_traffic()
     check(t["block"] == 30 and t["allow"] == 10 and len(t["recent"]) == 25
           and t["top_sources"][0]["count"] >= t["top_sources"][-1]["count"]
           and {p["port"] for p in t["top_ports"]} == {"22/TCP", "23/TCP", "24/TCP"},
           "_ufw_log_traffic parses the log as build_firewall did (%r)" % {k: t[k] for k in ("block", "allow")})
-    src = open(api_harness.TARGET).read()
+    src = open(os.path.join(os.path.dirname(api_harness.TARGET), "firewall.py")).read()     # 3.6.0 split
     body = src[src.index("def build_firewall():"):src.index("_FW_COUNTER_CACHE")]
     check("traffic = _ufw_log_traffic()" in body and '"traffic": traffic,' in body,
           "build_firewall still returns the traffic block")
