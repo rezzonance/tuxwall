@@ -21,7 +21,8 @@ scripts, docs) are listed too.
 - every name a user reads or replaces is still a module-level name of
   api_server.py (defined there or re-exported with an import);
 - every module split out of api_server.py (it has a bind()) is in
-  tools/api_harness.py SPLIT_MODULES;
+  tools/api_harness.py SPLIT_MODULES, and every _host.<name> (_host.<alias>.<name>)
+  it reads exists in api_server.py (in that split module);
 - a replaced name must be DEFINED in api_server.py: replacing a name that
   api_server.py only re-exports (`from sqm import x`) changes api_server's
   copy, not the one the moved code uses, so the test would silently stop
@@ -359,8 +360,48 @@ def split_module_problems():
     return out
 
 
+def host_problems(defined):
+    """Split-out modules read api_server.py's globals as _host.<name> (and a
+    sibling split module as _host.<alias>.<name>): every such name must exist,
+    or the code fails only when that line runs."""
+    harness = ast.parse(open(os.path.join(ROOT, "tools", "api_harness.py"), encoding="utf-8").read())
+    split = []
+    for n in harness.body:
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "SPLIT_MODULES" for t in n.targets):
+            split = [e.value for e in n.value.elts]
+    api = ast.parse(open(TARGET, encoding="utf-8").read())
+    aliases = {}
+    for n in ast.walk(api):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.asname and a.name in split:
+                    aliases[a.asname] = a.name
+
+    def names_of(modname):
+        return module_names(ast.parse(open(os.path.join(INC, modname + ".py"), encoding="utf-8").read()))
+    out = []
+    for m in split:
+        tree = ast.parse(open(os.path.join(INC, m + ".py"), encoding="utf-8").read())
+        for x in ast.walk(tree):
+            if not (isinstance(x, ast.Attribute) and isinstance(x.value, ast.Name) and x.value.id == "_host"):
+                continue
+            if x.attr not in defined:
+                out.append("www/includes/%s.py:%d reads _host.%s, which api_server.py does not have" % (m, x.lineno,
+                                                                                                    x.attr))
+    # second pass for _host.<alias>.<name>
+    for m in split:
+        tree = ast.parse(open(os.path.join(INC, m + ".py"), encoding="utf-8").read())
+        for x in ast.walk(tree):
+            if isinstance(x, ast.Attribute) and isinstance(x.value, ast.Attribute) \
+                    and isinstance(x.value.value, ast.Name) and x.value.value.id == "_host" \
+                    and x.value.attr in aliases and x.attr not in names_of(aliases[x.value.attr]):
+                out.append("www/includes/%s.py:%d reads _host.%s.%s, which %s.py does not have" % (
+                    m, x.lineno, x.value.attr, x.attr, aliases[x.value.attr]))
+    return out
+
+
 def problems(defined, users):
-    out = contract_problems() + split_module_problems()
+    out = contract_problems() + split_module_problems() + host_problems(defined)
     for u in users:
         for name, lines in sorted(u.reads.items()):
             if name not in defined and name not in MODULE_ATTRS:

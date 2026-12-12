@@ -378,13 +378,13 @@ def t_cache_and_guard():
         check(not FAKE.calls, "no cscli decisions add for it")
         # queued report for an IP allowlisted afterwards is dropped
         saved = []
-        A._report_q_save = lambda: saved.append(1)
-        with A.REPORT_Q_LOCK:
-            A.REPORT_Q["items"] = [{"id": "a", "payload": {"ip": "45.95.147.99"}},
+        A._com._report_q_save = lambda: saved.append(1)
+        with A._com.REPORT_Q_LOCK:
+            A._com.REPORT_Q["items"] = [{"id": "a", "payload": {"ip": "45.95.147.99"}},
                                    {"id": "b", "payload": {"ip": "45.95.147.100"}}]
-            A.REPORT_Q["stats"] = {}
-        check(A._report_q_drop_allowlisted() == 1 and [i["id"] for i in A.REPORT_Q["items"]] == ["b"]
-              and A.REPORT_Q["stats"]["dropped_total"] == 1 and saved, "queued report dropped")
+            A._com.REPORT_Q["stats"] = {}
+        check(A._com._report_q_drop_allowlisted() == 1 and [i["id"] for i in A._com.REPORT_Q["items"]] == ["b"]
+              and A._com.REPORT_Q["stats"]["dropped_total"] == 1 and saved, "queued report dropped")
     finally:
         A._allowlist_match = real
 

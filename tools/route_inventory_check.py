@@ -658,6 +658,8 @@ MUTANTS = (
      "import hmac\n", "\n"),
     ("deception: api_server's names are not handed in (_host)", "/api/security", "api_server.py",
      "            return self._g[name]\n", "            return None\n"),
+    ("community: a function the routes call is gone", "/api/crowdsec/reporting", "community.py",
+     "def community_reporting_status(", "def community_reporting_status_gone("),
 )
 
 

@@ -40,18 +40,18 @@ for name in (
     "build_crowdsec_ban_state",
     "_crowdsec_active_decisions",
     "_fetch_crowdsec_active_decisions",
-    "report_ban_to_org",
 ):
     assert callable(getattr(mod, name, None)), \
         f"{name} is missing or not callable"
 # moved out of api_server.py (3.6.0 split): reached through the module api_server imports
 assert callable(getattr(mod._dec, "_honey_ban", None)), "deception._honey_ban is missing or not callable"
+assert callable(getattr(mod._com, "report_ban_to_org", None)), "community.report_ban_to_org is missing or not callable"
 
 # --- Pure helpers must behave ---------------------------------------------
-assert mod.report_category_for("rdp probe", "") == "rdp"
-assert mod.report_category_for("sshd brute force", "") == "ssh"
-assert mod.report_category_for("brute force attempt", "") == "bruteforce"
-assert mod.report_category_for("port scan", "") == "scan"
+assert mod._com.report_category_for("rdp probe", "") == "rdp"
+assert mod._com.report_category_for("sshd brute force", "") == "ssh"
+assert mod._com.report_category_for("brute force attempt", "") == "bruteforce"
+assert mod._com.report_category_for("port scan", "") == "scan"
 
 # --- The call that shipped broken must degrade cleanly --------------------
 # On a bare host cscli does not exist; the fetch must return a clean

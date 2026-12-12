@@ -66,23 +66,24 @@ A = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(A)
 
 TMP = tempfile.mkdtemp(prefix="deception-check-")
-A.REPORTING_CONF_FILE = os.path.join(TMP, "etc", "reporting.json")
+A._com.REPORTING_CONF_FILE = os.path.join(TMP, "etc", "reporting.json")
 A.REPORT_QUEUE_FILE = os.path.join(TMP, "lib", "report-queue.json")
 A.REPORT_PAUSE_FILE = os.path.join(TMP, "lib", "report-queue.pause")
 A.RECENT_WAN_FILE = os.path.join(TMP, "lib", "recent-wan-ips.json")
 A.HONEY_CONF_FILE = os.path.join(TMP, "lib", "honeypot.json")
 A._dec.CANARY_CONF = os.path.join(TMP, "opencanaryd", "opencanary.conf")
 A._dec.CANARY_LOG = os.path.join(TMP, "opencanary", "opencanary.log")
-A.COMMUNITY_AUTO_STATE = os.path.join(TMP, "etc", "community-auto.json")
-A.COMMUNITY_AUDIT_LOG = os.path.join(TMP, "log", "community-settings-audit.log")
+A._com.COMMUNITY_AUTO_STATE = os.path.join(TMP, "etc", "community-auto.json")
+A._com.COMMUNITY_AUDIT_LOG = os.path.join(TMP, "log", "community-settings-audit.log")
 A.COMMUNITY_AUTO_ADDED = os.path.join(TMP, "lib", "community-auto-added.json")
 for d in ("etc", "lib", "opencanaryd", "opencanary"):
     os.makedirs(os.path.join(TMP, d), exist_ok=True)
-for name in ("REPORTING_CONF_FILE", "REPORT_QUEUE_FILE", "REPORT_PAUSE_FILE", "RECENT_WAN_FILE",
-             "HONEY_CONF_FILE", "COMMUNITY_AUTO_STATE", "COMMUNITY_AUDIT_LOG", "COMMUNITY_AUTO_ADDED"):
+for name in ("REPORT_QUEUE_FILE", "REPORT_PAUSE_FILE", "RECENT_WAN_FILE", "HONEY_CONF_FILE", "COMMUNITY_AUTO_ADDED"):
     assert getattr(A, name).startswith(TMP), name
 for name in ("CANARY_CONF", "CANARY_LOG"):         # deception.py (3.6.0 split)
     assert getattr(A._dec, name).startswith(TMP), name
+for name in ("REPORTING_CONF_FILE", "COMMUNITY_AUTO_STATE", "COMMUNITY_AUDIT_LOG"):     # community.py
+    assert getattr(A._com, name).startswith(TMP), name
 
 # ── fixtures: the router (documentation / private ranges) ───────────────────
 WAN4 = "198.51.100.1"            # stands in for the WAN IPv4
@@ -224,14 +225,14 @@ def fake_post(url, body, headers, timeout):
 ROTATE = {"old": "old-key-" + "a" * 24, "new": "new-key-" + "b" * 24}
 
 
-A._report_http_post = fake_post
+A._com._report_http_post = fake_post
 A._dec._honey_wan_ip = lambda: WAN4
 A._dec._honey_wan6 = lambda: WAN6
 A._dec._honey_wan_iface = lambda: "wan0"
 A._lan_subnets = lambda: [A.ipaddress.ip_network(n) for n in
                           ("192.168.1.0/24", "192.168.10.0/24", "192.168.2.0/24", "10.0.0.0/24",
                            "127.0.0.0/8")]
-A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
+A._com._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
 A.suricata_evidence_for_ip = lambda ip: ("", "")
 A.suricata_alerts_for_ip = lambda ip: []
 A.ufw_evidence_for_ip = lambda ip: None
@@ -245,12 +246,12 @@ _real_open = open
 
 
 def write_reporting(data):
-    with open(A.REPORTING_CONF_FILE, "w") as f:
+    with open(A._com.REPORTING_CONF_FILE, "w") as f:
         json.dump(data, f)
 
 
 def reset_queue():
-    A.REPORT_Q.update(loaded=False, items=[], stats={})
+    A._com.REPORT_Q.update(loaded=False, items=[], stats={})
     for p in (A.REPORT_QUEUE_FILE,):
         if os.path.exists(p):
             os.unlink(p)
@@ -268,7 +269,7 @@ def reset_honey():
 
 
 # the queue worker must not run on its own during the tests: process by hand
-A._report_worker_ensure = lambda: None
+A._com._report_worker_ensure = lambda: None
 
 
 # ── tests ────────────────────────────────────────────────────────────────────
@@ -440,8 +441,8 @@ def t_lan_guard():
 def t_guard_paths():
     reset_queue()
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": "k" * 32})
-    with A.COMMUNITY_BANS_LOCK:
-        A.COMMUNITY_BANS_CACHE["data"] = {"protected": ["203.0.113.0/24", "93.184.0.0/16"]}
+    with A._com.COMMUNITY_BANS_LOCK:
+        A._com.COMMUNITY_BANS_CACHE["data"] = {"protected": ["203.0.113.0/24", "93.184.0.0/16"]}
     A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
     blocked = {
         "192.168.1.50": "LAN", DELEGATED + "77": "LAN", "fd00:1::5": "non-global",
@@ -469,21 +470,21 @@ def t_guard_paths():
         r = A._dec._spawn_report(ip, "x", "honeypot", "scan")
         check(isinstance(r, dict) and not r.get("ok"), "_spawn_report refuses %s" % ip)
     check(not RUN.cscli(), "no cscli call for any protected/own/LAN source")
-    check(not A.REPORT_Q["items"], "nothing queued for them")
+    check(not A._com.REPORT_Q["items"], "nothing queued for them")
     check(A._dec.HONEY_STATE["stats"]["guarded"] == len(blocked), "honeypot guard counted")
     # canary webhook path
     A._dec.CANARY_RECENT.clear()
     for ip in [x for x in blocked if ":" not in x or x.startswith("2")]:
         res = A._dec.handle_canary_hit(canary_body(ip, 4002, 22))
         check(res.get("ok") and not res.get("banned"), "canary refuses %s (%s)" % (ip, res.get("message")))
-    check(not RUN.cscli() and not A.REPORT_Q["items"], "canary: no ban, no report for them")
+    check(not RUN.cscli() and not A._com.REPORT_Q["items"], "canary: no ban, no report for them")
     # and the real attacker passes every path (stubs only)
     A._dec.CANARY_RECENT.clear()
     res = A._dec.handle_canary_hit(canary_body(ATTACKER, 4002, 22))
     check(res.get("banned") is True and len(RUN.cscli()) == 1, "canary bans a real attacker (stub)")
     check(RUN.cscli()[0][RUN.cscli()[0].index("--reason") + 1] == "canary/ssh-login-attempt",
           "canary decision reason")
-    q = A.REPORT_Q["items"]
+    q = A._com.REPORT_Q["items"]
     check(len(q) == 1 and q[0]["payload"]["category"] == "ssh"
           and "SSH 22/tcp" in q[0]["payload"]["reason"], "canary report: ssh + port/service")
     res = A._dec.handle_canary_hit(canary_body(ATTACKER, 4002, 22))
@@ -493,7 +494,7 @@ def t_guard_paths():
     A._dec.CANARY_RECENT.clear()
     res = A._dec.handle_canary_hit(canary_body(ATTACKER2, 9001, 1433))
     check(res.get("banned") is False and "rc=1" in (res.get("ban_error") or ""), "cscli rc checked")
-    check(A.REPORT_Q["items"][-1]["payload"]["category"] == "bruteforce", "mssql login -> bruteforce")
+    check(A._com.REPORT_Q["items"][-1]["payload"]["category"] == "bruteforce", "mssql login -> bruteforce")
     reset_honey()
     A._dec._honey_ban(ATTACKER2)
     check(A._dec.HONEY_STATE["stats"]["ban_failed"] == 1 and A._dec.HONEY_STATE["stats"]["banned"] == 0,
@@ -504,12 +505,12 @@ def t_guard_paths():
     A._dec.CANARY_RECENT.clear()
     res = A._dec.handle_canary_hit(canary_body("45.95.147.99", 13001, 161))
     check(res.get("ignored") and len(RUN.cscli()) == before, "UDP (SNMP) evidence never banned")
-    check(not any(i["payload"]["ip"] == "45.95.147.99" for i in A.REPORT_Q["items"]),
+    check(not any(i["payload"]["ip"] == "45.95.147.99" for i in A._com.REPORT_Q["items"]),
           "UDP evidence never reported")
     # honeypot catch for a real attacker: ban (stub) + report with the service
     reset_queue()
     A._dec._honey_catch(ATTACKER6, 3389, True)
-    q = A.REPORT_Q["items"]
+    q = A._com.REPORT_Q["items"]
     check(len(q) == 1 and q[0]["payload"]["category"] == "rdp"
           and q[0]["payload"]["reason"].startswith("honeypot: RDP probe on 3389/tcp"),
           "honeypot report: rdp + port/service")
@@ -517,8 +518,8 @@ def t_guard_paths():
           "honeypot catch: banned + reported")
     A._dec._honey_catch(ATTACKER, 23, False)
     check(len(RUN.cscli()) == before + 1, "auto_ban off: no local ban")
-    check(A.REPORT_Q["items"][-1]["payload"]["category"] == "scan"
-          and "telnet probe on 23/tcp" in A.REPORT_Q["items"][-1]["payload"]["reason"],
+    check(A._com.REPORT_Q["items"][-1]["payload"]["category"] == "scan"
+          and "telnet probe on 23/tcp" in A._com.REPORT_Q["items"][-1]["payload"]["reason"],
           "auto_ban off: still reported (telnet -> scan)")
     # 2026-12-08 (F3): community-auto never bans public DNS/NTP (v4 or v6)
     # from the remote feed, even at medium+, while the admin's own banlist
@@ -526,20 +527,20 @@ def t_guard_paths():
     check(A._ip_in_protected("2620:fe::fe", community=True) and A._ip_in_protected("8.8.4.4", community=True)
           and not A._ip_in_protected("8.8.4.4"), "public DNS: protected for community intel only")
     banned = []
-    saved = (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips)
+    saved = (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips)
     try:
-        A.build_community_bans = lambda: {"ok": True, "protected": [], "bans": [
+        A._com.build_community_bans = lambda: {"ok": True, "protected": [], "bans": [
             {"ip": ip, "severity": "medium"} for ip in ("2001:4860:4860::8888", "2620:fe::fe", "9.9.9.9",
                                                          "2620:119:53::53", ATTACKER)]}
         A.build_crowdsec = lambda: {"ok": True, "decisions": []}
         A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: banned.append(ip) or {"ok": True}
-        A._community_never_ban_ips = lambda: set()
-        A.CommunityAutoWorker()._pass()
+        A._com._community_never_ban_ips = lambda: set()
+        A._com.CommunityAutoWorker()._pass()
     finally:
-        (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips) = saved
+        (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips) = saved
     check(banned == [ATTACKER], "community-auto skips public DNS v4/v6 feed entries (%s)" % banned)
-    with A.COMMUNITY_BANS_LOCK:
-        A.COMMUNITY_BANS_CACHE["data"] = None
+    with A._com.COMMUNITY_BANS_LOCK:
+        A._com.COMMUNITY_BANS_CACHE["data"] = None
 
 
 def canary_body(ip, logtype, port, logdata=None):
@@ -562,7 +563,7 @@ def bans_of(ip):
 
 
 def queued(ip):
-    return len([i for i in A.REPORT_Q["items"] if i["payload"]["ip"] == ip])
+    return len([i for i in A._com.REPORT_Q["items"] if i["payload"]["ip"] == ip])
 
 
 def t_guard_recheck():
@@ -575,7 +576,7 @@ def t_guard_recheck():
     A._dec.CANARY_RECENT.clear()
     RUN.calls.clear()
     RUN.allow = {"lab": []}
-    real = (A._csfw, A._allowlist_lockout_live, A._community_never_ban_ips)
+    real = (A._csfw, A._allowlist_lockout_live, A._com._community_never_ban_ips)
     A._csfw = None
     A._allowlist_lockout_live = lambda net, client_ip: []
     with A._ALLOWLIST_CACHE_LOCK:
@@ -622,7 +623,7 @@ def t_guard_recheck():
         r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379, {"CMD": "CONFIG SET"}))
         check(r.get("banned") is True and bans_of(Y) == 1 and queued(Y) == 1,
               "canary: caught on the first hit after the removal (not 'recently handled')")
-        check(A.REPORT_Q["items"][-1]["payload"]["category"] == "malware",
+        check(A._com.REPORT_Q["items"][-1]["payload"]["category"] == "malware",
               "canary: CONFIG SET reported as malware (C3-2)")
         r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379))
         check(r.get("message") == "recently handled" and bans_of(Y) == 1, "canary: catch deduplicated")
@@ -631,12 +632,12 @@ def t_guard_recheck():
         check(r.get("banned") is True and bans_of(Y) == 2, "canary: unban -> next hit caught again")
 
         # the never-ban set changes (e.g. an old NTP/DNS address goes away)
-        A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4, Z}
+        A._com._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4, Z}
         A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
         check(hp_hit(Z) and bans_of(Z) == 0, "honeypot: never-ban source spared")
         r = A._dec.handle_canary_hit(canary_body(Z, 4002, 22))
         check(r.get("guard") and bans_of(Z) == 0, "canary: never-ban source spared")
-        A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
+        A._com._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
         gen = A._dec._deception_guard_gen()
         A._dec._never_ban_refresh()
         check(A._dec._deception_guard_gen() > gen, "never-ban change bumps the guard generation")
@@ -648,11 +649,11 @@ def t_guard_recheck():
         check(A._dec._deception_guard_gen() == gen, "unchanged never-ban set: no bump")
 
         # memo expiry without a generation change (LAN/WAN/protected inputs)
-        A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4, W}
+        A._com._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4, W}
         A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
         check(hp_hit(W) and bans_of(W) == 0, "spared W")
         check(not hp_hit(W, now=time.time() + 5), "memo fresh within the recheck window")
-        A._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
+        A._com._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
         gen = A._dec._deception_guard_gen()
         # swapped in without a refresh: no bump, only the memo's age expires it
         A._dec._NEVER_BAN.update(ts=time.time(), ips=frozenset({NTP, "192.168.1.1", WAN4}))
@@ -663,7 +664,7 @@ def t_guard_recheck():
         check(A._dec._deception_forget("bogus") == 0 and A._dec._deception_forget("45.95.147.0/24") >= 1,
               "_deception_forget: invalid ignored, network form works")
     finally:
-        A._csfw, A._allowlist_lockout_live, A._community_never_ban_ips = real
+        A._csfw, A._allowlist_lockout_live, A._com._community_never_ban_ips = real
         A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
         with A._ALLOWLIST_CACHE_LOCK:
             A._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), refreshing=False, ok=True)
@@ -691,7 +692,7 @@ def t_categories():
     for cmd in ("INFO server", "PING", "", "   ", "CONFIGX GET", "GET config", None, 7):
         check(dc("canary", 6379, 17001, {"CMD": cmd}) == "scan", "redis %r -> scan" % (cmd,))
     check(dc("canary", 6379, 17001, None) == "scan", "redis without logdata -> scan")
-    check(all(dc("honeypot", p) in A.REPORT_CATEGORIES for p in range(1, 70000, 97)),
+    check(all(dc("honeypot", p) in A._com.REPORT_CATEGORIES for p in range(1, 70000, 97)),
           "always a collector category")
     check(A._dec.deception_service(445) == "SMB" and A._dec.deception_service(4444) == "port 4444",
           "service names")
@@ -706,7 +707,7 @@ def t_categories():
     finally:
         A.ufw_evidence_for_ip = lambda ip: None
         A.ufw_evidence_phrase = lambda ev: ""
-    cats = {i["payload"]["ip"]: i["payload"] for i in A.REPORT_Q["items"]}
+    cats = {i["payload"]["ip"]: i["payload"] for i in A._com.REPORT_Q["items"]}
     check(cats[ATTACKER]["category"] == "rdp" and cats[ATTACKER2]["category"] == "scan",
           "specific kept, generic refined")
     check(cats[ATTACKER]["hits"] == 7 and len(cats[ATTACKER]["reason"]) <= 96, "evidence attached")
@@ -714,152 +715,152 @@ def t_categories():
 
 def t_reporting():
     reset_queue()
-    os.path.exists(A.REPORTING_CONF_FILE) and os.unlink(A.REPORTING_CONF_FILE)
-    check(A.load_reporting_conf()["enabled"] is True, "no file: reporting on (historical default)")
+    os.path.exists(A._com.REPORTING_CONF_FILE) and os.unlink(A._com.REPORTING_CONF_FILE)
+    check(A._com.load_reporting_conf()["enabled"] is True, "no file: reporting on (historical default)")
     write_reporting({"url": "https://collector.invalid/report", "key": "s3cr3tkey" * 4})
-    check(A.load_reporting_conf()["enabled"] is True, "enabled absent: on")
+    check(A._com.load_reporting_conf()["enabled"] is True, "enabled absent: on")
     write_reporting({"enabled": False, "url": "https://collector.invalid/report", "key": "s3cr3tkey" * 4})
-    r = A.report_ban_to_org(ATTACKER, 3, "honeypot: x", "honeypot", "scan")
-    check(not r["ok"] and "off" in r["reason"] and not A.REPORT_Q["items"], "switched off: nothing queued")
+    r = A._com.report_ban_to_org(ATTACKER, 3, "honeypot: x", "honeypot", "scan")
+    check(not r["ok"] and "off" in r["reason"] and not A._com.REPORT_Q["items"], "switched off: nothing queued")
     r = A._dec._spawn_report(ATTACKER, "x", "honeypot", "scan")
-    check(not A.REPORT_Q["items"], "switched off: _spawn_report queues nothing")
+    check(not A._com.REPORT_Q["items"], "switched off: _spawn_report queues nothing")
     # turning it off HOLDS what was queued (not sent, not discarded) ...
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": "s3cr3tkey" * 4})
     TRANSPORT["mode"] = "ok"
-    A.report_ban_to_org(ATTACKER, 1, "a", "canary", "ssh")
-    st = A.set_reporting_enabled(False)
+    A._com.report_ban_to_org(ATTACKER, 1, "a", "canary", "ssh")
+    st = A._com.set_reporting_enabled(False)
     check(st["enabled"] is False and st["queue_length"] == 1 and st["dropped_total"] == 0
           and st["held"] is True, "set_reporting_enabled(False) holds the queue")
-    out = A._report_q_process()
+    out = A._com._report_q_process()
     check(out["held"] and out["sent"] == 0 and out["left"] == 1 and not SENT,
           "switched off: queued reports are not sent")
-    check(not A.report_ban_to_org(ATTACKER2, 1, "b", "honeypot", "scan")["ok"]
-          and len(A.REPORT_Q["items"]) == 1, "switched off: new catches stay local")
-    mode = stat.S_IMODE(os.stat(A.REPORTING_CONF_FILE).st_mode)
+    check(not A._com.report_ban_to_org(ATTACKER2, 1, "b", "honeypot", "scan")["ok"]
+          and len(A._com.REPORT_Q["items"]) == 1, "switched off: new catches stay local")
+    mode = stat.S_IMODE(os.stat(A._com.REPORTING_CONF_FILE).st_mode)
     check(mode == 0o600, "reporting.json written 0600 (%o)" % mode)
-    check(not [f for f in os.listdir(os.path.dirname(A.REPORTING_CONF_FILE)) if f.startswith(".")],
+    check(not [f for f in os.listdir(os.path.dirname(A._com.REPORTING_CONF_FILE)) if f.startswith(".")],
           "atomic write leaves no temp file")
     # ... and switching back on resumes it
-    st = A.set_reporting_enabled(True)
+    st = A._com.set_reporting_enabled(True)
     check(st["enabled"] and st["queue_length"] == 1 and not st["held"], "switched on: queue kept")
-    out = A._report_q_process()
-    check(out["sent"] == 1 and not A.REPORT_Q["items"] and SENT[-1]["body"]["ip"] == ATTACKER,
+    out = A._com._report_q_process()
+    check(out["sent"] == 1 and not A._com.REPORT_Q["items"] and SENT[-1]["body"]["ip"] == ATTACKER,
           "switched on: the held report is delivered")
-    check(A.load_reporting_conf()["key"] == "s3cr3tkey" * 4, "key preserved across settings writes")
+    check(A._com.load_reporting_conf()["key"] == "s3cr3tkey" * 4, "key preserved across settings writes")
     # held reports still age out (stale evidence is never sent late)
     reset_queue()
-    A.report_ban_to_org(ATTACKER, 1, "a", "canary", "ssh")
-    A.set_reporting_enabled(False)
-    A.REPORT_Q["items"][0]["created"] = time.time() - A.REPORT_QUEUE_MAX_AGE - 5
-    out = A._report_q_process()
-    check(out["discarded"] == 1 and not A.REPORT_Q["items"]
-          and A.reporting_status()["dropped_total"] == 1, "held reports expire after the max age")
-    A.set_reporting_enabled(True)
+    A._com.report_ban_to_org(ATTACKER, 1, "a", "canary", "ssh")
+    A._com.set_reporting_enabled(False)
+    A._com.REPORT_Q["items"][0]["created"] = time.time() - A._com.REPORT_QUEUE_MAX_AGE - 5
+    out = A._com._report_q_process()
+    check(out["discarded"] == 1 and not A._com.REPORT_Q["items"]
+          and A._com.reporting_status()["dropped_total"] == 1, "held reports expire after the max age")
+    A._com.set_reporting_enabled(True)
     reset_queue()
     # queue: send ok
     reset_queue()
     TRANSPORT["mode"] = "ok"
-    A.report_ban_to_org(ATTACKER, 2, "honeypot: telnet probe on 23/tcp", "honeypot", "scan",
+    A._com.report_ban_to_org(ATTACKER, 2, "honeypot: telnet probe on 23/tcp", "honeypot", "scan",
                         [{"sig": "ET SCAN x", "count": 3, "sid": 1}])
-    A.report_ban_to_org(ATTACKER, 9, "honeypot: telnet probe on 23/tcp", "honeypot", "scan")
-    check(len(A.REPORT_Q["items"]) == 1 and A.REPORT_Q["items"][0]["payload"]["hits"] == 9,
+    A._com.report_ban_to_org(ATTACKER, 9, "honeypot: telnet probe on 23/tcp", "honeypot", "scan")
+    check(len(A._com.REPORT_Q["items"]) == 1 and A._com.REPORT_Q["items"][0]["payload"]["hits"] == 9,
           "same ip+source merged")
     raw = _real_open(A.REPORT_QUEUE_FILE).read()
     check("s3cr3tkey" not in raw, "the key is never written to the queue file")
     check(stat.S_IMODE(os.stat(A.REPORT_QUEUE_FILE).st_mode) == 0o600, "queue file 0600")
-    out = A._report_q_process()
-    check(out["sent"] == 1 and not A.REPORT_Q["items"], "sent + removed")
+    out = A._com._report_q_process()
+    check(out["sent"] == 1 and not A._com.REPORT_Q["items"], "sent + removed")
     b = SENT[-1]["body"]
     check(b["key"] == "s3cr3tkey" * 4 and b["ip"] == ATTACKER and b["category"] == "scan"
           and b["suricata"][0]["sid"] == 1, "payload + key at send time")
     check(SENT[-1]["headers"]["X-Tuxwall-Version"] == A.TUXWALL_VERSION
           and SENT[-1]["url"] == "https://collector.invalid/report", "headers + URL")
-    st = A.reporting_status()
+    st = A._com.reporting_status()
     check(st["sent_24h"] == 1 and st["last_report"] and st["queue_length"] == 0
           and st["key_present"] and "key" not in st, "status after a send (no key)")
     # transient failures retry with backoff, persist across a restart
     reset_queue()
     TRANSPORT["mode"] = "network"
-    A.report_ban_to_org(ATTACKER2, 1, "canary: ssh login attempt (SSH 22/tcp)", "canary", "ssh")
+    A._com.report_ban_to_org(ATTACKER2, 1, "canary: ssh login attempt (SSH 22/tcp)", "canary", "ssh")
     t0 = time.time()
-    out = A._report_q_process(now=t0)
-    it = A.REPORT_Q["items"][0]
-    check(out["retry"] == 1 and it["attempts"] == 1 and it["next_try"] >= t0 + A.REPORT_RETRY_BASE,
+    out = A._com._report_q_process(now=t0)
+    it = A._com.REPORT_Q["items"][0]
+    check(out["retry"] == 1 and it["attempts"] == 1 and it["next_try"] >= t0 + A._com.REPORT_RETRY_BASE,
           "network error -> retry later")
-    check(A._report_q_process(now=t0 + 1)["sent"] == 0 and len(SENT) == 1, "not before next_try")
-    A.REPORT_Q.update(loaded=False, items=[], stats={})   # "restart"
-    check(A.reporting_status()["queue_length"] == 1, "queue survives a restart")
+    check(A._com._report_q_process(now=t0 + 1)["sent"] == 0 and len(SENT) == 1, "not before next_try")
+    A._com.REPORT_Q.update(loaded=False, items=[], stats={})   # "restart"
+    check(A._com.reporting_status()["queue_length"] == 1, "queue survives a restart")
     TRANSPORT["mode"] = "503"
-    A._report_q_process(now=t0 + 4000)
+    A._com._report_q_process(now=t0 + 4000)
     TRANSPORT["mode"] = "429"
-    A._report_q_process(now=t0 + 9000)
-    it = A.REPORT_Q["items"][0]
+    A._com._report_q_process(now=t0 + 9000)
+    it = A._com.REPORT_Q["items"][0]
     check(it["attempts"] == 3, "503 / 429 retried")
-    check(A._report_backoff(1) >= 30 and A._report_backoff(20) <= A.REPORT_RETRY_MAX * 1.25,
+    check(A._com._report_backoff(1) >= 30 and A._com._report_backoff(20) <= A._com.REPORT_RETRY_MAX * 1.25,
           "backoff doubles, capped")
-    check("will retry" in (A.reporting_status()["last_error"] or ""), "outage shown as last error")
+    check("will retry" in (A._com.reporting_status()["last_error"] or ""), "outage shown as last error")
     TRANSPORT["mode"] = "ok"
-    out = A._report_q_process(now=t0 + 20000)
-    check(out["sent"] == 1 and not A.REPORT_Q["items"], "delivered after the outage")
-    st = A.reporting_status()
+    out = A._com._report_q_process(now=t0 + 20000)
+    check(out["sent"] == 1 and not A._com.REPORT_Q["items"], "delivered after the outage")
+    st = A._com.reporting_status()
     check(st["last_error"] is None and st["last_error_at"] is None,
           "C3-5: the delivery clears the transient 'will retry' error")
     # refusals are final
     reset_queue()
     TRANSPORT["mode"] = "400"
-    A.report_ban_to_org(ATTACKER, 1, "x", "canary", "ssh")
-    out = A._report_q_process()
-    check(out["refused"] == 1 and not A.REPORT_Q["items"]
-          and "not retried" in A.reporting_status()["last_error"], "4xx refusal dropped")
+    A._com.report_ban_to_org(ATTACKER, 1, "x", "canary", "ssh")
+    out = A._com._report_q_process()
+    check(out["refused"] == 1 and not A._com.REPORT_Q["items"]
+          and "not retried" in A._com.reporting_status()["last_error"], "4xx refusal dropped")
     TRANSPORT["mode"] = "ok"
-    A.report_ban_to_org(ATTACKER2, 1, "x", "canary", "ssh")
-    A._report_q_process()
-    check("not retried" in (A.reporting_status()["last_error"] or ""),
+    A._com.report_ban_to_org(ATTACKER2, 1, "x", "canary", "ssh")
+    A._com._report_q_process()
+    check("not retried" in (A._com.reporting_status()["last_error"] or ""),
           "a later delivery does not hide a refusal (that report was lost)")
     # caps + age
     reset_queue()
-    old_max = A.REPORT_QUEUE_MAX
-    A.REPORT_QUEUE_MAX = 5
+    old_max = A._com.REPORT_QUEUE_MAX
+    A._com.REPORT_QUEUE_MAX = 5
     try:
         for i in range(8):
-            A.report_ban_to_org("45.95.148.%d" % i, 1, "x", "honeypot", "scan")
-        check(len(A.REPORT_Q["items"]) == 5 and A.REPORT_Q["items"][0]["payload"]["ip"] == "45.95.148.3",
+            A._com.report_ban_to_org("45.95.148.%d" % i, 1, "x", "honeypot", "scan")
+        check(len(A._com.REPORT_Q["items"]) == 5 and A._com.REPORT_Q["items"][0]["payload"]["ip"] == "45.95.148.3",
               "queue capped (oldest dropped)")
-        A.REPORT_Q["items"][0]["created"] = time.time() - A.REPORT_QUEUE_MAX_AGE - 5
-        A.report_ban_to_org("45.95.149.1", 1, "x", "honeypot", "scan")
-        check(all(i["payload"]["ip"] != "45.95.148.3" for i in A.REPORT_Q["items"]), "stale evidence dropped")
+        A._com.REPORT_Q["items"][0]["created"] = time.time() - A._com.REPORT_QUEUE_MAX_AGE - 5
+        A._com.report_ban_to_org("45.95.149.1", 1, "x", "honeypot", "scan")
+        check(all(i["payload"]["ip"] != "45.95.148.3" for i in A._com.REPORT_Q["items"]), "stale evidence dropped")
     finally:
-        A.REPORT_QUEUE_MAX = old_max
-    check(A.report_ban_to_org("10.1.2.3", 1, "x", "honeypot")["ok"] is False, "non-global never queued")
+        A._com.REPORT_QUEUE_MAX = old_max
+    check(A._com.report_ban_to_org("10.1.2.3", 1, "x", "honeypot")["ok"] is False, "non-global never queued")
     # maintenance pause (key rotation): nothing sent, nothing lost
     reset_queue()
     write_reporting({"url": "https://collector.invalid/report", "key": ROTATE["old"]})
     TRANSPORT["mode"] = "rotate"
-    A.report_ban_to_org(ATTACKER, 1, "x", "canary", "ssh")
-    A.report_ban_to_org(ATTACKER2, 1, "x", "honeypot", "scan")
+    A._com.report_ban_to_org(ATTACKER, 1, "x", "canary", "ssh")
+    A._com.report_ban_to_org(ATTACKER2, 1, "x", "honeypot", "scan")
     open(A.REPORT_PAUSE_FILE, "w").close()
-    out = A._report_q_process()
+    out = A._com._report_q_process()
     check(out["paused"] and out["sent"] == 0 and not SENT and out["left"] == 2,
           "paused: nothing sent, queue kept")
-    check(A.reporting_status()["paused"] is True, "status shows the pause")
-    old_t = time.time() - A.REPORT_PAUSE_MAX_AGE - 5
+    check(A._com.reporting_status()["paused"] is True, "status shows the pause")
+    old_t = time.time() - A._com.REPORT_PAUSE_MAX_AGE - 5
     os.utime(A.REPORT_PAUSE_FILE, (old_t, old_t))
-    check(not A._report_q_paused(), "a forgotten pause file expires")
+    check(not A._com._report_q_paused(), "a forgotten pause file expires")
     os.unlink(A.REPORT_PAUSE_FILE)
     # key rotated mid-pass: the old key's 403 is retried with the new key
-    out = A._report_q_process()
+    out = A._com._report_q_process()
     check(out["refused"] == 0 and out["retry"] >= 1, "403 after a key change -> retry, not drop")
-    for it in A.REPORT_Q["items"]:
+    for it in A._com.REPORT_Q["items"]:
         it["next_try"] = 0
-    out = A._report_q_process()
-    check(not A.REPORT_Q["items"] and SENT[-1]["body"]["key"] == ROTATE["new"],
+    out = A._com._report_q_process()
+    check(not A._com.REPORT_Q["items"] and SENT[-1]["body"]["key"] == ROTATE["new"],
           "every queued report delivered with the new key")
-    check(A.reporting_status()["refused_total"] == 0, "nothing lost during the rotation")
+    check(A._com.reporting_status()["refused_total"] == 0, "nothing lost during the rotation")
     # registration / status: POST with the key in the body, never in a URL
     SENT.clear()
     TRANSPORT["mode"] = "register"
-    st = A.community_reporting_status()
-    r = A.community_reporting_register()
+    st = A._com.community_reporting_status()
+    r = A._com.community_reporting_register()
     check(st["registered"] and st["status"] == "pending" and st["approved"] is False
           and r["ok"] and r["status"] == "pending", "status + register parse the collector reply")
     check(len(SENT) == 2 and all(x["url"] == "https://collector.invalid/register"
@@ -874,12 +875,12 @@ def t_reporting():
 def t_community_settings():
     reset_queue()
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": ROTATE["new"]})
-    with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+    with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
         json.dump({"enabled": False, "last_sync": 0, "added_total": 7}, f)
-    A.COMMUNITY_REG.update(data=None, fp=None, ts=0.0, ok=False, running=False, error=None)
+    A._com.COMMUNITY_REG.update(data=None, fp=None, ts=0.0, ok=False, running=False, error=None)
     SENT.clear()
     TRANSPORT["mode"] = "register"
-    v = A.community_settings_view()
+    v = A._com.community_settings_view()
     r, a = v["reporting"], v["auto_ban"]
     check(v["ok"] and r["enabled"] is True and a["enabled"] is False and a["added_total"] == 7,
           "settings view: both switches")
@@ -887,29 +888,29 @@ def t_community_settings():
           "settings view: queue counters, never the key")
     check(r["status"] == "unknown" and r["status_checking"] is True, "first view: lookup started in the background")
     for _ in range(100):
-        if not A.COMMUNITY_REG["running"]:
+        if not A._com.COMMUNITY_REG["running"]:
             break
         time.sleep(0.02)
-    r = A.community_settings_view()["reporting"]
+    r = A._com.community_settings_view()["reporting"]
     check(r["registered"] and r["status"] == "pending" and r["approved"] is False
           and r["status_checked_at"], "cached status: pending (from the collector reply)")
     n = len(SENT)
-    A.community_settings_view()
+    A._com.community_settings_view()
     check(len(SENT) == n, "cached: no second lookup within the TTL")
     check(all(x["body"] == {"key": ROTATE["new"], "action": "status"} for x in SENT),
           "status lookups only (nothing registered or reported)")
     # key rotation drops the cached status
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": ROTATE["old"]})
-    r = A.community_settings_view()["reporting"]
+    r = A._com.community_settings_view()["reporting"]
     check(r["status"] == "unknown", "rotated key: old status forgotten")
     for _ in range(100):
-        if not A.COMMUNITY_REG["running"]:
+        if not A._com.COMMUNITY_REG["running"]:
             break
         time.sleep(0.02)
     # no key: no lookup at all
     write_reporting({"enabled": True, "url": "https://collector.invalid/report"})
     n = len(SENT)
-    r = A.community_settings_view()["reporting"]
+    r = A._com.community_settings_view()["reporting"]
     check(r["key_present"] is False and r["status"] == "unknown" and len(SENT) == n,
           "no key yet: nothing looked up")
     write_reporting({"enabled": True, "url": "https://collector.invalid/report", "key": ROTATE["new"]})
@@ -918,30 +919,30 @@ def t_community_settings():
     who = {"username": "tester", "role": "admin"}
     for bad in ({}, {"reporting_enabled": "false"}, {"auto_ban": 1}, {"enabled": True}, None):
         try:
-            A.community_settings_update(bad, who, "192.0.2.9")
+            A._com.community_settings_update(bad, who, "192.0.2.9")
             check(False, "bad input refused: %r" % (bad,))
         except ValueError:
             check(True, "bad input refused")
-    before = os.stat(A.COMMUNITY_AUTO_STATE).st_mtime_ns
-    out = A.community_settings_update({"auto_ban": False}, who, "192.0.2.9")
-    check(out["ok"] and out["changed"] == [] and os.stat(A.COMMUNITY_AUTO_STATE).st_mtime_ns == before,
+    before = os.stat(A._com.COMMUNITY_AUTO_STATE).st_mtime_ns
+    out = A._com.community_settings_update({"auto_ban": False}, who, "192.0.2.9")
+    check(out["ok"] and out["changed"] == [] and os.stat(A._com.COMMUNITY_AUTO_STATE).st_mtime_ns == before,
           "re-saving the current auto-ban value is a no-op")
-    A.report_ban_to_org(ATTACKER, 1, "a", "canary", "ssh")
-    out = A.community_settings_update({"reporting_enabled": False}, who, "192.0.2.9")
+    A._com.report_ban_to_org(ATTACKER, 1, "a", "canary", "ssh")
+    out = A._com.community_settings_update({"reporting_enabled": False}, who, "192.0.2.9")
     check(out["changed"] == ["reporting_enabled"] and out["reporting"]["enabled"] is False
           and out["reporting"]["queue"]["pending"] == 1 and out["reporting"]["queue"]["held"],
           "reporting off via settings: queue held")
-    out = A.community_settings_update({"reporting_enabled": True, "auto_ban": True}, who, "192.0.2.9")
+    out = A._com.community_settings_update({"reporting_enabled": True, "auto_ban": True}, who, "192.0.2.9")
     check(out["reporting"]["enabled"] and out["auto_ban"]["enabled"]
           and sorted(out["changed"]) == ["auto_ban", "reporting_enabled"]
           and out["reporting"]["queue"]["pending"] == 1, "both switched on; queue resumes")
-    check(A._load_community_auto()["enabled"] is True and A._load_community_auto()["added_total"] == 7,
+    check(A._com._load_community_auto()["enabled"] is True and A._com._load_community_auto()["added_total"] == 7,
           "auto-ban state kept its counters")
-    lines = [json.loads(x) for x in _real_open(A.COMMUNITY_AUDIT_LOG).read().splitlines()]
+    lines = [json.loads(x) for x in _real_open(A._com.COMMUNITY_AUDIT_LOG).read().splitlines()]
     check(len(lines) == 3 and all(x["user"] == "tester" and x["client"] == "192.0.2.9" for x in lines)
           and lines[1]["changes"]["reporting_enabled"] == {"from": True, "to": False},
           "every settings request audited with the dashboard user")
-    check(stat.S_IMODE(os.stat(A.COMMUNITY_AUDIT_LOG).st_mode) & 0o007 == 0, "audit log not world-readable")
+    check(stat.S_IMODE(os.stat(A._com.COMMUNITY_AUDIT_LOG).st_mode) & 0o007 == 0, "audit log not world-readable")
     check(any("/api/community/settings".startswith(p) for p in A.ADMIN_GET_PREFIXES),
           "GET /api/community/settings is admin-only")
     # deception bans in the last 24 h (cscli raw output)
@@ -958,7 +959,7 @@ def t_community_settings():
     check(d["ok"] and "--since" in call and call[call.index("--since") + 1] == "24h"
           and "add" not in call, "bans 24 h: one read-only cscli list --since 24h")
     reset_queue()
-    with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+    with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
         json.dump({"enabled": False}, f)
 
 
@@ -977,23 +978,23 @@ def t_community_pages():
         return {"ok": True, "generated": gen, "bans": list(page),
                 "next_offset": nxt if nxt < len(rows) else None}
 
-    real = A._fetch_community_bans_page
-    A._fetch_community_bans_page = fake_page
+    real = A._com._fetch_community_bans_page
+    A._com._fetch_community_bans_page = fake_page
     try:
-        first, bans = A._fetch_community_bans_pages()
+        first, bans = A._com._fetch_community_bans_pages()
         check([b["ip"] for b in bans] == [r["ip"] for r in rows] and calls == [0, 5, 10],
               "community list paged with next_offset (3 pages, all rows once)")
         calls.clear()
         state["flip"] = True
-        first, bans = A._fetch_community_bans_pages()
+        first, bans = A._com._fetch_community_bans_pages()
         check(len(bans) == 12 and calls == [0, 5, 0, 5, 10],
               "snapshot change mid-paging -> start over once")
         old = {"ok": True, "generated": "x", "bans": rows[:3]}   # pre-paging collector
-        A._fetch_community_bans_page = lambda off: dict(old)
-        first, bans = A._fetch_community_bans_pages()
+        A._com._fetch_community_bans_page = lambda off: dict(old)
+        first, bans = A._com._fetch_community_bans_pages()
         check(len(bans) == 3, "old collector without next_offset: one page")
     finally:
-        A._fetch_community_bans_page = real
+        A._com._fetch_community_bans_page = real
 
     # 2026-12-08 (audit F2): the pull asks for severity=medium; a cut list
     # is recorded and surfaced in the community settings view
@@ -1020,30 +1021,30 @@ def t_community_pages():
                                 "truncated": True, "list_cap": 2}).encode())
     A.urllib.request.urlopen = fake_open
     try:
-        payload = A._fetch_community_bans_page(0)
+        payload = A._com._fetch_community_bans_page(0)
     finally:
         A.urllib.request.urlopen = real_open
     check(seen_urls and "severity=medium" in seen_urls[0] and payload.get("truncated") is True,
           "community pull requests severity=medium (%s)" % (seen_urls[:1],))
-    saved = (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips)
-    with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+    saved = (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips)
+    with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
         json.dump({"enabled": True}, f)
     try:
-        A.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": True, "protected": []}
+        A._com.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": True, "protected": []}
         A.build_crowdsec = lambda: {"ok": True, "decisions": []}
         A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: {"ok": True}
-        A._community_never_ban_ips = lambda: set()
-        A.CommunityAutoWorker()._pass()
-        st = A._load_community_auto()
-        view = A.community_settings_view()["auto_ban"]
+        A._com._community_never_ban_ips = lambda: set()
+        A._com.CommunityAutoWorker()._pass()
+        st = A._com._load_community_auto()
+        view = A._com.community_settings_view()["auto_ban"]
         check(st["list_truncated"] is True and st["list_size"] == 2 and view["list_truncated"] is True
               and view["list_size"] == 2, "auto pass records a cut list; settings view shows it")
-        A.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": False, "protected": []}
-        A.CommunityAutoWorker()._pass()
-        check(A.community_settings_view()["auto_ban"]["list_truncated"] is False, "complete list: no warning")
+        A._com.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": False, "protected": []}
+        A._com.CommunityAutoWorker()._pass()
+        check(A._com.community_settings_view()["auto_ban"]["list_truncated"] is False, "complete list: no warning")
     finally:
-        (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips) = saved
-        with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+        (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips) = saved
+        with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
             json.dump({"enabled": False}, f)
 
 
@@ -1358,23 +1359,23 @@ def t_community_removals():
         deleted.append(dec_id)
         world["decisions"] = [d for d in world["decisions"] if d["id"] != dec_id]
         return True, ""
-    saved = (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips,
-             A._cscli_delete_decision)
-    A.build_community_bans = lambda: {"ok": True, "protected": [], "stale": world["stale"],
+    saved = (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips,
+             A._com._cscli_delete_decision)
+    A._com.build_community_bans = lambda: {"ok": True, "protected": [], "stale": world["stale"],
                                       "truncated": world["truncated"],
                                       "bans": [{"ip": ip, "severity": "medium"} for ip in world["list"]]}
     A.build_crowdsec = lambda: {"ok": True, "decisions": list(world["decisions"])}
-    A.ban_crowdsec_ip, A._cscli_delete_decision = fake_ban, fake_delete
-    A._community_never_ban_ips = lambda: set()
+    A.ban_crowdsec_ip, A._com._cscli_delete_decision = fake_ban, fake_delete
+    A._com._community_never_ban_ips = lambda: set()
     for f in (A.COMMUNITY_AUTO_ADDED,):
         if os.path.exists(f):
             os.unlink(f)
-    with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+    with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
         json.dump({"enabled": True}, f)
-    W = A.CommunityAutoWorker()
+    W = A._com.CommunityAutoWorker()
     try:
         W._pass()
-        rec = A._community_auto_added_load()
+        rec = A._com._community_auto_added_load()
         check(len(added) == 20 and all(o == "community-auto" for _, o in added) and sorted(rec) == sorted(ips),
               "auto pass adds 20 and records exactly those (owner community-auto)")
         # other origins for the same addresses + an untracked manual ban
@@ -1397,45 +1398,45 @@ def t_community_removals():
                 and d["scenario"] == A.CUSTOM_LOCAL_BAN_REASON and d["id"] > 100}
         check(len(deleted) == 2 and not mine and {1, 2, 3, 4, 5} <= {d["id"] for d in world["decisions"]},
               "delisted: only its own 2 decisions deleted by id; honeypot/CAPI/engine/manual untouched")
-        st = A._load_community_auto()
-        rec = A._community_auto_added_load()
+        st = A._com._load_community_auto()
+        rec = A._com._community_auto_added_load()
         check(st["removed_total"] == 2 and st["last_pass_removed"] == 2 and X not in rec and len(rec) == 18
-              and A.community_settings_view()["auto_ban"]["removed_total"] == 2,
+              and A._com.community_settings_view()["auto_ban"]["removed_total"] == 2,
               "status: removed 2; record forgets them")
         # a manual ban takes an IP out of the record
-        A._community_auto_forget(ips[5])
-        check(ips[5] not in A._community_auto_added_load(), "manual ban/unban: the IP leaves the record")
+        A._com._community_auto_forget(ips[5])
+        check(ips[5] not in A._com._community_auto_added_load(), "manual ban/unban: the IP leaves the record")
         # safety holds
         deleted.clear()
         for what, change in (("stale fetch", {"stale": True}), ("truncated list", {"truncated": True})):
             world.update(stale=False, truncated=False, list=ips[2:10])
             world.update(change)
             W._pass()
-            st = A._load_community_auto()
+            st = A._com._load_community_auto()
             check(not deleted and st["removal_held"], "%s: removals held (%s)" % (what, st["removal_held"]))
         world.update(stale=False, truncated=False, list=ips[2:10])    # 18 -> 8: shrank > 20 %
         W._pass()
-        st = A._load_community_auto()
+        st = A._com._load_community_auto()
         cond = [k for k in A._incident_conditions() if k == "community:removal-held"]
         check(not deleted and "shrank" in (st["removal_held"] or "") and cond,
               "list shrank > 20 %%: nothing removed, held + Dashboard alert (%s)" % st["removal_held"])
-        with open(A.COMMUNITY_AUTO_STATE) as f:
+        with open(A._com.COMMUNITY_AUTO_STATE) as f:
             raw = json.load(f)
-        raw["shrink_since"] = time.time() - A.COMMUNITY_AUTO_SHRINK_HOLD - 5
-        with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+        raw["shrink_since"] = time.time() - A._com.COMMUNITY_AUTO_SHRINK_HOLD - 5
+        with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
             json.dump(raw, f)
         W._pass()
-        st = A._load_community_auto()
+        st = A._com._load_community_auto()
         check(len(deleted) == 10 and st["removal_held"] is None and st["last_good_size"] == 8,
               "smaller list stable for a day: accepted, the 10 delisted tracked IPs removed (%d)" % len(deleted))
         world["list"] = ips[2:10]
         deleted.clear()
         W._pass()
-        check(not deleted and A._load_community_auto()["removal_held"] is None, "steady list: nothing to remove")
+        check(not deleted and A._com._load_community_auto()["removal_held"] is None, "steady list: nothing to remove")
     finally:
-        (A.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._community_never_ban_ips,
-         A._cscli_delete_decision) = saved
-        with open(A.COMMUNITY_AUTO_STATE, "w") as f:
+        (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips,
+         A._com._cscli_delete_decision) = saved
+        with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
             json.dump({"enabled": False}, f)
 
 
@@ -1529,32 +1530,32 @@ def t_community_badge():
     # Security > Attacks badge (3.5.3): severity from the cached community
     # list, medium+ only; the request path never fetches from tuxwall.org
     warmed = []
-    real_build = A.build_community_bans
-    A.build_community_bans = lambda: warmed.append(1)
+    real_build = A._com.build_community_bans
+    A._com.build_community_bans = lambda: warmed.append(1)
     try:
-        with A.COMMUNITY_BANS_LOCK:
-            A.COMMUNITY_BANS_CACHE.update(ts=0.0, data=None)
-        A._COMMUNITY_WARM["at"] = 0.0
-        rows = A.add_community_severity([{"ip": "203.0.113.9"}])
+        with A._com.COMMUNITY_BANS_LOCK:
+            A._com.COMMUNITY_BANS_CACHE.update(ts=0.0, data=None)
+        A._com._COMMUNITY_WARM["at"] = 0.0
+        rows = A._com.add_community_severity([{"ip": "203.0.113.9"}])
         time.sleep(0.2)
         check(rows[0]["community"] == "unknown" and warmed == [1],
               "badge: no list yet -> unknown + one background download")
-        A.add_community_severity([{"ip": "203.0.113.9"}])
+        A._com.add_community_severity([{"ip": "203.0.113.9"}])
         time.sleep(0.1)
         check(warmed == [1], "badge: background download throttled")
-        with A.COMMUNITY_BANS_LOCK:
-            A.COMMUNITY_BANS_CACHE.update(ts=time.time(), data={"bans": [
+        with A._com.COMMUNITY_BANS_LOCK:
+            A._com.COMMUNITY_BANS_CACHE.update(ts=time.time(), data={"bans": [
                 {"ip": "203.0.113.9", "severity": "high"}, {"ip": "203.0.113.10", "severity": "low"},
                 {"ip": "2001:db8:0:0::7", "severity": "Medium"}, {"ip": "bogus", "severity": "high"}]})
-        rows = A.add_community_severity([{"ip": "203.0.113.9"}, {"ip": "203.0.113.10"}, {"ip": "2001:db8::7"},
+        rows = A._com.add_community_severity([{"ip": "203.0.113.9"}, {"ip": "203.0.113.10"}, {"ip": "2001:db8::7"},
                                          {"ip": "198.51.100.1"}, {"ip": "::ffff:203.0.113.9"}, {"ip": None}])
         check([r["community"] for r in rows] == ["high", "none", "medium", "none", "high", "none"] and warmed == [1],
               "badge: high/medium from the list, low and unlisted -> none, v6/v4-mapped normalised (%r)"
               % [r["community"] for r in rows])
     finally:
-        A.build_community_bans = real_build
-        with A.COMMUNITY_BANS_LOCK:
-            A.COMMUNITY_BANS_CACHE.update(ts=0.0, data=None)
+        A._com.build_community_bans = real_build
+        with A._com.COMMUNITY_BANS_LOCK:
+            A._com.COMMUNITY_BANS_CACHE.update(ts=0.0, data=None)
     js = open(os.path.join(ROOT_DIR, "www", "scripts", "dashboard.js"), encoding="utf-8").read()
     check("tuxwall.org/api/public" not in js, "badge: the dashboard never calls tuxwall.org's API from the browser")
 

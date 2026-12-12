@@ -207,7 +207,7 @@ _NEVER_BAN_TTL = 600
 
 def _never_ban_refresh():
     try:
-        ips = frozenset(_host._community_never_ban_ips())
+        ips = frozenset(_host._com._community_never_ban_ips())
     except Exception as exc:
         print("[deception] never-ban refresh failed: %r" % (exc,), flush=True)
         ips = None
@@ -246,8 +246,8 @@ def _deception_never_ban_ips():
 def _community_published_protected():
     """Collector-published protected ranges from the cached community list
     (no fetch here)."""
-    with _host.COMMUNITY_BANS_LOCK:
-        data = _host.COMMUNITY_BANS_CACHE.get("data") or {}
+    with _host._com.COMMUNITY_BANS_LOCK:
+        data = _host._com.COMMUNITY_BANS_CACHE.get("data") or {}
     nets = []
     for r in data.get("protected") or []:
         try:
@@ -413,7 +413,7 @@ def _spawn_report(ip, reason, source, category=""):
         try:
             ufw_ev = _host.ufw_evidence_for_ip(ip)
             phrase = _host.ufw_evidence_phrase(ufw_ev)
-            mapped = _host.report_category_for(phrase, "") if phrase else ""
+            mapped = _host._com.report_category_for(phrase, "") if phrase else ""
         except Exception:
             ufw_ev, phrase, mapped = None, "", ""
         if phrase:
@@ -427,7 +427,7 @@ def _spawn_report(ip, reason, source, category=""):
         reason = (reason + suffix)[:96]
     # A deception catch already knows the service it hit (ssh/rdp/web/...):
     # only a generic "scan"/"other" is refined by Suricata or the UFW record.
-    if category not in _host.REPORT_CATEGORIES or category in ("scan", "other"):
+    if category not in _host._com.REPORT_CATEGORIES or category in ("scan", "other"):
         if sur_cat:
             category = sur_cat
         elif ev_cat:
@@ -445,7 +445,7 @@ def _spawn_report(ip, reason, source, category=""):
         # Monitor window missed the IP (e.g. log rotated) — the firewall's
         # own drop count is a fair stand-in.
         hits = ufw_ev["packets"]
-    return _host.report_ban_to_org(ip, hits, reason, source, category, sur_alerts)
+    return _host._com.report_ban_to_org(ip, hits, reason, source, category, sur_alerts)
 
 
 # --- OpenCanary deception services (receiver, status, control) ---------------
