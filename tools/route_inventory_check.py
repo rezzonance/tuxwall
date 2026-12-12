@@ -14,7 +14,9 @@ requested over the real Handler (tools/api_harness.py) as no session, viewer
 and admin (POSTs: same Origin, body {}). Recorded per request: status, content
 type, the JSON shape (keys and value types, never values), the normalised
 "error" text, for error answers (4xx/5xx up to 400 bytes) the whole normalised
-JSON body, and the commands/writes/connections the request attempted.
+JSON body, the commands/writes/connections the request attempted, and the
+number of responses when it is not one (counted after the server finished the
+request: a dispatch that runs two routes answers twice).
 
 Near misses (near_miss_cases, added when recording): trailing slashes, query
 strings, the other method, bare / extended prefixes and gate prefixes, unknown
@@ -494,6 +496,31 @@ def run_child(mode, target, cases_file, out_file):
         scratch = os.path.realpath(h.scratch)
         owner = getattr(h.mod, "_ph", None) or h.mod          # plugin_host.py since 3.6.0
         owner.PLUGINS_DIR = FIXTURE_PLUGINS
+        # responses per request (a dispatch that runs two routes answers twice), counted
+        # once the server has finished the request (not only once the client has read)
+        import collections
+        import http.server
+        answers = collections.Counter()
+        inflight = threading.Condition()
+        busy = [0]
+        real_send_response = http.server.BaseHTTPRequestHandler.send_response
+        real_handle_one = h.mod.Handler.handle_one_request
+
+        def counting_send_response(self, code, message=None):
+            answers[(self.headers or {}).get(api_harness.REQ_HEADER)] += 1
+            return real_send_response(self, code, message)
+
+        def tracked_handle_one(self):
+            with inflight:
+                busy[0] += 1
+            try:
+                return real_handle_one(self)
+            finally:
+                with inflight:
+                    busy[0] -= 1
+                    inflight.notify_all()
+        http.server.BaseHTTPRequestHandler.send_response = counting_send_response
+        h.mod.Handler.handle_one_request = tracked_handle_one
         for n, (method, path) in enumerate(cases, start=1):
             for role in ROLES:
                 clock.at(n * len(ROLES) + ROLES.index(role))
@@ -502,10 +529,15 @@ def run_child(mode, target, cases_file, out_file):
                 origin = h.SAME if method not in ("GET", "HEAD") else None
                 r = h.request(method, path, role=None if role == "anon" else role, origin=origin, body=body,
                               timeout=REQUEST_TIMEOUT)
+                with inflight:
+                    inflight.wait_for(lambda: busy[0] == 0, timeout=REQUEST_TIMEOUT)
                 dt = clock.real_mono() - t0
                 if dt > 2.0:
                     slow.append("%s %s %s %.1fs" % (role, method, path, dt))
-                results["%s %s %s" % (role, method, path)] = record(h.refresh(r), scratch)
+                rec = record(h.refresh(r), scratch)
+                if answers[r.tag] != 1:
+                    rec["responses"] = answers[r.tag]
+                results["%s %s %s" % (role, method, path)] = rec
         with api_harness._HarnessIO():
             with open(out_file, "w") as f:
                 json.dump({"results": results, "slow": slow}, f)
@@ -685,7 +717,7 @@ def describe_diff(old, new):
     if new is None:
         return ["missing from this run"]
     out = []
-    for f in ("status", "ctype", "error", "json", "body"):
+    for f in ("status", "ctype", "error", "json", "body", "responses"):
         if old.get(f) != new.get(f):
             out.append("%s %r -> %r" % (f, old.get(f), new.get(f)))
     if old.get("shape") != new.get("shape"):
@@ -720,6 +752,10 @@ MUTANTS = (
     # The control (no edit) on the same subset must not.
     ("control: unmodified copy, same subset", "/api/sqm", "api_server.py", "", ""),
     # near misses (2.7 dispatch table): only the requests next to the routes see these
+    ("a route answers twice (the dispatch runs on after a match)", "/api/status", "api_server.py",
+     '        elif path == "/api/status":\n            self._send(200, build_status())\n',
+     '        elif path == "/api/status":\n            self._send(200, build_status())\n'
+     '            self._send(200, build_status())\n'),
     ("near miss: GET ignores a trailing slash", "/api/status", "api_server.py",
      '    def do_GET(self):\n        path = self.path.split("?")[0]\n',
      '    def do_GET(self):\n        path = self.path.split("?")[0].rstrip("/") or "/"\n'),
