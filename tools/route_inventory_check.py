@@ -768,24 +768,24 @@ MUTANTS = (
     ("control: unmodified copy, same subset", "/api/sqm", "api_server.py", "", ""),
     # near misses (2.7 dispatch table): only the requests next to the routes see these
     ("a route answers twice (the dispatch runs on after a match)", "/api/status", "api_server.py",
-     '        elif path == "/api/status":\n            self._send(200, build_status())\n',
-     '        elif path == "/api/status":\n            self._send(200, build_status())\n'
-     '            self._send(200, build_status())\n'),
+     'def route_get_status(self, path, identity):\n    self._send(200, build_status())\n',
+     'def route_get_status(self, path, identity):\n    self._send(200, build_status())\n'
+     '    self._send(200, build_status())\n'),
     ("near miss: GET ignores a trailing slash", "/api/status", "api_server.py",
      '    def do_GET(self):\n        path = self.path.split("?")[0]\n',
      '    def do_GET(self):\n        path = self.path.split("?")[0].rstrip("/") or "/"\n'),
     ("near miss: an exact route also takes its trailing-slash twin", "/api/status", "api_server.py",
-     '        elif path == "/api/status":', '        elif path.rstrip("/") == "/api/status":'),
+     '    ("/api/status", route_get_status),', '    (lambda path: path.rstrip("/") == "/api/status", route_get_status),'),
     ("near miss: unknown GET answers 405 instead of 404", "/api/status", "api_server.py",
-     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
-     '            self._send(404, {"ok": False, "error": "Not found"})',
-     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
-     '            self._send(405, {"ok": False, "error": "Not found"})'),
+     '                route(self, path, identity)\n                return\n'
+     '        self._send(404, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):',
+     '                route(self, path, identity)\n                return\n'
+     '        self._send(405, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):'),
     ("near miss: the 404 body changes", "/api/status", "api_server.py",
-     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
-     '            self._send(404, {"ok": False, "error": "Not found"})',
-     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
-     '            self._send(404, {"ok": None, "error": "Not found"})'),
+     '                route(self, path, identity)\n                return\n'
+     '        self._send(404, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):',
+     '                route(self, path, identity)\n                return\n'
+     '        self._send(404, {"ok": None, "error": "Not found"})\n\n    def do_POST(self):'),
     ("a helper a handler calls is gone (NameError after a move)", "/api/sqm", "sqm.py",
      "def sqm_ookla_state(", "def sqm_ookla_state_gone("),
     ("a moved module lacks an import it needs", "/api/sqm", "sqm.py",
@@ -793,7 +793,17 @@ MUTANTS = (
     ("a response key renamed", "/api/sqm", "sqm.py",
      '"wan_shaped": wan_cake', '"wan_shapd": wan_cake'),
     ("a route dropped from the GET dispatch", "/api/sqm", "api_server.py",
-     '        elif path == "/api/sqm":', '        elif path == "/api/sqm-gone":'),
+     '    ("/api/sqm", route_get_sqm),', '    ("/api/sqm-gone", route_get_sqm),'),
+    # the GET route table (2.7b): order and first-match-wins must hold
+    ("route table: first match does not win (the loop goes on)", "/api/plugins", "api_server.py",
+     '                route(self, path, identity)\n                return\n'
+     '        self._send(404, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):',
+     '                route(self, path, identity)\n'
+     '        self._send(404, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):'),
+    ("route table: a prefix entry moved in front of an exact route it covers", "/api/plugins", "api_server.py",
+     '    ("/api/plugins/available", route_get_plugins_available),\n',
+     '    (lambda path: path.startswith("/api/plugins/"), route_get_plugins_prefix),\n'
+     '    ("/api/plugins/available", route_get_plugins_available),\n'),
     ("plugin host: the pin check lacks an import (fixture plugins)", "/api/plugins", "plugin_host.py",
      "import hmac\n", "\n"),
     ("deception: api_server's names are not handed in (_host)", "/api/security", "api_server.py",

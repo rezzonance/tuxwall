@@ -30,8 +30,19 @@ def check(path):
                     if isinstance(t, ast.Name):
                         comp_targets.add(t.id)
 
+    def walk_now(node):
+        # what runs at import time: a lambda's body runs when it is called
+        # (route tables: `(lambda path: path.startswith(...), handler)`), like a def
+        if isinstance(node, ast.Lambda):
+            for default in node.args.defaults + [d for d in node.args.kw_defaults if d is not None]:
+                yield from walk_now(default)
+            return
+        yield node
+        for child in ast.iter_child_nodes(node):
+            yield from walk_now(child)
+
     def names_used(node):
-        for sub in ast.walk(node):
+        for sub in walk_now(node):
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
                 if sub.id in comp_targets:
                     continue

@@ -157,7 +157,13 @@ class Module:
         self.funcs = {}
         self.classes = []          # (class name, FunctionDef) for do_<METHOD> handlers
         self.bases = {}            # class name -> its base expressions (mixins, maybe in a sibling module)
+        self.tables = {}           # NAME -> [(match node, handler node)]: route tables (2.7 dispatch)
         for n in self.tree.body:
+            if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) \
+                    and isinstance(n.value, ast.Tuple) and n.value.elts \
+                    and all(isinstance(e, ast.Tuple) and len(e.elts) == 2
+                            and isinstance(e.elts[1], (ast.Name, ast.Attribute)) for e in n.value.elts):
+                self.tables[n.targets[0].id] = [tuple(e.elts) for e in n.value.elts]
             if isinstance(n, ast.FunctionDef):
                 self.funcs[n.name] = n
             elif isinstance(n, ast.ClassDef):
@@ -290,6 +296,8 @@ class Discovery:
         seen.add((mod.name, fn.name, method, frozenset(pvars)))
         file = mod.file
         for n in ast.walk(fn):
+            if isinstance(n, ast.For):
+                self._walk_table(n, mod, cls, method, pvars, seen, via)
             if isinstance(n, ast.Compare) and isinstance(n.left, ast.Name) and n.left.id in pvars:
                 for op, comp in zip(n.ops, n.comparators):
                     if isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
@@ -341,6 +349,47 @@ class Discovery:
                     if v.startswith("/"):
                         self._add(method, "exact", v, n.lineno, via, file=file)
 
+    def _walk_table(self, loop, mod, cls, method, pvars, seen, via):
+        """`for match, route in TABLE: ... route(self, path, identity)` over a route
+        table (2.7 dispatch): a str is an exact route, a tuple of str exact routes, a
+        lambda is read like a function of the path; every route function is walked
+        with the parameters the loop hands the path to."""
+        tm, tname = self._ref(loop.iter, mod)
+        if tm is None or tname not in tm.tables or not isinstance(loop.target, ast.Tuple) \
+                or len(loop.target.elts) != 2 or not all(isinstance(e, ast.Name) for e in loop.target.elts):
+            return
+        route_var = loop.target.elts[1].id
+        calls = [c for c in ast.walk(loop) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                 and c.func.id == route_var]
+        tvia = "%s>%s" % (via, tname if tm is self.main else "%s.%s" % (tm.name, tname))
+        for i, (match, handler) in enumerate(tm.tables[tname]):
+            if isinstance(match, ast.Constant) and isinstance(match.value, str):
+                if match.value.startswith("/"):
+                    self._add(method, "exact", match.value, match.lineno, tvia, file=tm.file)
+            elif isinstance(match, ast.Tuple):
+                for e in match.elts:
+                    if isinstance(e, ast.Constant) and isinstance(e.value, str) and e.value.startswith("/"):
+                        self._add(method, "exact", e.value, match.lineno, tvia, file=tm.file)
+            elif isinstance(match, ast.Lambda) and match.args.args:
+                fake = ast.FunctionDef(name="%s[%d]" % (tname, i), args=match.args,
+                                       body=[ast.Expr(match.body)], decorator_list=[], returns=None,
+                                       type_comment=None, type_params=[], lineno=match.lineno, col_offset=0)
+                self._walk(fake, tm, cls, method, {match.args.args[0].arg}, seen, tvia)
+            hm, hname = self._ref(handler, tm)
+            callee = hm.funcs.get(hname) if hm is not None else None
+            if callee is None:
+                self.notes.append("route table %s entry %d: handler not found" % (tname, i))
+                continue
+            params = [a.arg for a in callee.args.args]
+            sub = set()
+            for c in calls:
+                for j, a in enumerate(c.args):
+                    if isinstance(a, ast.Name) and a.id in pvars and j < len(params):
+                        sub.add(params[j])
+            if sub:
+                name = callee.name if hm is self.main else "%s.%s" % (hm.name, callee.name)
+                self._walk(callee, hm, cls, method, sub, seen, "%s>%s" % (tvia, name))
+
     def methods(self):
         return sorted({m for _c, m, _f in self.handlers})
 
@@ -381,6 +430,23 @@ import routes_m as _rm
 from routes_b import TABLE, b_post, B_PREFIXES
 ADMIN_GET_PREFIXES = ("/api/admin/",)
 
+
+def t_one(self, path, identity):
+    return
+
+
+def t_sub(self, path, identity):
+    if path == "/api/t/sub/x":
+        return
+
+
+GET_TABLE = (
+    ("/api/t/one", t_one),
+    (("/api/t/a", "/api/t/b"), t_one),
+    (lambda path: path.startswith("/api/t/sub/"), t_sub),
+    (lambda p: p in _ra.PATHS2, _rm.t_mixin_fn),
+)
+
 class Handler(_rm.Mixin, BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -388,6 +454,10 @@ class Handler(_rm.Mixin, BaseHTTPRequestHandler):
             return
         if self._mixin_get(path):
             return
+        for match, route in GET_TABLE:
+            if _match(match, path):
+                route(self, path, None)
+                return
         if path.startswith(ADMIN_GET_PREFIXES):
             pass
         if _ra.get_routes(self, path):
@@ -406,6 +476,7 @@ class Handler(_rm.Mixin, BaseHTTPRequestHandler):
     "routes_a.py": '''
 import routes_c
 PATHS = ("/api/a/list", "/api/a/set")
+PATHS2 = ("/api/t/p2",)
 DISPATCH = {"/api/a/post1": None, "/api/a/post2": None}
 
 def get_routes(handler, p):
@@ -424,6 +495,10 @@ def b_post(h, path):
         return True
 ''',
     "routes_m.py": '''
+def t_mixin_fn(self, path, identity):
+    return re.match(r"^/api/t/(c|d)$", path)
+
+
 class Mixin:
     def _mixin_get(self, path):
         if path == "/api/m/one":
@@ -443,6 +518,8 @@ UNUSED_LITERAL = "/api/c/not-a-route"
 _SELF_TEST_WANT = {
     "GET /api/main", "GET /api/a/one", "GET /api/a/list", "GET /api/a/set", "GET /api/b/t1", "GET /api/b/t2",
     "GET /api/b/files/*", "GET /api/c/deep", "GET ^/api/a/(x|y)$", "GET /api/m/one", "GET /api/m/more/*",
+    "GET /api/t/one", "GET /api/t/a", "GET /api/t/b", "GET /api/t/sub/*", "GET /api/t/sub/x", "GET /api/t/p2",
+    "GET ^/api/t/(c|d)$",
     "POST /api/b/save", "POST /api/b/delete", "POST /api/a/post1", "POST /api/a/post2",
 }
 

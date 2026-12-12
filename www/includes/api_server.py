@@ -4905,6 +4905,850 @@ def _note_client_abort(method, path, exc):
     return True
 
 
+# ── GET routes (2.7: the former if/elif chain of Handler.do_GET, same order) ──
+# Each route_get_* is that branch's body, unchanged: `self` is the Handler, `path` the request
+# path without the query, `identity` the session. GET_ROUTES is matched in order, first match
+# wins (like elif): a str is `path ==`, a tuple `path in`, a function is called with the path.
+
+
+def route_get_leases(self, path, identity):
+    self._send(200, build_leases())
+
+
+def route_get_status(self, path, identity):
+    self._send(200, build_status())
+
+
+def route_get_dns(self, path, identity):
+    self._send(200, build_dns())
+
+
+def route_get_domains(self, path, identity):
+    self._send(200, build_domains())
+
+
+def route_get_firewall(self, path, identity):
+    self._send(200, _fw.build_firewall())
+
+
+def route_get_firewall_interfaces(self, path, identity):
+    self._send(200, build_interfaces())
+
+
+def route_get_firewall_managed(self, path, identity):
+    code, res = _fw.fw_managed_view(_client_key(self))
+    self._send(code, res)
+
+
+def route_get_firewall_findings(self, path, identity):
+    code, res = _fw.fw_findings_view(path.rsplit("/", 1)[-1], _client_key(self))
+    self._send(code, res)
+
+
+def route_get_firewall_hits(self, path, identity):
+    code, res = _fw.fw_hits_view()
+    self._send(code, res)
+
+
+def route_get_firewall_disabled(self, path, identity):
+    code, res = _fw.fw_disabled_view()
+    self._send(code, res)
+
+
+def route_get_firewall_plan(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    code, res = _fw.fw_plan_view({k: v[0] for k, v in qs.items()}, _client_key(self))
+    self._send(code, res)
+
+
+def route_get_firewall_snapshots_prefix(self, path, identity):
+    code, res = _fw.fw_snapshot_get(path, identity, _client_key(self))
+    if isinstance(res, tuple) and res and res[0] == "__bytes__":
+        self._send_bytes(res[1], res[2])
+    else:
+        self._send(code, res)
+
+
+def route_get_security(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    try:
+        win = _sec.security_window(qs)
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+        return
+    mon = _sec.get_security_monitor()
+    if win:
+        self._send(200, mon.window_events(*win))
+    else:
+        snap = mon.snapshot()
+        _com.add_community_severity(snap["by_ip"])
+        self._send(200, snap)
+
+
+def route_get_security_hits(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(200, _sec.security_hits_view((qs.get("range") or ["live"])[0]))
+
+
+def route_get_traffic_monitor(self, path, identity):
+    self._send(200, build_traffic_monitor())
+
+
+def route_get_ai_chat_models(self, path, identity):
+    self._send(200, _ai.llm_model_list())
+
+
+def route_get_security_ai_models(self, path, identity):
+    self._send(200, _ai.llm_model_list())
+
+
+def route_get_security_ai_config(self, path, identity):
+    self._send(200, _ai.get_llm_conf())
+
+
+def route_get_security_ai_summary(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    model = (qs.get("model") or [None])[0]
+    self._send(200, _ai.ai_security_summary(model))
+
+
+def route_get_security_suricata(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    try:
+        win = _sec.security_window(qs)
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+        return
+    self._send(200, _ids.build_suricata(win))
+
+
+def route_get_security_suricata_suppress(self, path, identity):
+    self._send(*_ids.build_suricata_suppress())
+
+
+def route_get_security_zeek(self, path, identity):
+    self._send(200, _ids.build_zeek())
+
+
+def route_get_security_zeek_quic(self, path, identity):
+    self._send(200, _ids.build_zeek_quic())
+
+
+def route_get_security_aide(self, path, identity):
+    self._send(200, _aide.build_aide())
+
+
+def route_get_security_honeypot(self, path, identity):
+    self._send(200, _dec.build_honeypot())
+
+
+def route_get_security_deception(self, path, identity):
+    self._send(200, {"ok": True, "bans_24h": _dec.deception_bans_24h()})
+
+
+def route_get_security_canary(self, path, identity):
+    self._send(200, _dec.build_canary())
+
+
+def route_get_security_tripwire(self, path, identity):
+    self._send(200, _tw.tripwire_status())
+
+
+def route_get_security_tripwire_history(self, path, identity):
+    try:
+        self._send(200, _tw.tripwire_history(
+            urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_get_security_tripwire_recovery(self, path, identity):
+    try:
+        self._send(200, self._tripwire_recovery_preview(identity))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)[:200]})
+
+
+def route_get_agent_models(self, path, identity):
+    try:
+        if self._agent_is_v2():
+            self._send(200, self._agent_models_view())
+            return
+        data = self._agent_call("GET", "/config/providers", timeout=10)
+        models = []
+        for p in (data.get("providers") or []):
+            pid = p.get("id")
+            for mid in (p.get("models") or {}):
+                models.append({
+                    "id": pid + "/" + mid,
+                    "provider": pid,
+                    "model": mid,
+                    "name": ((p.get("models") or {}).get(mid) or {}).get("name") or mid,
+                })
+        configured = ""
+        try:
+            conf = self._agent_call("GET", "/config", timeout=10)
+            configured = conf.get("model") or ""
+        except Exception:
+            pass
+        self._send(200, {"ok": True, "models": models,
+                         "default": _agp._agent_redact(data.get("default") or {}),
+                         "configured": configured})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_get_agent_providers_prefix(self, path, identity):
+    try:
+        if not self._agent_is_v2():
+            self._send(501, {"ok": False, "error": "Provider management needs the opencode 2.x agent"})
+            return
+        code, res = self._agent_providers_get(path)
+        self._send(code, res)
+    except Exception as exc:
+        self._send(502, {"ok": False, "error": str(exc)[:500]})
+
+
+def route_get_agent_status(self, path, identity):
+    try:
+        health = self._agent_call("GET", "/global/health", timeout=5)
+        self._send(200, {"ok": True, "installed": True, "server": health})
+    except Exception as exc:
+        self._send(200, self._agent_error(exc))
+
+
+def route_get_agent_session(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+    session_id = (qs.get("id") or [None])[0]
+    try:
+        if session_id:
+            data = self._agent_call("GET", "/session/" + urllib.parse.quote(session_id))
+        else:
+            data = self._agent_call("GET", "/session")
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_get_agent_permission(self, path, identity):
+    try:
+        data = self._agent_call("GET", "/permission")
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_get_agent_question(self, path, identity):
+    # The dashboard POLLS this with GET (its only route lived in
+    # do_POST, so the poll 404'd forever and question recovery
+    # silently never worked - cards rendered from SSE alone).
+    try:
+        data = self._agent_call("GET", "/question")
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_get_agent_config(self, path, identity):
+    # boot info for the terminal UI: version, cwd, vcs, config
+    out = {"ok": True, "version": "", "directory": "",
+           "vcs": None, "config": {}, "error": ""}
+    try:
+        health = self._agent_call("GET", "/global/health", timeout=5)
+        out["version"] = (health or {}).get("version") or ""
+    except Exception as exc:
+        out["error"] = str(exc)
+    try:
+        out["config"] = _agp._agent_redact(self._agent_call("GET", "/config", timeout=10) or {})
+    except Exception:
+        pass
+    try:
+        out["directory"] = (self._agent_call("GET", "/path", timeout=10) or {}).get("directory") or ""
+    except Exception:
+        pass
+    try:
+        out["vcs"] = self._agent_call("GET", "/vcs", timeout=10)
+    except Exception:
+        out["vcs"] = None
+    self._send(200, out)
+
+
+def route_get_agent_session_messages(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    session_id = (qs.get("id") or [None])[0]
+    if not session_id:
+        self._send(400, {"ok": False, "error": "id required"})
+        return
+    try:
+        data = self._agent_call(
+            "GET", "/session/" + urllib.parse.quote(session_id) + "/message")
+        self._send(200, {"ok": True, "messages": data if isinstance(data, list) else []})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_get_agent_find_file(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    query = (qs.get("q") or [""])[0]
+    if not query:
+        self._send(200, {"ok": True, "files": []})
+        return
+    try:
+        data = self._agent_call(
+            "GET", "/find/file?" + urllib.parse.urlencode({"query": query, "limit": "12"}), timeout=10)
+        files = data if isinstance(data, list) else []
+        self._send(200, {"ok": True, "files": files[:12]})
+    except Exception as exc:
+        self._send(200, {"ok": False, "files": [], **self._agent_error(exc)})
+
+
+def route_get_wireguard(self, path, identity):
+    self._send(200, _wgm.build_wireguard())
+
+
+def route_get_crowdsec(self, path, identity):
+    self._send(200, _crowd.build_crowdsec())
+
+
+def route_get_crowdsec_summary(self, path, identity):
+    self._send(200, _crowd.build_crowdsec_summary())
+
+
+def route_get_integration_summary(self, path, identity):
+    self._send(200, build_integration_summary())
+
+
+def route_get_devices_findings_recent(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(*_devm.build_devices_findings_recent((qs.get("limit") or [""])[0],
+                                              (qs.get("silenced") or [""])[0] == "1"))
+
+
+def route_get_devices(self, path, identity):
+    self._send(*_devm.devices_get(path, identity))
+
+
+def route_get_crowdsec_blocklist(self, path, identity):
+    self._send(200, _crowd.build_custom_blocklist())
+
+
+def route_get_crowdsec_ban_state(self, path, identity):
+    self._send(200, _crowd.build_crowdsec_ban_state())
+
+
+def route_get_crowdsec_allowlists(self, path, identity):
+    code, res = _crowd.build_allowlists()
+    self._send(code, res)
+
+
+def route_get_plugins(self, path, identity):
+    self._send(200, _ph.list_plugins())
+
+
+def route_get_plugins_available(self, path, identity):
+    # NOTE: GET route (the dashboard fetches this); the twin
+    # registration lives in do_POST next to install_plugin_from_github
+    # - registering it there only made it 404 here (the generic
+    # /api/plugins/ pattern swallowed it). Keep this one canonical.
+    try:
+        catalog = _ph.build_plugin_catalog()
+        installed = {}
+        for p in ((_ph.list_plugins() or {}).get("plugins") or []):
+            if p.get("id"):
+                installed[p["id"]] = str(p.get("version") or "")
+        for entry in (catalog.get("plugins") or []):
+            pid = entry.get("id")
+            entry["installed"] = pid in installed
+            if entry["installed"] and installed[pid]:
+                # semver-ish: "Update" when the catalog version
+                # is newer than what's on the box
+                try:
+                    def vt(v):
+                        return [int(x) for x in str(v).split(".")]
+                    entry["update"] = vt(entry.get("version") or "0") > vt(installed[pid])
+                except (ValueError, TypeError):
+                    entry["update"] = str(entry.get("version") or "") != installed[pid]
+            else:
+                entry["update"] = False
+        self._send(200, catalog)
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_plugins_prefix(self, path, identity):
+    rest = path[len("/api/plugins/"):]
+    parts = rest.split("/")
+    pid = parts[0]
+    try:
+        if len(parts) >= 3 and parts[1] == "asset":
+            rel = urllib.parse.unquote("/".join(parts[2:]))
+            self._send_asset(_ph.plugin_asset_path(pid, rel))
+        elif len(parts) == 2 and parts[1] == "config":
+            self._send(200, _ph._plugin_config_public(pid))
+        else:
+            self._send(404, {"ok": False, "error": "plugin route not found"})
+    except FileNotFoundError:
+        self._send(404, {"ok": False, "error": "plugin asset not found"})
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_incidents(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(200, _alg.build_incidents((qs.get("limit") or ["120"])[0]))
+
+
+def route_get_incidents_history(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    try:
+        self._send(*_alg.build_alert_history({k: v[0] for k, v in qs.items() if v}, identity))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_alerts_config(self, path, identity):
+    self._send(200, {"ok": True, "config": _alg._load_alert_config()})
+
+
+def route_get_ddns(self, path, identity):
+    self._send(*ddns_get())
+
+
+def route_get_incidents_types(self, path, identity):
+    try:
+        self._send(*_alg.build_alert_types(identity))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_crowdsec_community_bans(self, path, identity):
+    self._send(200, _com.build_community_bans())
+
+
+def route_get_crowdsec_reporting_status(self, path, identity):
+    self._send(200, _com.community_reporting_status())
+
+
+def route_get_https_status(self, path, identity):
+    self._send(200, https_status())
+
+
+def route_get_https_ca_crt(self, path, identity):
+    try:
+        m = _https_mod()
+        ca = m.Env().p("ca.crt")
+    except Exception:
+        ca = ""
+    if ca and os.path.isfile(ca):
+        self._send_file(ca, "tuxwall-ca.crt", "application/x-x509-ca-cert")
+    else:
+        self._send(404, {"ok": False, "error": "No TuxWall CA certificate yet"})
+
+
+def route_get_community_settings(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    try:
+        self._send(200, _com.community_settings_view(
+            force_status=(qs.get("refresh") or [""])[0] == "1"))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)[:200]})
+
+
+def route_get_bandwidth(self, path, identity):
+    self._send(200, _bwm.build_bandwidth())
+
+
+def route_get_bandwidth_history(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(200, _bwm.bandwidth_history((qs.get("range") or ["24h"])[0]))
+
+
+def route_get_bandwidth_top(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(200, _bwm.bandwidth_top((qs.get("range") or ["now"])[0], (qs.get("dir") or ["down"])[0], identity))
+
+
+def route_get_blocklists(self, path, identity):
+    self._send(200, _dnsf.build_blocklists())
+
+
+def route_get_blocklists_catalog(self, path, identity):
+    self._send(200, _dnsf.build_blocklist_catalog())
+
+
+def route_get_rpz(self, path, identity):
+    self._send(200, _dnsf.build_rpz())
+
+
+def route_get_system(self, path, identity):
+    self._send(200, build_system())
+
+
+def route_get_system_fastfetch(self, path, identity):
+    self._send(200, build_fastfetch())
+
+
+def route_get_system_services(self, path, identity):
+    try:
+        self._send(200, list_system_services())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_latency_history(self, path, identity):
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        hours = min(48.0, max(0.25, float(qs.get("hours", ["24"])[0])))
+    except ValueError:
+        hours = 24.0
+    self._send(200, {"ok": True, "hours": hours, "series": _mon.get_latency_monitor().history_series(hours=hours)})
+
+
+def route_get_insights_history(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+    self._send(200, _mon.get_insights_history().series(qs.get("range", ["1h"])[0]))
+
+
+def route_get_baselines(self, path, identity):
+    self._send(200, load_baselines())
+
+
+def route_get_sqm(self, path, identity):
+    try:
+        self._send(200, sqm_status())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_sqm_speedtest_status(self, path, identity):
+    self._send(200, sqm_speedtest_status())
+
+
+def route_get_sqm_history(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(200, sqm_history((qs.get("range") or ["live"])[0]))
+
+
+def route_get_sqm_tests(self, path, identity):
+    self._send(200, sqm_tests_view())
+
+
+def route_get_dhcp_subnets(self, path, identity):
+    try:
+        self._send(200, list_dhcp_subnets())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_legacy_backup_paths(self, path, identity):
+    self._send(410, LEGACY_BACKUP_GONE)
+
+
+def route_get_backups_system(self, path, identity):
+    self._send(200, system_backup_status())
+
+
+def route_get_backups_system_items(self, path, identity):
+    try:
+        self._send(200, system_backup_items())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_backups_system_preview(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    try:
+        self._send(200, preview_system_restore((qs.get("name") or [""])[0],
+                                               (qs.get("file") or [""])[0]))
+    except Exception as exc:
+        if _bk is not None and isinstance(exc, _bk.Refused):
+            self._send(exc.status, exc.payload)
+        elif isinstance(exc, ValueError):
+            self._send(400, {"ok": False, "error": str(exc)})
+        else:
+            self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_backups_system_audit(self, path, identity):
+    self._send(200, {"ok": True, "entries": _bk.audit_tail("", 100) if _bk else []})
+
+
+def route_get_backups_system_usb(self, path, identity):
+    if _bk is None:
+        self._send(500, {"ok": False, "error": "Backup module unavailable"})
+    else:
+        self._send(200, dict(_usb_status(force=True), ok=True))
+
+
+def route_get_backups_system_contents(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    name = (qs.get("name") or [None])[0] or ""
+    try:
+        self._send(200, system_backup_contents(name))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_backups_system_file(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    name = (qs.get("name") or [None])[0] or ""
+    member = (qs.get("file") or [None])[0] or ""
+    try:
+        mname, data = download_system_backup_member(name, member)
+        fname = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(mname)) or "file"
+        self._send_bytes(data, fname, "application/octet-stream")
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_backups_system_download(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    name = (qs.get("name") or [None])[0] or ""
+    base = os.path.basename(name)
+    if not (SYSTEM_BACKUP_RE.match(base) or SANITIZED_RE.match(base)
+            or UPLOADED_RE.match(base)):
+        self._send(400, {"ok": False, "error": "Invalid system backup name"})
+        return
+    fpath = os.path.join(SYSTEM_BACKUP_DIR, base)
+    if not os.path.isfile(fpath):
+        self._send(404, {"ok": False, "error": "System backup not found"})
+        return
+    # Everything that leaves the box is encrypted once a passphrase is
+    # set (sanitized exports are meant for sharing and stay plain).
+    pw = _bk.read_passphrase() if (_bk is not None and not SANITIZED_RE.match(base)) else None
+    if not pw:
+        self._send_file(fpath, base)
+        return
+    tmp = None
+    try:
+        integ = _bk.check_integrity("", base, fpath)
+        if integ["status"] == "damaged":
+            self._send(409, {"ok": False, "error": "This backup is damaged (%s); not downloaded"
+                                                   % _bk.integrity_summary(integ)})
+            return
+        tmp = _bk.encrypted_copy("", fpath, pw)
+        _bk.audit("", "download", who=(identity or {}).get("username", ""), client=_client_key(self),
+                  archive=base, encrypted=True)
+        self._send_file(tmp, base + ".gpg", content_type="application/pgp-encrypted",
+                        extra_headers={"X-Backup-SHA256": integ.get("sha256") or ""})
+    except Exception as exc:
+        print("[backup] encrypted download failed: %r" % exc, flush=True)
+        self._send(500, {"ok": False, "error": "Encrypting the download failed: %s" % exc})
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def route_get_reservations(self, path, identity):
+    self._send(200, build_reservations())
+
+
+def route_get_portforward(self, path, identity):
+    self._send(200, build_portforward())
+
+
+def route_get_dmz(self, path, identity):
+    self._send(200, build_dmz())
+
+
+def route_get_vlans(self, path, identity):
+    self._send(200, build_vlans())
+
+
+def route_get_interfaces(self, path, identity):
+    self._send(*interfaces_get(path, self.path))
+
+
+def route_get_interfaces_ipv6_takeover(self, path, identity):
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    self._send(*ipv6_takeover_api("job" if (q.get("job") or [""])[0] == "1" else None, {}, identity))
+
+
+def route_get_system_updates(self, path, identity):
+    self._send(200, updates_snapshot())
+
+
+def route_get_logs_services(self, path, identity):
+    self._send(200, {"ok": True, "sources": LOG_SOURCES})
+
+
+def route_get_logs_tail(self, path, identity):
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+    source = (query.get("source") or ["system"])[0]
+    try:
+        lines = int((query.get("lines") or ["200"])[0])
+    except ValueError:
+        lines = 200
+    priority = (query.get("priority") or [""])[0]
+    try:
+        self._send(200, tail_log(source, lines, priority))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_system_kea_config(self, path, identity):
+    kind = "kea" if path.endswith("kea-config") else "unbound"
+    try:
+        self._send(200, {"ok": True, **read_config(kind)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_system_dhcp_form(self, path, identity):
+    try:
+        self._send(200, get_dhcp_form())
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_system_unbound_form(self, path, identity):
+    try:
+        self._send(200, get_unbound_form())
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_get_themes(self, path, identity):
+    self._send(200, list_themes())
+
+
+def route_get_health(self, path, identity):
+    self._send(200, {"ok": True})
+
+
+GET_ROUTES = (
+    ("/api/leases", route_get_leases),
+    ("/api/status", route_get_status),
+    ("/api/dns", route_get_dns),
+    ("/api/domains", route_get_domains),
+    ("/api/firewall", route_get_firewall),
+    ("/api/firewall/interfaces", route_get_firewall_interfaces),
+    ("/api/firewall/managed", route_get_firewall_managed),
+    (("/api/firewall/findings", "/api/firewall/suggestions"), route_get_firewall_findings),
+    ("/api/firewall/hits", route_get_firewall_hits),
+    ("/api/firewall/disabled", route_get_firewall_disabled),
+    ("/api/firewall/plan", route_get_firewall_plan),
+    (lambda path: path.startswith("/api/firewall/snapshots"), route_get_firewall_snapshots_prefix),
+    ("/api/security", route_get_security),
+    ("/api/security/hits", route_get_security_hits),
+    ("/api/traffic-monitor", route_get_traffic_monitor),
+    ("/api/ai/chat/models", route_get_ai_chat_models),
+    ("/api/security/ai-models", route_get_security_ai_models),
+    ("/api/security/ai-config", route_get_security_ai_config),
+    ("/api/security/ai-summary", route_get_security_ai_summary),
+    ("/api/security/suricata", route_get_security_suricata),
+    ("/api/security/suricata/suppress", route_get_security_suricata_suppress),
+    ("/api/security/zeek", route_get_security_zeek),
+    ("/api/security/zeek/quic", route_get_security_zeek_quic),
+    ("/api/security/aide", route_get_security_aide),
+    ("/api/security/honeypot", route_get_security_honeypot),
+    ("/api/security/deception", route_get_security_deception),
+    ("/api/security/canary", route_get_security_canary),
+    ("/api/security/tripwire", route_get_security_tripwire),
+    ("/api/security/tripwire/history", route_get_security_tripwire_history),
+    ("/api/security/tripwire/recovery", route_get_security_tripwire_recovery),
+    ("/api/agent/models", route_get_agent_models),
+    (lambda path: path.startswith("/api/agent/providers"), route_get_agent_providers_prefix),
+    ("/api/agent/status", route_get_agent_status),
+    ("/api/agent/session", route_get_agent_session),
+    ("/api/agent/permission", route_get_agent_permission),
+    ("/api/agent/question", route_get_agent_question),
+    ("/api/agent/config", route_get_agent_config),
+    ("/api/agent/session/messages", route_get_agent_session_messages),
+    ("/api/agent/find/file", route_get_agent_find_file),
+    ("/api/wireguard", route_get_wireguard),
+    ("/api/crowdsec", route_get_crowdsec),
+    ("/api/crowdsec/summary", route_get_crowdsec_summary),
+    ("/api/integration/summary", route_get_integration_summary),
+    ("/api/devices/findings/recent", route_get_devices_findings_recent),
+    (lambda path: path in ("/api/devices", "/api/devices/summary", "/api/devices/feeds", "/api/devices/indicators",
+             "/api/devices/alerts", "/api/devices/silence", "/api/devices/detectors")
+             or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})$", path), route_get_devices),
+    ("/api/crowdsec/blocklist", route_get_crowdsec_blocklist),
+    ("/api/crowdsec/ban-state", route_get_crowdsec_ban_state),
+    ("/api/crowdsec/allowlists", route_get_crowdsec_allowlists),
+    ("/api/plugins", route_get_plugins),
+    ("/api/plugins/available", route_get_plugins_available),
+    (lambda path: path.startswith("/api/plugins/"), route_get_plugins_prefix),
+    ("/api/incidents", route_get_incidents),
+    ("/api/incidents/history", route_get_incidents_history),
+    ("/api/alerts/config", route_get_alerts_config),
+    ("/api/ddns", route_get_ddns),
+    ("/api/incidents/types", route_get_incidents_types),
+    ("/api/crowdsec/community-bans", route_get_crowdsec_community_bans),
+    ("/api/crowdsec/reporting/status", route_get_crowdsec_reporting_status),
+    ("/api/https/status", route_get_https_status),
+    ("/api/https/ca.crt", route_get_https_ca_crt),
+    ("/api/community/settings", route_get_community_settings),
+    ("/api/bandwidth", route_get_bandwidth),
+    ("/api/bandwidth/history", route_get_bandwidth_history),
+    ("/api/bandwidth/top", route_get_bandwidth_top),
+    ("/api/blocklists", route_get_blocklists),
+    ("/api/blocklists/catalog", route_get_blocklists_catalog),
+    ("/api/rpz", route_get_rpz),
+    ("/api/system", route_get_system),
+    ("/api/system/fastfetch", route_get_system_fastfetch),
+    ("/api/system/services", route_get_system_services),
+    ("/api/latency/history", route_get_latency_history),
+    ("/api/insights/history", route_get_insights_history),
+    ("/api/baselines", route_get_baselines),
+    ("/api/sqm", route_get_sqm),
+    ("/api/sqm/speedtest/status", route_get_sqm_speedtest_status),
+    ("/api/sqm/history", route_get_sqm_history),
+    ("/api/sqm/tests", route_get_sqm_tests),
+    ("/api/dhcp/subnets", route_get_dhcp_subnets),
+    (lambda path: path in LEGACY_BACKUP_PATHS, route_get_legacy_backup_paths),
+    ("/api/backups/system", route_get_backups_system),
+    ("/api/backups/system/items", route_get_backups_system_items),
+    ("/api/backups/system/preview", route_get_backups_system_preview),
+    ("/api/backups/system/audit", route_get_backups_system_audit),
+    ("/api/backups/system/usb", route_get_backups_system_usb),
+    ("/api/backups/system/contents", route_get_backups_system_contents),
+    ("/api/backups/system/file", route_get_backups_system_file),
+    ("/api/backups/system/download", route_get_backups_system_download),
+    ("/api/reservations", route_get_reservations),
+    ("/api/portforward", route_get_portforward),
+    ("/api/dmz", route_get_dmz),
+    ("/api/vlans", route_get_vlans),
+    (("/api/interfaces", "/api/interfaces/policy", "/api/interfaces/vlans"), route_get_interfaces),
+    ("/api/interfaces/ipv6-takeover", route_get_interfaces_ipv6_takeover),
+    ("/api/system/updates", route_get_system_updates),
+    ("/api/logs/services", route_get_logs_services),
+    ("/api/logs/tail", route_get_logs_tail),
+    (("/api/system/kea-config", "/api/system/unbound-config"), route_get_system_kea_config),
+    ("/api/system/dhcp-form", route_get_system_dhcp_form),
+    ("/api/system/unbound-form", route_get_system_unbound_form),
+    ("/api/themes", route_get_themes),
+    ("/health", route_get_health),
+)
+
+
+def _route_match(match, path):
+    if isinstance(match, str):
+        return path == match
+    if isinstance(match, tuple):
+        return path in match
+    return match(path)
+
+
+
 class Handler(_agp.AgentProxy, BaseHTTPRequestHandler):
 
     def handle_one_request(self):
@@ -5082,555 +5926,11 @@ class Handler(_agp.AgentProxy, BaseHTTPRequestHandler):
             except PermissionError as exc:
                 self._send(403, {"ok": False, "error": str(exc)})
             return
-        if path == "/api/leases":
-            self._send(200, build_leases())
-        elif path == "/api/status":
-            self._send(200, build_status())
-        elif path == "/api/dns":
-            self._send(200, build_dns())
-        elif path == "/api/domains":
-            self._send(200, build_domains())
-        elif path == "/api/firewall":
-            self._send(200, _fw.build_firewall())
-        elif path == "/api/firewall/interfaces":
-            self._send(200, build_interfaces())
-        elif path == "/api/firewall/managed":
-            code, res = _fw.fw_managed_view(_client_key(self))
-            self._send(code, res)
-        elif path in ("/api/firewall/findings", "/api/firewall/suggestions"):
-            code, res = _fw.fw_findings_view(path.rsplit("/", 1)[-1], _client_key(self))
-            self._send(code, res)
-        elif path == "/api/firewall/hits":
-            code, res = _fw.fw_hits_view()
-            self._send(code, res)
-        elif path == "/api/firewall/disabled":
-            code, res = _fw.fw_disabled_view()
-            self._send(code, res)
-        elif path == "/api/firewall/plan":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            code, res = _fw.fw_plan_view({k: v[0] for k, v in qs.items()}, _client_key(self))
-            self._send(code, res)
-        elif path.startswith("/api/firewall/snapshots"):
-            code, res = _fw.fw_snapshot_get(path, identity, _client_key(self))
-            if isinstance(res, tuple) and res and res[0] == "__bytes__":
-                self._send_bytes(res[1], res[2])
-            else:
-                self._send(code, res)
-        elif path == "/api/security":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            try:
-                win = _sec.security_window(qs)
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
+        for match, route in GET_ROUTES:
+            if _route_match(match, path):
+                route(self, path, identity)
                 return
-            mon = _sec.get_security_monitor()
-            if win:
-                self._send(200, mon.window_events(*win))
-            else:
-                snap = mon.snapshot()
-                _com.add_community_severity(snap["by_ip"])
-                self._send(200, snap)
-        elif path == "/api/security/hits":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(200, _sec.security_hits_view((qs.get("range") or ["live"])[0]))
-        elif path == "/api/traffic-monitor":
-            self._send(200, build_traffic_monitor())
-        elif path == "/api/ai/chat/models":
-            self._send(200, _ai.llm_model_list())
-        elif path == "/api/security/ai-models":
-            self._send(200, _ai.llm_model_list())
-        elif path == "/api/security/ai-config":
-            self._send(200, _ai.get_llm_conf())
-        elif path == "/api/security/ai-summary":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            model = (qs.get("model") or [None])[0]
-            self._send(200, _ai.ai_security_summary(model))
-        elif path == "/api/security/suricata":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            try:
-                win = _sec.security_window(qs)
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-                return
-            self._send(200, _ids.build_suricata(win))
-        elif path == "/api/security/suricata/suppress":
-            self._send(*_ids.build_suricata_suppress())
-        elif path == "/api/security/zeek":
-            self._send(200, _ids.build_zeek())
-        elif path == "/api/security/zeek/quic":
-            self._send(200, _ids.build_zeek_quic())
-        elif path == "/api/security/aide":
-            self._send(200, _aide.build_aide())
-        elif path == "/api/security/honeypot":
-            self._send(200, _dec.build_honeypot())
-        elif path == "/api/security/deception":
-            self._send(200, {"ok": True, "bans_24h": _dec.deception_bans_24h()})
-        elif path == "/api/security/canary":
-            self._send(200, _dec.build_canary())
-        elif path == "/api/security/tripwire":
-            self._send(200, _tw.tripwire_status())
-        elif path == "/api/security/tripwire/history":
-            try:
-                self._send(200, _tw.tripwire_history(
-                    urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-        elif path == "/api/security/tripwire/recovery":
-            try:
-                self._send(200, self._tripwire_recovery_preview(identity))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)[:200]})
-        elif path == "/api/agent/models":
-            try:
-                if self._agent_is_v2():
-                    self._send(200, self._agent_models_view())
-                    return
-                data = self._agent_call("GET", "/config/providers", timeout=10)
-                models = []
-                for p in (data.get("providers") or []):
-                    pid = p.get("id")
-                    for mid in (p.get("models") or {}):
-                        models.append({
-                            "id": pid + "/" + mid,
-                            "provider": pid,
-                            "model": mid,
-                            "name": ((p.get("models") or {}).get(mid) or {}).get("name") or mid,
-                        })
-                configured = ""
-                try:
-                    conf = self._agent_call("GET", "/config", timeout=10)
-                    configured = conf.get("model") or ""
-                except Exception:
-                    pass
-                self._send(200, {"ok": True, "models": models,
-                                 "default": _agp._agent_redact(data.get("default") or {}),
-                                 "configured": configured})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-        elif path.startswith("/api/agent/providers"):
-            try:
-                if not self._agent_is_v2():
-                    self._send(501, {"ok": False, "error": "Provider management needs the opencode 2.x agent"})
-                    return
-                code, res = self._agent_providers_get(path)
-                self._send(code, res)
-            except Exception as exc:
-                self._send(502, {"ok": False, "error": str(exc)[:500]})
-        elif path == "/api/agent/status":
-            try:
-                health = self._agent_call("GET", "/global/health", timeout=5)
-                self._send(200, {"ok": True, "installed": True, "server": health})
-            except Exception as exc:
-                self._send(200, self._agent_error(exc))
-        elif path == "/api/agent/session":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            session_id = (qs.get("id") or [None])[0]
-            try:
-                if session_id:
-                    data = self._agent_call("GET", "/session/" + urllib.parse.quote(session_id))
-                else:
-                    data = self._agent_call("GET", "/session")
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-        elif path == "/api/agent/permission":
-            try:
-                data = self._agent_call("GET", "/permission")
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-        elif path == "/api/agent/question":
-            # The dashboard POLLS this with GET (its only route lived in
-            # do_POST, so the poll 404'd forever and question recovery
-            # silently never worked - cards rendered from SSE alone).
-            try:
-                data = self._agent_call("GET", "/question")
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-        elif path == "/api/agent/config":
-            # boot info for the terminal UI: version, cwd, vcs, config
-            out = {"ok": True, "version": "", "directory": "",
-                   "vcs": None, "config": {}, "error": ""}
-            try:
-                health = self._agent_call("GET", "/global/health", timeout=5)
-                out["version"] = (health or {}).get("version") or ""
-            except Exception as exc:
-                out["error"] = str(exc)
-            try:
-                out["config"] = _agp._agent_redact(self._agent_call("GET", "/config", timeout=10) or {})
-            except Exception:
-                pass
-            try:
-                out["directory"] = (self._agent_call("GET", "/path", timeout=10) or {}).get("directory") or ""
-            except Exception:
-                pass
-            try:
-                out["vcs"] = self._agent_call("GET", "/vcs", timeout=10)
-            except Exception:
-                out["vcs"] = None
-            self._send(200, out)
-        elif path == "/api/agent/session/messages":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            session_id = (qs.get("id") or [None])[0]
-            if not session_id:
-                self._send(400, {"ok": False, "error": "id required"})
-                return
-            try:
-                data = self._agent_call(
-                    "GET", "/session/" + urllib.parse.quote(session_id) + "/message")
-                self._send(200, {"ok": True, "messages": data if isinstance(data, list) else []})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-        elif path == "/api/agent/find/file":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            query = (qs.get("q") or [""])[0]
-            if not query:
-                self._send(200, {"ok": True, "files": []})
-                return
-            try:
-                data = self._agent_call(
-                    "GET", "/find/file?" + urllib.parse.urlencode({"query": query, "limit": "12"}), timeout=10)
-                files = data if isinstance(data, list) else []
-                self._send(200, {"ok": True, "files": files[:12]})
-            except Exception as exc:
-                self._send(200, {"ok": False, "files": [], **self._agent_error(exc)})
-        elif path == "/api/wireguard":
-            self._send(200, _wgm.build_wireguard())
-        elif path == "/api/crowdsec":
-            self._send(200, _crowd.build_crowdsec())
-        elif path == "/api/crowdsec/summary":
-            self._send(200, _crowd.build_crowdsec_summary())
-        elif path == "/api/integration/summary":
-            self._send(200, build_integration_summary())
-        elif path == "/api/devices/findings/recent":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(*_devm.build_devices_findings_recent((qs.get("limit") or [""])[0],
-                                                      (qs.get("silenced") or [""])[0] == "1"))
-        elif path in ("/api/devices", "/api/devices/summary", "/api/devices/feeds", "/api/devices/indicators",
-                      "/api/devices/alerts", "/api/devices/silence", "/api/devices/detectors") \
-                or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})$", path):
-            self._send(*_devm.devices_get(path, identity))
-        elif path == "/api/crowdsec/blocklist":
-            self._send(200, _crowd.build_custom_blocklist())
-        elif path == "/api/crowdsec/ban-state":
-            self._send(200, _crowd.build_crowdsec_ban_state())
-        elif path == "/api/crowdsec/allowlists":
-            code, res = _crowd.build_allowlists()
-            self._send(code, res)
-        elif path == "/api/plugins":
-            self._send(200, _ph.list_plugins())
-        elif path == "/api/plugins/available":
-            # NOTE: GET route (the dashboard fetches this); the twin
-            # registration lives in do_POST next to install_plugin_from_github
-            # - registering it there only made it 404 here (the generic
-            # /api/plugins/ pattern swallowed it). Keep this one canonical.
-            try:
-                catalog = _ph.build_plugin_catalog()
-                installed = {}
-                for p in ((_ph.list_plugins() or {}).get("plugins") or []):
-                    if p.get("id"):
-                        installed[p["id"]] = str(p.get("version") or "")
-                for entry in (catalog.get("plugins") or []):
-                    pid = entry.get("id")
-                    entry["installed"] = pid in installed
-                    if entry["installed"] and installed[pid]:
-                        # semver-ish: "Update" when the catalog version
-                        # is newer than what's on the box
-                        try:
-                            def vt(v):
-                                return [int(x) for x in str(v).split(".")]
-                            entry["update"] = vt(entry.get("version") or "0") > vt(installed[pid])
-                        except (ValueError, TypeError):
-                            entry["update"] = str(entry.get("version") or "") != installed[pid]
-                    else:
-                        entry["update"] = False
-                self._send(200, catalog)
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path.startswith("/api/plugins/"):
-            rest = path[len("/api/plugins/"):]
-            parts = rest.split("/")
-            pid = parts[0]
-            try:
-                if len(parts) >= 3 and parts[1] == "asset":
-                    rel = urllib.parse.unquote("/".join(parts[2:]))
-                    self._send_asset(_ph.plugin_asset_path(pid, rel))
-                elif len(parts) == 2 and parts[1] == "config":
-                    self._send(200, _ph._plugin_config_public(pid))
-                else:
-                    self._send(404, {"ok": False, "error": "plugin route not found"})
-            except FileNotFoundError:
-                self._send(404, {"ok": False, "error": "plugin asset not found"})
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/incidents":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(200, _alg.build_incidents((qs.get("limit") or ["120"])[0]))
-        elif path == "/api/incidents/history":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            try:
-                self._send(*_alg.build_alert_history({k: v[0] for k, v in qs.items() if v}, identity))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/alerts/config":
-            self._send(200, {"ok": True, "config": _alg._load_alert_config()})
-        elif path == "/api/ddns":
-            self._send(*ddns_get())
-        elif path == "/api/incidents/types":
-            try:
-                self._send(*_alg.build_alert_types(identity))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/crowdsec/community-bans":
-            self._send(200, _com.build_community_bans())
-        elif path == "/api/crowdsec/reporting/status":
-            self._send(200, _com.community_reporting_status())
-        elif path == "/api/https/status":
-            self._send(200, https_status())
-        elif path == "/api/https/ca.crt":
-            try:
-                m = _https_mod()
-                ca = m.Env().p("ca.crt")
-            except Exception:
-                ca = ""
-            if ca and os.path.isfile(ca):
-                self._send_file(ca, "tuxwall-ca.crt", "application/x-x509-ca-cert")
-            else:
-                self._send(404, {"ok": False, "error": "No TuxWall CA certificate yet"})
-        elif path == "/api/community/settings":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            try:
-                self._send(200, _com.community_settings_view(
-                    force_status=(qs.get("refresh") or [""])[0] == "1"))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)[:200]})
-        elif path == "/api/bandwidth":
-            self._send(200, _bwm.build_bandwidth())
-        elif path == "/api/bandwidth/history":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(200, _bwm.bandwidth_history((qs.get("range") or ["24h"])[0]))
-        elif path == "/api/bandwidth/top":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(200, _bwm.bandwidth_top((qs.get("range") or ["now"])[0], (qs.get("dir") or ["down"])[0], identity))
-        elif path == "/api/blocklists":
-            self._send(200, _dnsf.build_blocklists())
-        elif path == "/api/blocklists/catalog":
-            self._send(200, _dnsf.build_blocklist_catalog())
-        elif path == "/api/rpz":
-            self._send(200, _dnsf.build_rpz())
-        elif path == "/api/system":
-            self._send(200, build_system())
-        elif path == "/api/system/fastfetch":
-            self._send(200, build_fastfetch())
-        elif path == "/api/system/services":
-            try:
-                self._send(200, list_system_services())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/latency/history":
-            try:
-                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                hours = min(48.0, max(0.25, float(qs.get("hours", ["24"])[0])))
-            except ValueError:
-                hours = 24.0
-            self._send(200, {"ok": True, "hours": hours, "series": _mon.get_latency_monitor().history_series(hours=hours)})
-        elif path == "/api/insights/history":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            self._send(200, _mon.get_insights_history().series(qs.get("range", ["1h"])[0]))
-        elif path == "/api/baselines":
-            self._send(200, load_baselines())
-
-        elif path == "/api/sqm":
-            try:
-                self._send(200, sqm_status())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/sqm/speedtest/status":
-            self._send(200, sqm_speedtest_status())
-        elif path == "/api/sqm/history":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(200, sqm_history((qs.get("range") or ["live"])[0]))
-        elif path == "/api/sqm/tests":
-            self._send(200, sqm_tests_view())
-
-        elif path == "/api/dhcp/subnets":
-            try:
-                self._send(200, list_dhcp_subnets())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path in LEGACY_BACKUP_PATHS:
-            self._send(410, LEGACY_BACKUP_GONE)
-
-        elif path == "/api/backups/system":
-            self._send(200, system_backup_status())
-
-        elif path == "/api/backups/system/items":
-            try:
-                self._send(200, system_backup_items())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/backups/system/preview":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            try:
-                self._send(200, preview_system_restore((qs.get("name") or [""])[0],
-                                                       (qs.get("file") or [""])[0]))
-            except Exception as exc:
-                if _bk is not None and isinstance(exc, _bk.Refused):
-                    self._send(exc.status, exc.payload)
-                elif isinstance(exc, ValueError):
-                    self._send(400, {"ok": False, "error": str(exc)})
-                else:
-                    self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/backups/system/audit":
-            self._send(200, {"ok": True, "entries": _bk.audit_tail("", 100) if _bk else []})
-
-        elif path == "/api/backups/system/usb":
-            if _bk is None:
-                self._send(500, {"ok": False, "error": "Backup module unavailable"})
-            else:
-                self._send(200, dict(_usb_status(force=True), ok=True))
-
-        elif path == "/api/backups/system/contents":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            name = (qs.get("name") or [None])[0] or ""
-            try:
-                self._send(200, system_backup_contents(name))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/backups/system/file":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            name = (qs.get("name") or [None])[0] or ""
-            member = (qs.get("file") or [None])[0] or ""
-            try:
-                mname, data = download_system_backup_member(name, member)
-                fname = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(mname)) or "file"
-                self._send_bytes(data, fname, "application/octet-stream")
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/backups/system/download":
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            name = (qs.get("name") or [None])[0] or ""
-            base = os.path.basename(name)
-            if not (SYSTEM_BACKUP_RE.match(base) or SANITIZED_RE.match(base)
-                    or UPLOADED_RE.match(base)):
-                self._send(400, {"ok": False, "error": "Invalid system backup name"})
-                return
-            fpath = os.path.join(SYSTEM_BACKUP_DIR, base)
-            if not os.path.isfile(fpath):
-                self._send(404, {"ok": False, "error": "System backup not found"})
-                return
-            # Everything that leaves the box is encrypted once a passphrase is
-            # set (sanitized exports are meant for sharing and stay plain).
-            pw = _bk.read_passphrase() if (_bk is not None and not SANITIZED_RE.match(base)) else None
-            if not pw:
-                self._send_file(fpath, base)
-                return
-            tmp = None
-            try:
-                integ = _bk.check_integrity("", base, fpath)
-                if integ["status"] == "damaged":
-                    self._send(409, {"ok": False, "error": "This backup is damaged (%s); not downloaded"
-                                                           % _bk.integrity_summary(integ)})
-                    return
-                tmp = _bk.encrypted_copy("", fpath, pw)
-                _bk.audit("", "download", who=(identity or {}).get("username", ""), client=_client_key(self),
-                          archive=base, encrypted=True)
-                self._send_file(tmp, base + ".gpg", content_type="application/pgp-encrypted",
-                                extra_headers={"X-Backup-SHA256": integ.get("sha256") or ""})
-            except Exception as exc:
-                print("[backup] encrypted download failed: %r" % exc, flush=True)
-                self._send(500, {"ok": False, "error": "Encrypting the download failed: %s" % exc})
-            finally:
-                if tmp:
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        pass
-
-        elif path == "/api/reservations":
-            self._send(200, build_reservations())
-
-        elif path == "/api/portforward":
-            self._send(200, build_portforward())
-
-        elif path == "/api/dmz":
-            self._send(200, build_dmz())
-
-        elif path == "/api/vlans":
-            self._send(200, build_vlans())
-
-        elif path in ("/api/interfaces", "/api/interfaces/policy", "/api/interfaces/vlans"):
-            self._send(*interfaces_get(path, self.path))
-
-        elif path == "/api/interfaces/ipv6-takeover":
-            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            self._send(*ipv6_takeover_api("job" if (q.get("job") or [""])[0] == "1" else None, {}, identity))
-
-        elif path == "/api/system/updates":
-            self._send(200, updates_snapshot())
-
-        elif path == "/api/logs/services":
-            self._send(200, {"ok": True, "sources": LOG_SOURCES})
-
-        elif path == "/api/logs/tail":
-            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            source = (query.get("source") or ["system"])[0]
-            try:
-                lines = int((query.get("lines") or ["200"])[0])
-            except ValueError:
-                lines = 200
-            priority = (query.get("priority") or [""])[0]
-            try:
-                self._send(200, tail_log(source, lines, priority))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path in ("/api/system/kea-config", "/api/system/unbound-config"):
-            kind = "kea" if path.endswith("kea-config") else "unbound"
-            try:
-                self._send(200, {"ok": True, **read_config(kind)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/dhcp-form":
-            try:
-                self._send(200, get_dhcp_form())
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/unbound-form":
-            try:
-                self._send(200, get_unbound_form())
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/themes":
-            self._send(200, list_themes())
-
-        elif path == "/health":
-            self._send(200, {"ok": True})
-        else:
-            self._send(404, {"ok": False, "error": "Not found"})
+        self._send(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self):
         path = self.path.split("?")[0]
