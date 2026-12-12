@@ -254,6 +254,7 @@ def t_api():
         api.OPENCODE_CONF = d + "/opencode.json"
         api.OPENCODE_LOCAL_CONF = d + "/opencode.local.json"
         api.AGENT_LOCAL_CONF_DROPIN = d + "/20-local-config.conf"
+        api.AGENT_KEYS_DIR = d + "/keys"     # never the host's /etc/tuxwall/agent/keys (root-only on a router)
         base = dict(DFLT, providers={"pkgp": {"name": "Pkg", "settings": {"baseURL": "http://127.0.0.1:1/v1"},
                                               "models": {"m": {"name": "m"}}}})
         open(api.OPENCODE_CONF, "w").write(json.dumps(base))
