@@ -566,8 +566,8 @@ def run_child(mode, target, cases_file, out_file):
                 before = set(threading.enumerate())
                 r = h.request(method, path, role=None if role == "anon" else role, origin=origin, body=body,
                               timeout=REQUEST_TIMEOUT)
+                dt = clock.real_mono() - t0          # the request itself, not the thread settle
                 settle(before)
-                dt = clock.real_mono() - t0
                 if dt > 2.0:
                     slow.append("%s %s %s %.1fs" % (role, method, path, dt))
                 rec = record(h.refresh(r), scratch)
