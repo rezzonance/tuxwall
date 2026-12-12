@@ -265,7 +265,7 @@ def install_sandbox():
 # its own fresh instance of them, as it had of the code when it lived in
 # api_server.py: state and test patches never leak from one copy to the next.
 # tools/api_server_usage.py --check: every module with a bind() is listed here.
-SPLIT_MODULES = ("sqm", "plugin_host", "deception", "community", "firewall", "crowdsec", "wireguard", "tripwire_api", "integrity", "ids", "dnsfilter")
+SPLIT_MODULES = ("sqm", "plugin_host", "deception", "community", "firewall", "crowdsec", "wireguard", "tripwire_api", "integrity", "ids", "dnsfilter", "bandwidth")
 
 
 def load_module(target=TARGET, name="api_server_harness", quiet=True):
@@ -363,7 +363,7 @@ class Harness:
         mod.CANARY_TOKEN_FILE = os.path.join(s, "canary-token")
         mod.AGENT_API_TOKEN_DIR = os.path.join(s, "agent")
         mod.AGENT_API_TOKEN_FILE = os.path.join(s, "agent", "api.token")
-        mod.BW_CLIENTS_FILE = os.path.join(s, "bw-clients.json")
+        mod._bwm.BW_CLIENTS_FILE = os.path.join(s, "bw-clients.json")
         sqm = mod._sqm                                   # Traffic Shaping (www/includes/sqm.py, 3.6.0 split)
         sqm.SQM_STATS_FILE = os.path.join(s, "sqm-stats.json")
         sqm.SQM_TESTS_FILE = os.path.join(s, "sqm-tests.json")

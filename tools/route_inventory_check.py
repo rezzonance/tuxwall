@@ -674,6 +674,8 @@ MUTANTS = (
      "def build_suricata(", "def build_suricata_gone("),
     ("dnsfilter: the RPZ view is gone", "/api/rpz", "dnsfilter.py",
      "def build_rpz(", "def build_rpz_gone("),
+    ("bandwidth: the history view is gone", "/api/bandwidth", "bandwidth.py",
+     "def bandwidth_history(", "def bandwidth_history_gone("),
 )
 
 

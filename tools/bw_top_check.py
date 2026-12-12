@@ -46,7 +46,7 @@ H = api_harness.Harness(name="api_server_bw_top")
 M = H.mod
 TMP = H.scratch
 P = os.path.join(TMP, "bw-clients.json")
-check(M.BW_CLIENTS_FILE == os.path.join(TMP, "bw-clients.json"), "harness: history file in the scratch dir")
+check(M._bwm.BW_CLIENTS_FILE == os.path.join(TMP, "bw-clients.json"), "harness: history file in the scratch dir")
 T0 = float((int(time.time()) // 3600) * 3600 - 90000)   # an hour boundary 25 h ago (NOW = T0 + 1 day = 1 h ago):
 #   relative to the real clock - the /api/bandwidth/top endpoint measures ranges from time.time() (a fixed date failed after 7 days)
 MAC_TV, MAC_PC, MAC_PH = "02:00:5e:10:00:01", "02:00:5e:10:00:02", "02:00:5e:10:00:03"
@@ -60,16 +60,16 @@ TARGETS = {IP_TV: {"hostname": "tv-livingroom", "mac": MAC_TV.upper()},
 def fresh(targets=TARGETS, now=T0):
     if os.path.exists(P):
         os.unlink(P)
-    u = M.ClientUsage(path=P)
+    u = M._bwm.ClientUsage(path=P)
     if targets is not None:
         u.set_targets(targets, now=now)
     return u
 
 
 # ── keys + feed ────────────────────────────────────────────────────────────
-check(M.ClientUsage.key_for("192.0.2.1", "AA:BB:CC:DD:EE:FF") == "aa:bb:cc:dd:ee:ff", "key: MAC lower-case")
-check(M.ClientUsage.key_for("192.0.2.1", "") == "ip:192.0.2.1", "key: no MAC -> ip:")
-check(M.ClientUsage.key_for("192.0.2.1", "00:01:02") == "ip:192.0.2.1", "key: a DUID / odd MAC -> ip:")
+check(M._bwm.ClientUsage.key_for("192.0.2.1", "AA:BB:CC:DD:EE:FF") == "aa:bb:cc:dd:ee:ff", "key: MAC lower-case")
+check(M._bwm.ClientUsage.key_for("192.0.2.1", "") == "ip:192.0.2.1", "key: no MAC -> ip:")
+check(M._bwm.ClientUsage.key_for("192.0.2.1", "00:01:02") == "ip:192.0.2.1", "key: a DUID / odd MAC -> ip:")
 u = fresh(targets=None)
 check(u.feed(T0, [(IP_TV, 1000, 10, 2.0)]) == 0 and not u.devs, "feed: dropped until the address map is set")
 u.set_targets(TARGETS, now=T0)
@@ -89,7 +89,7 @@ check("ip:192.0.2.99" in u.devs, "feed: an address outside the map is still coun
 check(u.since == T0 + 1 and u.dirty, "feed: since + dirty")
 
 # ── the monitor's deltas: resets / new leases / removed elements ───────────
-mon = M.ClientTrafficMonitor()
+mon = M._bwm.ClientTrafficMonitor()
 got = []
 mon.on_delta = lambda now, deltas: got.append((now, deltas))
 mon._tick(now=100.0, current={IP_TV: {"rx": 1000, "tx": 100}})
@@ -107,7 +107,7 @@ check(got == [], "monitor: re-added element starts a new baseline (no bogus delt
 mon.on_delta = lambda now, deltas: 1 / 0
 mon._tick(now=110.0, current={IP_TV: {"rx": 20, "tx": 2}, IP_PC: {"rx": 200001, "tx": 20}})
 check(mon.rates[IP_TV]["rx_rate"] == 5.0, "monitor: a failing feed does not break the monitor")
-check(M.get_client_traffic.__code__.co_names.count("_client_usage_feed") == 1, "monitor: wired to the history")
+check(M._bwm.get_client_traffic.__code__.co_names.count("_client_usage_feed") == 1, "monitor: wired to the history")
 
 # ── rollover + prune + bounds ──────────────────────────────────────────────
 u = fresh()
@@ -121,14 +121,14 @@ check(len(d["hour"]) == 26, "prune: hour buckets kept (7 d)")
 u.prune(now=T0 + 26 * 3600 + 8 * 86400)
 check(not u.devs and u.since is None, "prune: device silent for 7 days dropped")
 u = fresh()
-for i in range(M.BW_CLIENTS_MAX + 5):
+for i in range(M._bwm.BW_CLIENTS_MAX + 5):
     ip = "10.9.%d.%d" % (i // 200, i % 200 + 1)
     u.set_targets({ip: {"mac": "02:00:5e:20:%02x:%02x" % (i // 256, i % 256)}}, now=T0 + i)
     u.feed(T0 + i, [(ip, 100 + i, 1, 2.0)])
-check(len(u.devs) == M.BW_CLIENTS_MAX, "cap: at most BW_CLIENTS_MAX devices")
+check(len(u.devs) == M._bwm.BW_CLIENTS_MAX, "cap: at most BW_CLIENTS_MAX devices")
 check("02:00:5e:20:00:00" not in u.devs and "02:00:5e:20:00:44" in u.devs, "cap: the least recently active made room")
 u.prune(now=T0 + 120 + 700)
-check(len(u.devs) == M.BW_CLIENTS_MAX, "prune: devices with 5 min / hour data stay")
+check(len(u.devs) == M._bwm.BW_CLIENTS_MAX, "prune: devices with 5 min / hour data stay")
 u = fresh()
 u.feed(T0, [(IP_TV, 1, 1, 2.0)])
 u.devs[MAC_TV]["five"][T0 + 999999] = [1, 1, 1, 1]
@@ -204,7 +204,7 @@ check(all(len(r) == 5 for e in doc["devices"].values() for r in e["f"] + e["h"])
 real_time = M.time.time
 try:
     M.time.time = lambda: NOW + 60
-    u2 = M.ClientUsage(path=P)
+    u2 = M._bwm.ClientUsage(path=P)
 finally:
     M.time.time = real_time
 a = u.top("24h", "total", now=NOW + 60)
@@ -225,15 +225,15 @@ big = fresh(targets=None)
 big.ready = True
 import random  # noqa: E402
 rnd = random.Random(7)
-for i in range(M.BW_CLIENTS_MAX):
+for i in range(M._bwm.BW_CLIENTS_MAX):
     key = "02:00:5e:30:00:%02x" % i
     dd = big._dev(key, NOW)
     dd.update(ip="10.0.0.%d" % (i + 1), mac=key, host="device-%02d" % i, seen=NOW)
     heavy = i < 6
-    for k in range(M.BW_CLIENTS_FIVE):
+    for k in range(M._bwm.BW_CLIENTS_FIVE):
         dd["five"][int(NOW // 300) * 300 - k * 300] = [rnd.randint(10**8, 10**9) if heavy else rnd.randint(10**4, 10**7),
                                                        rnd.randint(10**6, 10**7), rnd.randint(10**6, 10**7), rnd.randint(10**3, 10**5)]
-    for k in range(M.BW_CLIENTS_HOURS):
+    for k in range(M._bwm.BW_CLIENTS_HOURS):
         dd["hour"][int(NOW // 3600) * 3600 - k * 3600] = [rnd.randint(10**9, 10**10) if heavy else rnd.randint(10**5, 10**8),
                                                           rnd.randint(10**6, 10**8), rnd.randint(10**6, 10**7), rnd.randint(10**3, 10**5)]
 big.since = NOW - 7 * 86400
@@ -263,20 +263,20 @@ for label, content in (("garbage", b"{not json"), ("list", b"[]"), ("version", b
                            MAC_TV: {"ip": "x;y", "mac": MAC_TV, "host": "", "seen": 1, "f": [], "h": []}}}).encode()),
                        ("bool", json.dumps({"v": 1, "unit": 1024, "f0": 300, "h0": 3600, "devices": {
                            MAC_TV: {"ip": IP_TV, "mac": MAC_TV, "host": "", "seen": True, "f": [], "h": []}}}).encode()),
-                       ("huge", b" " * (M.BW_CLIENTS_FILE_MAX + 10)), ("binary", b"\xff\xfe\x00")):
+                       ("huge", b" " * (M._bwm.BW_CLIENTS_FILE_MAX + 10)), ("binary", b"\xff\xfe\x00")):
     with open(P, "wb") as f:
         f.write(content)
-    c = M.ClientUsage(path=P)
+    c = M._bwm.ClientUsage(path=P)
     check(c.devs == {} and c.since is None, "load: %s file ignored" % label)
 os.unlink(P)
-check(M.ClientUsage(path=P).devs == {}, "load: missing file -> empty")
+check(M._bwm.ClientUsage(path=P).devs == {}, "load: missing file -> empty")
 # stale rows dropped on load
 u3 = fresh()
 u3.feed(T0, [(IP_TV, 5000, 5, 2.0)])
 u3.save(now=T0)
 try:
     M.time.time = lambda: T0 + 2 * 86400
-    u4 = M.ClientUsage(path=P)
+    u4 = M._bwm.ClientUsage(path=P)
 finally:
     M.time.time = real_time
 check(not u4.devs[MAC_TV]["five"] and len(u4.devs[MAC_TV]["hour"]) == 1, "load: 5 min rows older than 24 h dropped")
@@ -284,7 +284,7 @@ check(not u4.devs[MAC_TV]["five"] and len(u4.devs[MAC_TV]["hour"]) == 1, "load: 
 # ── device inventory merge ─────────────────────────────────────────────────
 real_state = M._devices_state
 try:
-    M._BW_DEVIDX.update(at=0.0, idx=None)
+    M._bwm._BW_DEVIDX.update(at=0.0, idx=None)
     M._devices_state = lambda: ([
         {"id": "m1", "name": "TV", "name_source": "user", "mac": MAC_TV.upper(), "type": "tv", "zone": "lan",
          "zone_name": "LAN", "vendor": "Example TV", "current_ips": [IP_TV], "ips": [IP_TV],
@@ -293,21 +293,21 @@ try:
         {"id": "m2", "name": "Old holder", "mac": "02:00:5e:99:00:01", "ips": [IP_PC], "current_ips": []},
         {"id": "m3", "name": "PC", "mac": MAC_PC, "current_ips": [IP_PC], "ips": [IP_PC]},
         "junk"], [], 0, True)
-    ix = M._bw_device_index(now=1000.0)
+    ix = M._bwm._bw_device_index(now=1000.0)
     check(ix["mac"][MAC_TV]["id"] == "m1" and ix["mac"][MAC_TV]["dests"] == ["a.example", "203.0.113.2", "c.example"],
           "inventory: by MAC (lower-case), top 3 destinations (name, else address)")
     check(ix["ip"][IP_PC]["id"] == "m3", "inventory: the current holder claims an address first")
     M._devices_state = lambda: (_ for _ in ()).throw(RuntimeError("x"))
-    check(M._bw_device_index(now=1010.0) is ix, "inventory: cached for 30 s")
-    check(M._bw_device_index(now=2000.0) == {"mac": {}, "ip": {}}, "inventory: unreadable -> empty, no exception")
+    check(M._bwm._bw_device_index(now=1010.0) is ix, "inventory: cached for 30 s")
+    check(M._bwm._bw_device_index(now=2000.0) == {"mac": {}, "ip": {}}, "inventory: unreadable -> empty, no exception")
 finally:
     M._devices_state = real_state
-    M._BW_DEVIDX.update(at=0.0, idx=None)
+    M._bwm._BW_DEVIDX.update(at=0.0, idx=None)
 
 # ── client targets: active leases + fresh WireGuard peers ──────────────────
-real_bl, real_arp, real_wg, real_own = M.build_leases, M.arp_online, M._devices_wg_peers, M._host_ipv4_addrs
+real_bl, real_arp, real_wg, real_own = M.build_leases, M.arp_online, M._devices_wg_peers, M._bwm._host_ipv4_addrs
 try:
-    M._host_ipv4_addrs = lambda: {"192.0.2.1"}
+    M._bwm._host_ipv4_addrs = lambda: {"192.0.2.1"}
     M.build_leases = lambda: {"ok": True, "leases": [
         {"ip": "192.0.2.1", "hostname": "router", "mac": "00:00:5e:00:53:01"},
         {"ip": IP_TV, "hostname": "tv", "mac": MAC_TV}, {"ip": IP_PC, "hostname": "pc", "mac": MAC_PC},
@@ -317,16 +317,16 @@ try:
         {"name": "laptop", "allowed_ips": [IP_VPN + "/32", "10.50.0.0/24"], "last_handshake": 10_000},
         {"name": "stale", "allowed_ips": ["198.51.100.8/32"], "last_handshake": 1},
         "junk"]
-    tg = M._bw_client_targets(now=10_060)
+    tg = M._bwm._bw_client_targets(now=10_060)
     check(sorted(tg) == sorted([IP_TV, IP_VPN]), "targets: online leases + fresh VPN /32 peers only, never the router %s" % sorted(tg))
     check(tg[IP_VPN]["hostname"] == "laptop" and tg[IP_VPN]["mac"] == "", "targets: VPN peer named like the peer")
 finally:
-    M.build_leases, M.arp_online, M._devices_wg_peers, M._host_ipv4_addrs = real_bl, real_arp, real_wg, real_own
+    M.build_leases, M.arp_online, M._devices_wg_peers, M._bwm._host_ipv4_addrs = real_bl, real_arp, real_wg, real_own
 
 # ── endpoint ───────────────────────────────────────────────────────────────
 r = H.request("GET", "/api/bandwidth/top?range=24h&dir=down")
 check(r.status == 401, "endpoint: 401 without a session")
-M._CLIENT_USAGE = u
+M._bwm._CLIENT_USAGE = u
 r = H.request("GET", "/api/bandwidth/top?range=7d&dir=total", role="viewer")
 check(r.status == 200 and r.json.get("ok") and r.json["range"] == "7d" and r.json["dir"] == "total",
       "endpoint: viewer 200 (%s)" % r.status)

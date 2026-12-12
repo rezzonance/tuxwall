@@ -54,7 +54,7 @@ NOW = UPD + 120
 
 # ── vnstat parser ──────────────────────────────────────────────────────────
 doc = json.load(open(FIX))
-data = M._vnstat_parse(doc)
+data = M._bwm._vnstat_parse(doc)
 check(sorted(data) == ["eth0", "eth1", "eth2"], "vnstat: valid names only (%s)" % sorted(data))
 check(len(data["eth0"]["five"]) == 300 and len(data["eth0"]["hour"]) == 90 and len(data["eth0"]["day"]) == 62,
       "vnstat: eth0 five/hour/day row counts")
@@ -63,22 +63,22 @@ check(data["eth2"]["five"] == [(UPD - 600, 3000000, 300000)], "vnstat: negative 
 check(all(a[0] < b[0] for a, b in zip(data["eth0"]["five"], data["eth0"]["five"][1:])), "vnstat: rows sorted by time")
 for bad in ([], "x", {"interfaces": "x"}):
     try:
-        r = M._vnstat_parse(bad)
+        r = M._bwm._vnstat_parse(bad)
         check(isinstance(r, dict) and not r, "vnstat: odd document -> empty (%r)" % (bad,))
     except ValueError:
         check(not isinstance(bad, dict), "vnstat: non-object -> ValueError")
 
 # rates
-r = M._vnstat_rates([(1000, 3750000, 375000)], 300, 0, None)
+r = M._bwm._vnstat_rates([(1000, 3750000, 375000)], 300, 0, None)
 check(r == [[1000, 300, 100000, 10000]], "rates: bytes per 5 min -> bit/s %s" % r)
-r = M._vnstat_rates([(1000, 750000, 0)], 300, 0, 1060)
+r = M._bwm._vnstat_rates([(1000, 750000, 0)], 300, 0, 1060)
 check(r == [[1000, 60, 100000, 0]], "rates: the newest row is divided by the time up to vnstat's update %s" % r)
-check(M._vnstat_rates([(1000, 5, 5)], 300, 0, 1000) == [], "rates: a row starting at the update is skipped")
-check(M._vnstat_rates([(1000, 5, 5), (1300, 5, 5)], 300, 1300, None) == [[1300, 300, 0, 0]], "rates: since filter")
-check(M._vnstat_rates([(1000, 5, 5), (1300, 5, 5)], 300, 0, None, until=1500) == [[1000, 300, 0, 0]], "rates: until filter")
+check(M._bwm._vnstat_rates([(1000, 5, 5)], 300, 0, 1000) == [], "rates: a row starting at the update is skipped")
+check(M._bwm._vnstat_rates([(1000, 5, 5), (1300, 5, 5)], 300, 1300, None) == [[1300, 300, 0, 0]], "rates: since filter")
+check(M._bwm._vnstat_rates([(1000, 5, 5), (1300, 5, 5)], 300, 0, None, until=1500) == [[1000, 300, 0, 0]], "rates: until filter")
 
 # ranges
-out = M.bandwidth_history_from(data, "24h", NOW, {}, ["eth0", "eth1", "eth2", "wg0", "bad;x"])
+out = M._bwm.bandwidth_history_from(data, "24h", NOW, {}, ["eth0", "eth1", "eth2", "wg0", "bad;x"])
 by = {i["name"]: i for i in out["interfaces"]}
 check(out["range"] == "24h" and out["step"] == 300 and out["span"] == 86400, "24h: range/step/span")
 e0 = by["eth0"]["points"]
@@ -86,7 +86,7 @@ check(len(e0) == 288 and all(p[1] == 300 for p in e0) and e0[0][0] + 300 > NOW -
 check(abs(by["eth0"]["rx_bytes"] - sum(r[1] for r in data["eth0"]["five"] if r[0] + 300 > NOW - 86400)) < 288 * 40,
       "24h: rx total = vnstat bytes in the range")
 check(out["missing"] == ["wg0"], "24h: interfaces without vnstat history listed, invalid names dropped (%s)" % out["missing"])
-out7 = M.bandwidth_history_from(data, "7d", NOW, {}, [])
+out7 = M._bwm.bandwidth_history_from(data, "7d", NOW, {}, [])
 p7 = {i["name"]: i for i in out7["interfaces"]}["eth0"]["points"]
 hours = [p for p in p7 if p[1] == 3600]
 check(len(hours) == 90, "7d: all hourly rows (%d)" % len(hours))
@@ -95,20 +95,20 @@ check(early and all(p[0] + p[1] <= hours[0][0] for p in early), "7d: daily rows 
 check(all(a[0] + a[1] <= b[0] for a, b in zip(p7, p7[1:])), "7d: no overlapping points")
 check(any(p[1] < 86400 for p in early), "7d: the partial day before the hourly rows is filled from the day total")
 check(p7[0][0] + p7[0][1] > NOW - 7 * 86400, "7d: starts within the range")
-o30 = M.bandwidth_history_from(data, "30d", NOW, {}, [])
+o30 = M._bwm.bandwidth_history_from(data, "30d", NOW, {}, [])
 p30 = {i["name"]: i for i in o30["interfaces"]}["eth0"]["points"]
 check(29 <= len(p30) <= 31 and all(p[1] <= 86400 for p in p30), "30d: daily points (%d)" % len(p30))
 ring = {"eth0": [[NOW - 600 + 10 * k, 10, 8000000, 800000] for k in range(60)], "wg0": [[NOW - 100, 10, 80, 8]]}
-o1 = M.bandwidth_history_from(data, "1h", NOW, ring, ["eth0", "wg0"])
+o1 = M._bwm.bandwidth_history_from(data, "1h", NOW, ring, ["eth0", "wg0"])
 b1 = {i["name"]: i for i in o1["interfaces"]}
 pts = b1["eth0"]["points"]
 check(pts[-60:] == ring["eth0"], "1h: the 10 s ring is used as is")
 check(pts[0][1] == 300 and all(p[0] + p[1] <= NOW - 600 for p in pts[:-60]), "1h: 5-minute rows only before the ring")
 check(pts[0][0] + pts[0][1] > NOW - 3600, "1h: nothing older than an hour")
 check("wg0" in b1 and o1["missing"] == [], "1h: ring-only interfaces (not in vnstat) still shown")
-o_bad = M.bandwidth_history_from(data, "1y; rm", NOW, {}, [])
+o_bad = M._bwm.bandwidth_history_from(data, "1y; rm", NOW, {}, [])
 check(o_bad["range"] == "24h", "range: unknown -> 24h")
-check(M.bandwidth_history_from(None, "7d", NOW, {}, ["eth0"])["missing"] == ["eth0"], "no vnstat data: all missing")
+check(M._bwm.bandwidth_history_from(None, "7d", NOW, {}, ["eth0"])["missing"] == ["eth0"], "no vnstat data: all missing")
 
 # _vnstat_data: missing binary, failure, timeout, cache, argv
 calls = []
@@ -126,35 +126,35 @@ def run_ok(args, **k):
 
 
 def reset():
-    M._VNSTAT_CACHE.update(at=0.0, data=None, error="")
+    M._bwm._VNSTAT_CACHE.update(at=0.0, data=None, error="")
 
 
 try:
     M.shutil.which = lambda n: None
     reset()
-    d, err = M._vnstat_data()
+    d, err = M._bwm._vnstat_data()
     check(d is None and "not installed" in err, "vnstat missing -> hint")
     M.shutil.which = lambda n: "/usr/bin/vnstat"
     M.subprocess.run = run_ok
     reset()
-    d, err = M._vnstat_data()
+    d, err = M._bwm._vnstat_data()
     check(d and "eth0" in d and err == "", "vnstat ok")
-    check(calls == [(["vnstat", "--json"], M.VNSTAT_TIMEOUT)], "vnstat: fixed argv + timeout %s" % calls)
-    M._vnstat_data()
+    check(calls == [(["vnstat", "--json"], M._bwm.VNSTAT_TIMEOUT)], "vnstat: fixed argv + timeout %s" % calls)
+    M._bwm._vnstat_data()
     check(len(calls) == 1, "vnstat: cached for VNSTAT_TTL")
     M.subprocess.run = lambda a, **k: P(1, "", "Error: database not found")
     reset()
-    d, err = M._vnstat_data()
+    d, err = M._bwm._vnstat_data()
     check(d is None and "database" in err, "vnstat failing -> error text")
 
     def to(a, **k):
         raise subprocess.TimeoutExpired(a, 8)
     M.subprocess.run = to
     reset()
-    check(M._vnstat_data() == (None, "vnstat did not answer in time"), "vnstat timeout")
+    check(M._bwm._vnstat_data() == (None, "vnstat did not answer in time"), "vnstat timeout")
     M.subprocess.run = lambda a, **k: P(0, "{not json")
     reset()
-    d, err = M._vnstat_data()
+    d, err = M._bwm._vnstat_data()
     check(d is None and "unreadable" in err, "vnstat garbage output")
 finally:
     M.shutil.which, M.subprocess.run = real_which, real_run
@@ -384,7 +384,7 @@ def rebased(o, delta):
 
 
 doc = rebased(doc, (int(time.time()) // 300) * 300 - UPD)
-M._VNSTAT_CACHE.update(at=0.0, data=None, error="")
+M._bwm._VNSTAT_CACHE.update(at=0.0, data=None, error="")
 M.shutil.which = lambda n: "/usr/bin/vnstat"          # CI runners have no vnstat; run_ok answers with the fixture
 r = H.request("GET", "/api/bandwidth/history?range=24h", role="admin")
 check(r.status == 200 and r.json["available"] and {i["name"] for i in r.json["interfaces"]} >= {"eth0", "eth1"},
