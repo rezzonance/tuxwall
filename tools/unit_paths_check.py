@@ -117,7 +117,7 @@ WRITES = [
     ("api opencode.local.json + .bak (mkstemp in dir)", "api:OPENCODE_LOCAL_CONF"),
     ("api agent keys", "dir:api:AGENT_KEYS_DIR"),
     ("api baselines.json", "api:BASELINES_FILE"),
-    ("api sqm.conf", "api:SQM_CONF"),
+    ("api sqm.conf", "sqm.SQM_CONF"),
     ("api router-dns.conf + .bak", "api:UNBOUND_ROUTER_CONF"),
     ("api log-local-actions.conf", "api:UNBOUND_LOCAL_ACTIONS_CONF"),
     ("api rsyslog drop rule (best-effort self-heal; the postinst installs it)", "api:UNBOUND_RSYSLOG_RULE"),

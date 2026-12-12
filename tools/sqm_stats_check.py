@@ -57,9 +57,10 @@ def check(cond, name):
 
 H = api_harness.Harness(name="api_server_sqm_stats")
 M = H.mod
+S = M._sqm          # Traffic Shaping lives in www/includes/sqm.py (3.6.0 split)
 TMP = H.scratch
 FIX = os.path.join(ROOT, "tools", "fixtures")
-check(M.SQM_STATS_FILE == os.path.join(TMP, "sqm-stats.json") and M.SQM_TESTS_FILE == os.path.join(TMP, "sqm-tests.json"),
+check(S.SQM_STATS_FILE == os.path.join(TMP, "sqm-stats.json") and S.SQM_TESTS_FILE == os.path.join(TMP, "sqm-tests.json"),
       "harness: state files in the scratch dir")
 
 
@@ -73,8 +74,8 @@ snaps = {}
 for side, opts_want in (("egress", {"bandwidth": 271_000_000, "flowmode": "dual-srchost", "ack_filter": "enabled"}),
                         ("ingress", {"bandwidth": 2_155_000_000, "flowmode": "dual-dsthost", "ack_filter": "disabled"})):
     arr = json.loads(fixture("cake-%s.json" % side))
-    j = M.sqm_cake_from_json(next(q for q in arr if q.get("kind") == "cake"))
-    t = M.sqm_cake_from_text(fixture("cake-%s.txt" % side))
+    j = S.sqm_cake_from_json(next(q for q in arr if q.get("kind") == "cake"))
+    t = S.sqm_cake_from_text(fixture("cake-%s.txt" % side))
     snaps[side] = j
     check(j and t and j["options"] == t["options"], "%s: JSON options == text options" % side)
     o = j["options"]
@@ -96,29 +97,29 @@ check(snaps["egress"]["tins"][1]["ack"] > 0 and snaps["ingress"]["tins"][1]["dro
 one = {"kind": "cake", "handle": "1:", "root": True, "options": {"bandwidth": 0, "diffserv": "besteffort"},
        "tins": [{"sent_bytes": 5, "sent_packets": 1, "drops": 0, "ecn_mark": 2, "ack_drops": 0, "avg_delay_us": 3,
                  "peak_delay_us": 9, "backlog_bytes": 0, "sparse_flows": 1, "bulk_flows": 0, "unresponsive_flows": 0}]}
-s1 = M.sqm_cake_from_json(one)
+s1 = S.sqm_cake_from_json(one)
 check(s1["options"]["bandwidth"] is None and [x["name"] for x in s1["tins"]] == ["Best Effort"] and s1["tins"][0]["marks"] == 2,
       "one-tin besteffort, unlimited bandwidth")
-s4 = M.sqm_cake_from_json(dict(one, options={"diffserv": "diffserv8"}, tins=one["tins"] * 8))
+s4 = S.sqm_cake_from_json(dict(one, options={"diffserv": "diffserv8"}, tins=one["tins"] * 8))
 check([x["name"] for x in s4["tins"]] == ["Tin %d" % i for i in range(8)], "diffserv8: generic tin names")
-check(M.sqm_cake_from_json(dict(one, tins=None))["tins"] is None, "JSON without per-tin data -> tins None (text fallback)")
-check(M.sqm_cake_from_json({"kind": "fq_codel"}) is None and M.sqm_cake_from_json("x") is None, "not CAKE -> None")
-check(M.sqm_cake_from_text("qdisc fq_codel 0: root refcnt 2 limit 10240p\n Sent 1 bytes 1 pkt (dropped 0, overlimits 0)") is None,
+check(S.sqm_cake_from_json(dict(one, tins=None))["tins"] is None, "JSON without per-tin data -> tins None (text fallback)")
+check(S.sqm_cake_from_json({"kind": "fq_codel"}) is None and S.sqm_cake_from_json("x") is None, "not CAKE -> None")
+check(S.sqm_cake_from_text("qdisc fq_codel 0: root refcnt 2 limit 10240p\n Sent 1 bytes 1 pkt (dropped 0, overlimits 0)") is None,
       "text: no CAKE -> None")
-bare = M.sqm_cake_from_text("qdisc cake 8001: root refcnt 2 bandwidth unlimited besteffort triple-isolate nonat wash "
+bare = S.sqm_cake_from_text("qdisc cake 8001: root refcnt 2 bandwidth unlimited besteffort triple-isolate nonat wash "
                             "ack-filter-aggressive no-split-gso rtt 20ms raw\n Sent 10 bytes 2 pkt (dropped 1, overlimits 0)")
 check(bare and bare["tins"] == [] and bare["drops"] == 1 and bare["options"]["ack_filter"] == "aggressive"
       and bare["options"]["raw"] and bare["options"]["rtt_us"] == 20000 and bare["options"]["flowmode"] == "triple-isolate"
       and bare["options"]["wash"] and not bare["options"]["split_gso"], "text: header only (no table) %s" % bare)
 ing_txt = fixture("cake-ingress.txt").replace("                   Bulk  Best Effort        Voice", "  x")
-check([x["name"] for x in M.sqm_cake_from_text(ing_txt)["tins"]] == ["Bulk", "Best Effort", "Voice"],
+check([x["name"] for x in S.sqm_cake_from_text(ing_txt)["tins"]] == ["Bulk", "Best Effort", "Voice"],
       "text: unreadable header -> names by diffserv mode")
-check(M._sqm_unit("16937Kbit", M._SQM_RATE_UNITS) == 16_937_000 and M._sqm_unit("2.25ms", M._SQM_TIME_UNITS) == 2250
-      and M._sqm_unit("12Kb", M._SQM_SIZE_UNITS) == 12288 and M._sqm_unit("bogus", M._SQM_TIME_UNITS) == 0
-      and M._sqm_unit("5parsecs", M._SQM_TIME_UNITS) == 0, "units")
+check(S._sqm_unit("16937Kbit", S._SQM_RATE_UNITS) == 16_937_000 and S._sqm_unit("2.25ms", S._SQM_TIME_UNITS) == 2250
+      and S._sqm_unit("12Kb", S._SQM_SIZE_UNITS) == 12288 and S._sqm_unit("bogus", S._SQM_TIME_UNITS) == 0
+      and S._sqm_unit("5parsecs", S._SQM_TIME_UNITS) == 0, "units")
 
 # sqm_read_cake: which tc output it takes
-real_tc = M._sqm_tc
+real_tc = S._sqm_tc
 calls = []
 
 
@@ -130,27 +131,27 @@ def fake_tc(outputs):
 
 
 try:
-    M._sqm_tc = fake_tc({"json": fixture("cake-egress.json"), "text": "x"})
-    r = M.sqm_read_cake("enp5s0")
+    S._sqm_tc = fake_tc({"json": fixture("cake-egress.json"), "text": "x"})
+    r = S.sqm_read_cake("enp5s0")
     check(r and r["options"]["bandwidth"] == 271_000_000 and calls == ["-s -j qdisc show dev enp5s0"], "read: JSON only")
     calls.clear()
     nojs = json.loads(fixture("cake-egress.json"))
     for q in nojs:
         q.pop("tins", None)
-    M._sqm_tc = fake_tc({"json": json.dumps(nojs), "text": fixture("cake-egress.txt")})
-    r = M.sqm_read_cake("enp5s0")
+    S._sqm_tc = fake_tc({"json": json.dumps(nojs), "text": fixture("cake-egress.txt")})
+    r = S.sqm_read_cake("enp5s0")
     check(r and len(r["tins"]) == 3 and len(calls) == 2, "read: CAKE JSON without tins -> text parser")
-    M._sqm_tc = fake_tc({"json": "not json", "text": fixture("cake-ingress.txt")})
-    check(M.sqm_read_cake("ifb4wan")["options"]["bandwidth"] == 2_155_000_000, "read: no JSON support -> text parser")
-    M._sqm_tc = fake_tc({"json": '[{"kind":"fq_codel","handle":"0:","root":true}]', "text": fixture("cake-egress.txt")})
-    check(M.sqm_read_cake("eth0") is None, "read: SQM off (no CAKE root) -> None")
-    M._sqm_tc = fake_tc({"json": None, "text": None})
-    check(M.sqm_read_cake("eth0") is None, "read: tc fails / device gone -> None")
+    S._sqm_tc = fake_tc({"json": "not json", "text": fixture("cake-ingress.txt")})
+    check(S.sqm_read_cake("ifb4wan")["options"]["bandwidth"] == 2_155_000_000, "read: no JSON support -> text parser")
+    S._sqm_tc = fake_tc({"json": '[{"kind":"fq_codel","handle":"0:","root":true}]', "text": fixture("cake-egress.txt")})
+    check(S.sqm_read_cake("eth0") is None, "read: SQM off (no CAKE root) -> None")
+    S._sqm_tc = fake_tc({"json": None, "text": None})
+    check(S.sqm_read_cake("eth0") is None, "read: tc fails / device gone -> None")
     calls.clear()
-    check(M.sqm_read_cake("eth0; rm -rf /") is None and M.sqm_read_cake("") is None and not calls,
+    check(S.sqm_read_cake("eth0; rm -rf /") is None and S.sqm_read_cake("") is None and not calls,
           "read: bad device names never reach tc")
 finally:
-    M._sqm_tc = real_tc
+    S._sqm_tc = real_tc
 r = H.request("GET", "/api/status")      # (warm the harness; unrelated)
 
 
@@ -168,13 +169,13 @@ def snap(handle="800b:", n=3, scale=1, delays=(10, 400, 20), **over):
 
 
 T0 = 1796497200.0                      # an hour boundary
-P = M.SQM_STATS_FILE
+P = S.SQM_STATS_FILE
 
 
 def fresh():
     if os.path.exists(P):
         os.unlink(P)
-    return M.SqmStats(path=P)
+    return S.SqmStats(path=P)
 
 
 st = fresh()
@@ -218,8 +219,8 @@ st.tick(T0, {"down": snap(scale=0), "up": snap(scale=0)}, (0, 0), None)
 for i in range(1, 26 * 360 + 1):
     st.tick(T0 + i * 10, {"down": snap(scale=i), "up": snap(scale=i)}, (i * 125_000, i * 12_500),
             dict(LAT, ts=T0 + i * 10, avg_ms=10.0 + (i % 6)))
-check(len(st.live) == M.SQM_STATS_LIVE_N, "memory: 1 h of 10 s rows (%d)" % len(st.live))
-check(len(st.mins) <= M.SQM_STATS_MIN_N + 1 and min(st.mins) >= T0 + 26 * 3600 - 60 * (M.SQM_STATS_MIN_N + 1),
+check(len(st.live) == S.SQM_STATS_LIVE_N, "memory: 1 h of 10 s rows (%d)" % len(st.live))
+check(len(st.mins) <= S.SQM_STATS_MIN_N + 1 and min(st.mins) >= T0 + 26 * 3600 - 60 * (S.SQM_STATS_MIN_N + 1),
       "memory: 24 h of 1 min rows (%d)" % len(st.mins))
 m = st.mins[T0 + 3 * 3600]
 check(m[0] == T0 + 3 * 3600 and m[1] == 60 and m[8][0] == [6 * 1000, 6 * 2000, 6 * 3000] and m[8][2] == 18,
@@ -246,14 +247,14 @@ mode = stat.S_IMODE(os.stat(P).st_mode)
 size = os.path.getsize(P)
 check(mode == 0o600, "save: 0600 (%o)" % mode)
 check(not [f for f in os.listdir(TMP) if f.startswith(".sqm-stats")], "save: atomic (no temp file left)")
-check(size <= M.SQM_STATS_FILE_MAX, "save: %d bytes for 24 h (<= %d)" % (size, M.SQM_STATS_FILE_MAX))
+check(size <= S.SQM_STATS_FILE_MAX, "save: %d bytes for 24 h (<= %d)" % (size, S.SQM_STATS_FILE_MAX))
 real_time = M.time.time
 M.time.time = lambda: now + 30
 try:
-    st2 = M.SqmStats(path=P)
+    st2 = S.SqmStats(path=P)
 finally:
     M.time.time = real_time
-check(len(st2.mins) >= M.SQM_STATS_MIN_N - 1 and st2.meta["tins"]["down"] == ["T0", "T1", "T2"], "load: minutes + tin names back")
+check(len(st2.mins) >= S.SQM_STATS_MIN_N - 1 and st2.meta["tins"]["down"] == ["T0", "T1", "T2"], "load: minutes + tin names back")
 a, b2 = st._minute_rows()[-10], st2.mins[st._minute_rows()[-10][0]]
 check(b2[8][0] == [-(-x // 1024) * 1024 for x in a[8][0]] and b2[8][2:5] == a[8][2:5] and b2[8][5:7] == a[8][5:7]
       and b2[2] == a[2] // 1000 * 1000 and b2[8][1] is None, "load: values round-trip (KiB / kbit/s units)")
@@ -267,13 +268,13 @@ for i in range(1, 24 * 360 + 1):
     s_ = snap(scale=i * big // 1000, delays=(12345, 54321, 9999))
     busy.tick(T0 + i * 10, {"down": s_, "up": s_}, (i * 3 * 10 ** 9, i * 4 * 10 ** 8), dict(LAT, ts=T0 + i * 10, avg_ms=123.4))
 busy.save(now=T0 + 24 * 3600)
-check(os.path.getsize(P) <= M.SQM_STATS_FILE_MAX, "save: busy day %d bytes <= cap" % os.path.getsize(P))
-M.SQM_STATS_FILE_MAX, cap = 20_000, M.SQM_STATS_FILE_MAX
+check(os.path.getsize(P) <= S.SQM_STATS_FILE_MAX, "save: busy day %d bytes <= cap" % os.path.getsize(P))
+S.SQM_STATS_FILE_MAX, cap = 20_000, S.SQM_STATS_FILE_MAX
 busy.dirty = True
 busy.save(now=T0 + 24 * 3600)
-M.SQM_STATS_FILE_MAX = cap
+S.SQM_STATS_FILE_MAX = cap
 doc = json.load(open(P))
-check(os.path.getsize(P) <= 20_000 and doc["rows"] and doc["rows"][-1][0] == M.SQM_STATS_MIN_N - 1,
+check(os.path.getsize(P) <= 20_000 and doc["rows"] and doc["rows"][-1][0] == S.SQM_STATS_MIN_N - 1,
       "save: over the cap -> the oldest minutes go first, the newest stay")
 for name, body in (("garbage", b"\x00\xffnot json"), ("foreign", b'{"v": 2, "step": 60}'), ("list", b"[1, 2]"),
                    ("bad row", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {}, "rows": [[1, 2]]}).encode()),
@@ -282,60 +283,60 @@ for name, body in (("garbage", b"\x00\xffnot json"), ("foreign", b'{"v": 2, "ste
                    ("bad tins", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {"sideways": []}, "rows": []}).encode()),
                    ("negative", json.dumps({"v": 1, "step": 60, "base": 60, "tins": {},
                                             "rows": [[1, -5, 3, None, None, None, None, None, None]]}).encode()),
-                   ("oversized", b" " * (M.SQM_STATS_READ_MAX + 10))):
+                   ("oversized", b" " * (S.SQM_STATS_READ_MAX + 10))):
     with open(P, "wb") as f:
         f.write(body)
-    s3 = M.SqmStats(path=P)
+    s3 = S.SqmStats(path=P)
     check(not s3.mins and s3.load() is False, "load: %s file ignored" % name)
 old = {"v": 1, "step": 60, "base": 60, "tins": {}, "rows": [[0, 1, 1, None, None, None, None, None, None]]}
 with open(P, "w") as f:
     json.dump(old, f)
-check(not M.SqmStats(path=P).mins, "load: rows older than 24 h dropped")
+check(not S.SqmStats(path=P).mins, "load: rows older than 24 h dropped")
 os.unlink(P)
-check(M.SqmStats(path=P).load() is False, "load: missing file is fine")
+check(S.SqmStats(path=P).load() is False, "load: missing file is fine")
 src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
 check("start_sqm_stats()" in src.split("def main():")[1], "main starts the collector")
 check("_SQM_STATS.save()" in src.split("def _self_restart")[1].split("\ndef ")[0], "reload saves the history first")
-loop = src.split("def _sqm_stats_loop")[1].split("\ndef ")[0]
+loop = open(os.path.join(ROOT, "www", "includes", "sqm.py")).read().split("def _sqm_stats_loop")[1].split("\ndef ")[0]
 check("last_err > 3600" in loop and "SQM_STATS_SAVE_EVERY" in loop, "loop: errors rate-limited, saves every 2 min")
 
 # ── bufferbloat maths ──────────────────────────────────────────────────────
 for added, g in ((0, "A+"), (4.9, "A+"), (5, "A"), (29.9, "A"), (30, "B"), (59.9, "B"), (60, "C"), (199.9, "C"),
                  (200, "D"), (399.9, "D"), (400, "F"), (5000, "F"), (None, None)):
-    check(M.sqm_grade(added) == g, "grade %s -> %s (got %s)" % (added, g, M.sqm_grade(added)))
-check(M.sqm_parse_ping_line("[1733412345.123456] 64 bytes from 192.0.2.1: icmp_seq=1 ttl=57 time=11.2 ms")
+    check(S.sqm_grade(added) == g, "grade %s -> %s (got %s)" % (added, g, S.sqm_grade(added)))
+check(S.sqm_parse_ping_line("[1733412345.123456] 64 bytes from 192.0.2.1: icmp_seq=1 ttl=57 time=11.2 ms")
       == (1733412345.123456, 11.2), "ping: reply line")
-check(M.sqm_parse_ping_line("[1733412346.5] no answer yet for icmp_seq=2") == (1733412346.5, None), "ping: -O lost line")
-check(M.sqm_parse_ping_line("[1.0] 64 bytes from x: icmp_seq=3 ttl=1 time<1 ms") == (1.0, 1.0), "ping: time<1")
-check(M.sqm_parse_ping_line("PING 192.0.2.1 56(84) bytes") is None and M.sqm_parse_ping_line(None) is None, "ping: other lines")
-ls = M._sqm_lat_stats([10, 11, 12, 13, 100, None])
+check(S.sqm_parse_ping_line("[1733412346.5] no answer yet for icmp_seq=2") == (1733412346.5, None), "ping: -O lost line")
+check(S.sqm_parse_ping_line("[1.0] 64 bytes from x: icmp_seq=3 ttl=1 time<1 ms") == (1.0, 1.0), "ping: time<1")
+check(S.sqm_parse_ping_line("PING 192.0.2.1 56(84) bytes") is None and S.sqm_parse_ping_line(None) is None, "ping: other lines")
+ls = S._sqm_lat_stats([10, 11, 12, 13, 100, None])
 check(ls == {"n": 5, "median": 12, "p95": 82.6, "loss": 16.7}, "latency stats: median / p95 / loss %s" % ls)
-check(M._sqm_lat_stats([1, None])["median"] is None, "latency stats: < 3 replies -> no figure")
+check(S._sqm_lat_stats([1, None])["median"] is None, "latency stats: < 3 replies -> no figure")
 marks = {"ping": [100, 101], "download": [102, 112], "upload": [113, 123]}
-w, how = M.sqm_bloat_windows(marks, None, (100, 125))
+w, how = S.sqm_bloat_windows(marks, None, (100, 125))
 check(how == "progress" and w == {"down": (102, 112), "up": (113, 123)}, "windows: from progress events %s" % w)
 rates = [(100 + i * 0.5, (8e8 if 104 <= 100 + i * 0.5 <= 112 else 1e5), (2e8 if 114 <= 100 + i * 0.5 <= 122 else 1e5))
          for i in range(51)]
-w, how = M.sqm_bloat_windows({}, rates, (100, 125))
+w, how = S.sqm_bloat_windows({}, rates, (100, 125))
 check(how == "throughput" and abs(w["down"][0] - 103.5) < 0.01 and w["down"][1] == 112 and w["up"][1] == 122,
       "windows: from WAN throughput %s" % w)
-w, how = M.sqm_bloat_windows({}, [], (100, 200))
+w, how = S.sqm_bloat_windows({}, [], (100, 200))
 check(how == "time" and w == {"down": (115, 155), "up": (160, 200)}, "windows: fixed fractions as the last resort %s" % w)
 samples = [(90 + i * 0.25, 10.0 + (i % 3) * 0.5) for i in range(20)]          # idle 90..95
 samples += [(102 + i * 0.25, 40.0 + (i % 4)) for i in range(40)]              # download
 samples += [(113 + i * 0.25, 90.0 + (i % 5)) for i in range(40)]              # upload
 samples += [(114.1, None)]
-bb = M.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125))
+bb = S.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125))
 check(bb["idle"]["median"] == 10.5 and bb["down"]["median"] == 41.5 and bb["up"]["median"] == 92.0,
       "bufferbloat: medians idle / down / up %s" % ({k: bb[k]["median"] for k in ("idle", "down", "up")},))
 check(bb["added_down"] == 31.0 and bb["added_up"] == 81.5 and bb["added_ms"] == 81.5 and bb["grade"] == "C"
       and bb["method"] == "progress" and bb["up"]["loss"] == 2.4 and bb["shaped"] is False,
       "bufferbloat: added latency of the worse direction -> grade C %s" % bb)
 ook = {"ping": {"latency": 9.87}, "download": {"latency": {"iqm": 15.3, "high": 40.0}}, "upload": {"latency": {"iqm": 12.0}}}
-bb = M.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), ook)
+bb = S.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), ook)
 check(bb["source"] == "speedtest" and bb["idle"]["median"] == 9.9 and bb["down"]["median"] == 15.3 and bb["added_ms"] == 5.4
       and bb["grade"] == "A", "bufferbloat: no ping replies -> the speed test's own latency %s" % bb)
-bb = M.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), {})
+bb = S.sqm_bufferbloat([], (0, 5), {}, [], (6, 30), {})
 check(bb["grade"] is None and bb["added_ms"] is None, "bufferbloat: nothing measured -> no grade")
 
 # ── suggestion ─────────────────────────────────────────────────────────────
@@ -353,83 +354,83 @@ def rec(t, d, u, grade="B", **kw):
 
 
 CONF = {"down_mbit": 2155, "up_mbit": 271}
-check(M.sqm_limit_suggestion([]) is None, "suggestion: no runs -> none")
-sg = M.sqm_limit_suggestion([rec(1, 2300.0, 300.0)], CONF)
+check(S.sqm_limit_suggestion([]) is None, "suggestion: no runs -> none")
+sg = S.sqm_limit_suggestion([rec(1, 2300.0, 300.0)], CONF)
 check(sg["runs"] == 1 and sg["down_mbit"] == 2139 and sg["up_mbit"] == 279 and sg["current_down"] == 2155 and sg["held"] == {}
       and sg["notes"] == [] and sg["days"] == 30, "suggestion: one run -> 93 %% of it (raising: from one run, as before) %s" % sg)
-sg = M.sqm_limit_suggestion([rec(9, 100.0, 10.0), rec(8, 2300.0, 300.0), rec(7, 2100.0, 290.0), rec(6, 2500.0, 310.0)])
+sg = S.sqm_limit_suggestion([rec(9, 100.0, 10.0), rec(8, 2300.0, 300.0), rec(7, 2100.0, 290.0), rec(6, 2500.0, 310.0)])
 check(sg["runs"] == 3 and sg["measured_down"] == 2300.0 and sg["measured_up"] == 300.0 and sg["down_mbit"] == 2139
       and sg["range_down"] == [2100.0, 2500.0] and sg["times"] == [rec(t, 0, 0)["t"] for t in (8, 7, 6)], "suggestion: median of the last 3 %s" % sg)
-sg = M.sqm_limit_suggestion([rec(2, 2000.0, 200.0), rec(1, 2200.0, 300.0)])
+sg = S.sqm_limit_suggestion([rec(2, 2000.0, 200.0), rec(1, 2200.0, 300.0)])
 check(sg["measured_down"] == 2100.0 and sg["up_mbit"] == 232, "suggestion: two runs -> their mean (median of 2)")
-sg = M.sqm_limit_suggestion([rec(1, 50000.0, 0.5)])
+sg = S.sqm_limit_suggestion([rec(1, 50000.0, 0.5)])
 check(sg["down_mbit"] == 10000 and sg["up_mbit"] == 1, "suggestion: clamped to what POST /api/sqm accepts (1..10000)")
-check(M.SQM_SUGGEST_FACTOR == 0.93 and 0.9 <= M.SQM_SUGGEST_FACTOR <= 0.95, "suggestion: factor in the 90-95 % band")
+check(S.SQM_SUGGEST_FACTOR == 0.93 and 0.9 <= S.SQM_SUGGEST_FACTOR <= 0.95, "suggestion: factor in the 90-95 % band")
 sh = [dict(rec(i, 400.0 + i, 40.0), shaped=True) for i in (3, 2, 1)]
-sg = M.sqm_limit_suggestion([rec(5, 2300.0, 300.0), rec(4, 2100.0, 290.0)] + sh)
+sg = S.sqm_limit_suggestion([rec(5, 2300.0, 300.0), rec(4, 2100.0, 290.0)] + sh)
 check(sg["runs"] == 2 and sg["times"] == [rec(5, 0, 0)["t"], rec(4, 0, 0)["t"]] and sg["measured_down"] == 2200.0,
       "suggestion: runs with shaping on are ignored %s" % sg)
-check(M.sqm_limit_suggestion(sh) is None, "suggestion: only shaped runs -> none")
+check(S.sqm_limit_suggestion(sh) is None, "suggestion: only shaped runs -> none")
 
 # 3.5.1: never a big cut from one run, a run that could not fill the line, or old runs
-check(M.SQM_SUGGEST_CUT == 0.25 and M.SQM_SUGGEST_AGREE == 0.15 and M.SQM_SUGGEST_DAYS == 30, "cut rules: > 25 %% needs 2 runs within 15 %%; 30 days")
-sg = M.sqm_limit_suggestion([rec(1, 436.9, 290.9)], CONF)        # the owner's first built-in run (8 streams)
+check(S.SQM_SUGGEST_CUT == 0.25 and S.SQM_SUGGEST_AGREE == 0.15 and S.SQM_SUGGEST_DAYS == 30, "cut rules: > 25 %% needs 2 runs within 15 %%; 30 days")
+sg = S.sqm_limit_suggestion([rec(1, 436.9, 290.9)], CONF)        # the owner's first built-in run (8 streams)
 check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155 and sg["up_mbit"] == 270 and len(sg["notes"]) == 1
       and "This test measured far less than your download limit (437 vs 2,155 Mbps) — run it again before lowering." == sg["notes"][0],
       "cut: one low run -> the download limit is kept + 'run it again' %s" % sg)
-sg = M.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(1, 436.9, 290.9)], CONF)
+sg = S.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(1, 436.9, 290.9)], CONF)
 check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155
       and sg["notes"] == ["Last download tests disagree (437–2,310 Mbps) — run again before lowering."],
       "cut: two runs that disagree -> kept %s" % sg["notes"])
-sg = M.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(30, 2310.0, 291.0), rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
 check(sg["held"] == {} and sg["down_mbit"] == int(452.0 * 0.93) and sg["notes"] == [],
       "cut: two agreeing low runs (436 / 452, within 15 %%) -> the cut is suggested (%s)" % sg["down_mbit"])
-sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
 check(sg["held"] == {} and sg["down_mbit"] == int((436.9 + 452.0) / 2 * 0.93), "cut: just the two agreeing runs -> suggested (%s)" % sg["down_mbit"])
-sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 380.0, 288.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 380.0, 288.0)], CONF)
 check(sg["held"] == {}, "cut: 437 / 380 are 13 %% apart -> agree (%s)" % sg["held"])
-sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 360.0, 288.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 360.0, 288.0)], CONF)
 check(sg["held"] == {"down": "unconfirmed"}, "cut: 437 / 360 are 18 %% apart -> no agreement, kept (%s)" % sg["held"])
-sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True, maxed_dirs=["down"])], CONF)
+sg = S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True, maxed_dirs=["down"])], CONF)
 check(sg["held"] == {"down": "maxed"} and sg["down_mbit"] == 2155 and sg["maxed"] is True and "may not have filled the line" in sg["notes"][0],
       "cut: a run with every connection busy -> no cut %s" % sg["notes"])
-sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True, maxed_dirs=["up"])], CONF)
+sg = S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True, maxed_dirs=["up"])], CONF)
 check(sg["held"] == {} and sg["down_mbit"] < 500, "cut: upload maxed does not block a download cut (%s)" % sg["held"])
-sg = M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True)], CONF)
+sg = S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0, maxed=True)], CONF)
 check(sg["held"] == {"down": "maxed"}, "cut: maxed without directions -> both directions held")
-sg = M.sqm_limit_suggestion([rec(1, 1900.0, 100.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(1, 1900.0, 100.0)], CONF)
 check(sg["held"] == {"up": "unconfirmed"} and sg["up_mbit"] == 271 and sg["down_mbit"] == 1767 and "upload limit (100 vs 271" in sg["notes"][0],
       "cut: a small down cut (-18 %%) is fine from one run; a big upload cut is held %s" % sg)
-sg = M.sqm_limit_suggestion([rec(1, 2400.0, 300.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(1, 2400.0, 300.0)], CONF)
 check(sg["held"] == {} and sg["down_mbit"] == 2232 and sg["up_mbit"] == 279, "raise: one run above the limits -> suggested as before")
 # 30 days
-sg = M.sqm_limit_suggestion([rec(31 * 24, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
+sg = S.sqm_limit_suggestion([rec(31 * 24, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)
 check(sg["runs"] == 1 and sg["held"] == {"down": "unconfirmed"}, "30 days: a 31-day-old run does not count (nor agree) %s" % sg["runs"])
-check(M.sqm_limit_suggestion([rec(31 * 24, 2400.0, 300.0), rec(40 * 24, 2300.0, 300.0)], CONF) is None, "30 days: only old runs -> no suggestion")
-check(M.sqm_limit_suggestion([rec(29 * 24, 2400.0, 300.0)], CONF)["runs"] == 1, "30 days: a 29-day-old run counts")
-check(M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF, now=NOW + 31 * DAY) is None, "30 days: relative to now")
+check(S.sqm_limit_suggestion([rec(31 * 24, 2400.0, 300.0), rec(40 * 24, 2300.0, 300.0)], CONF) is None, "30 days: only old runs -> no suggestion")
+check(S.sqm_limit_suggestion([rec(29 * 24, 2400.0, 300.0)], CONF)["runs"] == 1, "30 days: a 29-day-old run counts")
+check(S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF, now=NOW + 31 * DAY) is None, "30 days: relative to now")
 
 # the message after a run (sqm_suggest): the same rules, with the stored history
-out = M.sqm_suggest(436.9, 290.9, 2155, 271, history=[])
+out = S.sqm_suggest(436.9, 290.9, 2155, 271, history=[])
 w = " ".join(out["warnings"])
 check(out["held"] == {"down": "unconfirmed"} and out["down_suggested"] is None and "lowering" not in w and "disagree" not in w
       and "slower tier" not in w and "ISP" not in w and "Consider shaping" not in w,
       "after a run: one low run -> no cut; why is said once, by the suggestion (not in the run's warnings) %s" % out)
-out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9), dict(rec(1, 400.0, 30.0), shaped=True)])
+out = S.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9), dict(rec(1, 400.0, 30.0), shaped=True)])
 check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93) and "the last 2 tests agree" in out["warnings"][0]
       and "Suggested limit: ~%d Mbps" % out["down_suggested"] in out["warnings"][0], "after a run: agreeing with the previous run -> cut suggested %s" % out["warnings"])
-out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9)], maxed_dirs=["down"])
+out = S.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(1, 436.9, 290.9)], maxed_dirs=["down"])
 check(out["held"] == {"down": "maxed"} and out["down_suggested"] is None, "after a run: maxed -> no cut")
-out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(31 * 24, 436.9, 290.9)])
+out = S.sqm_suggest(452.0, 288.0, 2155, 271, history=[rec(31 * 24, 436.9, 290.9)])
 check(out["held"] == {"down": "unconfirmed"}, "after a run: a 31-day-old run does not confirm")
-out = M.sqm_suggest(2400.0, 300.0, 2155, 271, history=[])
+out = S.sqm_suggest(2400.0, 300.0, 2155, 271, history=[])
 check(out["down_suggested"] == 2232 and out["up_suggested"] == 279 and out["held"] == {}
       and out["warnings"] == ["Measured download (2400 Mbps) exceeds the configured cap (2155 Mbps) — shaping is throttling you. Raise the cap to ~2232 Mbps.",
                               "Measured upload (300 Mbps) exceeds the configured cap (271 Mbps) — raise it to ~279 Mbps."],
       "after a run: the raise path unchanged %s" % out["warnings"])
-out = M.sqm_suggest(2000.0, 260.0, 2155, 271, history=[])
+out = S.sqm_suggest(2000.0, 260.0, 2155, 271, history=[])
 check(out["warnings"] == [] and out["held"] == {}, "after a run: close to the limits -> nothing to say")
-out = M.sqm_suggest(436.9, None, 2155, 271, history=[])
+out = S.sqm_suggest(436.9, None, 2155, 271, history=[])
 check(out["held"] == {"down": "unconfirmed"} and out["up_suggested"] is None, "after a run: upload failed -> download rules still apply")
 
 # 3.5.2: one engine per suggestion, no 3.5.0 built-in runs, built-in never lowers a download limit above ~1 Gbit/s,
@@ -449,79 +450,79 @@ def ook(t, d, u, **kw):
     return rec(t, d, u, engine="ookla", **kw)
 
 
-check(M.SQM_CF_CEILING == 1000, "ceiling: built-in runs never lower a download limit above 1000 Mbit/s")
+check(S.SQM_CF_CEILING == 1000, "ceiling: built-in runs never lower a download limit above 1000 Mbit/s")
 owner = [cf_old(14, 436.9, 290.9), cf(12, 1073.1, 290.8), ook(1, 2217.6, 293.7)]   # the owner's Dec 5/6 history
-check(all(M._sqm_test_valid(t) for t in owner), "fixtures: valid test records")
-sg = M.sqm_limit_suggestion(owner, CONF)
+check(all(S._sqm_test_valid(t) for t in owner), "fixtures: valid test records")
+sg = S.sqm_limit_suggestion(owner, CONF)
 check(sg["engine"] == "ookla" and sg["runs"] == 1 and sg["measured_down"] == 2217.6 and sg["held"] == {} and sg["notes"] == []
       and sg["down_mbit"] == int(2217.6 * 0.93) and sg["up_mbit"] == int(293.7 * 0.93),
       "engines: the owner's history -> only the newest (Ookla) run counts, no mixed median, no 'far less' note %s" % sg)
-check(M.sqm_line_runs(owner) == owner[1:], "old runs: a 3.5.0 built-in run (no streams) is not a line run for suggestions")
-check(M.sqm_limit_suggestion([cf_old(2, 436.9, 290.9), cf_old(1, 452.0, 288.0)], CONF) is None,
+check(S.sqm_line_runs(owner) == owner[1:], "old runs: a 3.5.0 built-in run (no streams) is not a line run for suggestions")
+check(S.sqm_limit_suggestion([cf_old(2, 436.9, 290.9), cf_old(1, 452.0, 288.0)], CONF) is None,
       "old runs: only 3.5.0 built-in runs -> no suggestion")
-check(M.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)["held"] == {},
+check(S.sqm_limit_suggestion([rec(2, 436.9, 290.9), rec(1, 452.0, 288.0)], CONF)["held"] == {},
       "old runs: Ookla runs without an engine field (before 3.5.0) still count")
-sg = M.sqm_limit_suggestion(owner[:2], CONF)
+sg = S.sqm_limit_suggestion(owner[:2], CONF)
 check(sg["engine"] == "cloudflare" and sg["runs"] == 1 and sg["held"] == {"down": "ceiling"} and sg["down_mbit"] == 2155
       and sg["notes"] == ["Download limit kept: the built-in test tops out around 1 Gbit/s — use Ookla to measure a faster line."],
       "ceiling: a built-in run at the ~1 Gbit/s plateau keeps a 2155 limit, one short note %s" % sg)
-sg = M.sqm_limit_suggestion([cf(3, 1071.0, 290.0), cf(2, 1069.0, 291.0), cf(1, 1073.1, 290.8)], CONF)
+sg = S.sqm_limit_suggestion([cf(3, 1071.0, 290.0), cf(2, 1069.0, 291.0), cf(1, 1073.1, 290.8)], CONF)
 check(sg["held"] == {"down": "ceiling"} and sg["down_mbit"] == 2155 and len(sg["notes"]) == 1,
       "ceiling: even three agreeing built-in runs never lower a limit above 1 Gbit/s")
-sg = M.sqm_limit_suggestion([cf(1, 2300.0, 300.0)], {"down_mbit": 1500, "up_mbit": 271})
+sg = S.sqm_limit_suggestion([cf(1, 2300.0, 300.0)], {"down_mbit": 1500, "up_mbit": 271})
 check(sg["held"] == {} and sg["down_mbit"] == 2139, "ceiling: a built-in run may still raise a limit above 1 Gbit/s")
-sg = M.sqm_limit_suggestion([cf(2, 480.0, 40.0), cf(1, 470.0, 41.0)], {"down_mbit": 900, "up_mbit": 40})
+sg = S.sqm_limit_suggestion([cf(2, 480.0, 40.0), cf(1, 470.0, 41.0)], {"down_mbit": 900, "up_mbit": 40})
 check(sg["held"] == {} and sg["down_mbit"] == int(475.0 * 0.93), "ceiling: limits up to 1 Gbit/s follow the usual rules (agreeing runs cut)")
-sg = M.sqm_limit_suggestion([cf(1, 470.0, 41.0)], {"down_mbit": 900, "up_mbit": 40})
+sg = S.sqm_limit_suggestion([cf(1, 470.0, 41.0)], {"down_mbit": 900, "up_mbit": 40})
 check(sg["held"] == {"down": "unconfirmed"}, "ceiling: <= 1 Gbit/s, one low built-in run -> held as before")
-sg = M.sqm_limit_suggestion([cf(1, 1073.1, 150.0)], CONF)
+sg = S.sqm_limit_suggestion([cf(1, 1073.1, 150.0)], CONF)
 check(sg["held"] == {"down": "ceiling", "up": "unconfirmed"} and len(sg["notes"]) == 2 and "upload limit (150 vs 271" in sg["notes"][1],
       "ceiling: download only - upload follows the usual rules %s" % sg["notes"])
-sg = M.sqm_limit_suggestion([ook(4, 1100.0, 290.0), ook(3, 1050.0, 291.0), cf(2, 1073.0, 290.0), ook(1, 1080.0, 292.0)], CONF)
+sg = S.sqm_limit_suggestion([ook(4, 1100.0, 290.0), ook(3, 1050.0, 291.0), cf(2, 1073.0, 290.0), ook(1, 1080.0, 292.0)], CONF)
 check(sg["engine"] == "ookla" and sg["runs"] == 3 and sg["held"] == {} and sg["down_mbit"] == int(1080.0 * 0.93),
       "engines: Ookla runs agree on a big cut -> suggested (the built-in run in between is skipped) %s" % sg["held"])
-sg = M.sqm_limit_suggestion([ook(3, 1000.0, 290.0), ook(2, 1010.0, 291.0), ook(1, 2217.6, 293.7)], CONF)
+sg = S.sqm_limit_suggestion([ook(3, 1000.0, 290.0), ook(2, 1010.0, 291.0), ook(1, 2217.6, 293.7)], CONF)
 check(sg["held"] == {"down": "unconfirmed"} and sg["down_mbit"] == 2155
       and sg["notes"] == ["Last download tests disagree (1,000–2,218 Mbps) — run again before lowering."],
       "latest: two low runs + a newest run above the limit -> no cut, never 'measured far less' %s" % sg["notes"])
 check(not any("far less" in n or "far below" in n for n in sg["notes"]), "latest: no 'far less than your limit' when the newest run is above it")
-sg = M.sqm_limit_suggestion([ook(30 * 24 + 2, 400.0, 290.0), ook(30 * 24 + 1, 410.0, 290.0), ook(1, 420.0, 291.0)], CONF)
+sg = S.sqm_limit_suggestion([ook(30 * 24 + 2, 400.0, 290.0), ook(30 * 24 + 1, 410.0, 290.0), ook(1, 420.0, 291.0)], CONF)
 check(sg["runs"] == 1 and sg["held"] == {"down": "unconfirmed"}, "30 days: older Ookla runs don't confirm a cut")
 for vals, want in (([436.9, 2217.6], "Last download tests disagree (437–2,218 Mbps) — run again before lowering."),
                    ([452.0], "This test measured far less than your download limit (452 vs 2,155 Mbps) — run it again before lowering.")):
-    n = M.sqm_hold_note("down", "unconfirmed", vals, 2155)
+    n = S.sqm_hold_note("down", "unconfirmed", vals, 2155)
     check(n == want and len(n) <= 110, "notes: short %r" % n)
-check(M.sqm_hold_note("up", "maxed", [100.0], 271) == "Upload limit kept: the test may not have filled the line (100 Mbps measured).",
+check(S.sqm_hold_note("up", "maxed", [100.0], 271) == "Upload limit kept: the test may not have filled the line (100 Mbps measured).",
       "notes: maxed, short")
 # after a run (sqm_suggest): the run's own engine only; never the hold note (said once, by the suggestion)
-out = M.sqm_suggest(1073.1, 290.8, 2155, 271, history=owner[:1], engine="cloudflare")
+out = S.sqm_suggest(1073.1, 290.8, 2155, 271, history=owner[:1], engine="cloudflare")
 check(out["held"] == {"down": "ceiling"} and out["down_suggested"] is None and out["warnings"] == [],
       "after a run: built-in at the plateau -> kept, nothing said twice %s" % out)
-out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[cf(1, 436.9, 290.9)], engine="ookla")
+out = S.sqm_suggest(452.0, 288.0, 2155, 271, history=[cf(1, 436.9, 290.9)], engine="ookla")
 check(out["held"] == {"down": "unconfirmed"}, "after a run: a built-in run does not confirm an Ookla cut")
-out = M.sqm_suggest(452.0, 288.0, 2155, 271, history=[ook(1, 436.9, 290.9)], engine="ookla")
+out = S.sqm_suggest(452.0, 288.0, 2155, 271, history=[ook(1, 436.9, 290.9)], engine="ookla")
 check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93), "after a run: an earlier Ookla run confirms an Ookla cut")
-out = M.sqm_suggest(452.0, 288.0, 900, 271, history=[cf(1, 436.9, 290.9), cf_old(1, 440.0, 290.0)], engine="cloudflare")
+out = S.sqm_suggest(452.0, 288.0, 900, 271, history=[cf(1, 436.9, 290.9), cf_old(1, 440.0, 290.0)], engine="cloudflare")
 check(out["held"] == {} and out["down_suggested"] == int((436.9 + 452.0) / 2 * 0.93) and "the last 2 tests agree" in out["warnings"][0],
       "after a run: built-in <= 1 Gbit/s, agreeing built-in runs (3.5.0 run ignored) -> cut suggested %s" % out["warnings"])
-out = M.sqm_suggest(2400.0, 300.0, 2155, 271, history=[cf(2, 2350.0, 300.0), ook(1, 900.0, 100.0)], engine="cloudflare")
+out = S.sqm_suggest(2400.0, 300.0, 2155, 271, history=[cf(2, 2350.0, 300.0), ook(1, 900.0, 100.0)], engine="cloudflare")
 check(out["down_suggested"] == 2232 and out["held"] == {} and len(out["warnings"]) == 2 and "Raise the cap" in out["warnings"][0],
       "after a run: the raise path unchanged for built-in runs (the Ookla run is not mixed in) %s" % out)
-out = M.sqm_suggest(1073.1, 290.8, 2155, 271, history=[], engine="cloudflare")
+out = S.sqm_suggest(1073.1, 290.8, 2155, 271, history=[], engine="cloudflare")
 check(not any("raise it to ~270" in w for w in out["warnings"]) and out["warnings"] == [],
       "after a run: no 'raise it' to a value below the cap (290.8 x 0.93 = 270 < 271) %s" % out["warnings"])
 
-src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
+src = "".join(open(os.path.join(ROOT, "www", "includes", f)).read() for f in ("api_server.py", "sqm.py"))
 check("slower tier" not in src and "Consider shaping" not in src, "no 'the ISP may have provisioned a slower tier' advice anywhere")
 
 # ── test history store ─────────────────────────────────────────────────────
-TP = M.SQM_TESTS_FILE
-store = M.SqmTests(path=TP)
+TP = S.SQM_TESTS_FILE
+store = S.SqmTests(path=TP)
 for i in range(55):
     store.add(rec(1000 + i, 2000.0 + i, 280.0))
 check(len(store.list()) == 50 and store.list()[0]["t"] == rec(1005, 0, 0)["t"], "tests: bounded to the last 50")
-check(stat.S_IMODE(os.stat(TP).st_mode) == 0o600 and os.path.getsize(TP) < M.SQM_TESTS_READ_MAX, "tests: 0600, small")
-check(len(M.SqmTests(path=TP).list()) == 50, "tests: reload")
+check(stat.S_IMODE(os.stat(TP).st_mode) == 0o600 and os.path.getsize(TP) < S.SQM_TESTS_READ_MAX, "tests: 0600, small")
+check(len(S.SqmTests(path=TP).list()) == 50, "tests: reload")
 bad = rec(1, 2000.0, 280.0)
 bad["grade"] = "Z"
 try:
@@ -530,31 +531,31 @@ try:
 except ValueError:
     check(True, "tests: invalid record rejected")
 bad = dict(rec(1, 2000.0, 280.0), shaped="yes")
-check(not M._sqm_test_valid(bad) and M._sqm_test_valid(dict(bad, shaped=True)) and M._sqm_test_valid({k: v for k, v in bad.items() if k != "shaped"}),
+check(not S._sqm_test_valid(bad) and S._sqm_test_valid(dict(bad, shaped=True)) and S._sqm_test_valid({k: v for k, v in bad.items() if k != "shaped"}),
       "tests: shaped must be a bool (old records without it load)")
 for body in (b"{", b'{"v": 1, "tests": [{"t": -1}]}', b'{"v": 9, "tests": []}'):
     with open(TP, "wb") as f:
         f.write(body)
-    check(M.SqmTests(path=TP).list() == [], "tests: corrupt file ignored %r" % body[:20])
-r1 = M.sqm_test_record(5000.4, 2310.55, 291.04, M.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125)),
+    check(S.SqmTests(path=TP).list() == [], "tests: corrupt file ignored %r" % body[:20])
+r1 = S.sqm_test_record(5000.4, 2310.55, 291.04, S.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125)),
                        {"down_mbit": 2155, "up_mbit": 271}, {"server": {"name": "Example - City"}})
-check(M._sqm_test_valid(r1) and r1["t"] == 5000 and r1["down"] == 2310.6 and r1["grade"] == "C" and r1["limits"] == {"down": 2155, "up": 271}
+check(S._sqm_test_valid(r1) and r1["t"] == 5000 and r1["down"] == 2310.6 and r1["grade"] == "C" and r1["limits"] == {"down": 2155, "up": 271}
       and r1["idle"] == {"median": 10.5, "p95": 11.0} and r1["server"] == "Example - City", "tests: record from a run %s" % r1)
 res_cf = {"server": {"name": "Cloudflare EWR"}, "download": {"bandwidth": 237_500_000, "streams": 32, "maxed": True, "per_stream": 7_421_875},
           "upload": {"bandwidth": 36_000_000, "streams": 16, "maxed": False, "per_stream": 2_250_000}}
-r2 = M.sqm_test_record(NOW, 1900.0, 288.0, M.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125)), CONF, res_cf, engine="cloudflare")
-check(M._sqm_test_valid(r2) and r2["streams"] == {"down": 32, "up": 16} and r2["per_stream_mbps"] == {"down": 59.4, "up": 18.0}
+r2 = S.sqm_test_record(NOW, 1900.0, 288.0, S.sqm_bufferbloat(samples, (90, 95), marks, None, (100, 125)), CONF, res_cf, engine="cloudflare")
+check(S._sqm_test_valid(r2) and r2["streams"] == {"down": 32, "up": 16} and r2["per_stream_mbps"] == {"down": 59.4, "up": 18.0}
       and r2["maxed"] is True and r2["maxed_dirs"] == ["down"], "tests: built-in run stores streams / per_stream_mbps / maxed %s"
       % {k: r2.get(k) for k in ("streams", "per_stream_mbps", "maxed", "maxed_dirs")})
-r3 = M.sqm_test_record(NOW, 900.0, 88.0, None, CONF, dict(res_cf, download=dict(res_cf["download"], maxed=False)), engine="cloudflare")
-check(r3["maxed"] is False and "maxed_dirs" not in r3 and M._sqm_test_valid(r3), "tests: not maxed -> maxed false, no directions")
+r3 = S.sqm_test_record(NOW, 900.0, 88.0, None, CONF, dict(res_cf, download=dict(res_cf["download"], maxed=False)), engine="cloudflare")
+check(r3["maxed"] is False and "maxed_dirs" not in r3 and S._sqm_test_valid(r3), "tests: not maxed -> maxed false, no directions")
 check("streams" not in r1 and "maxed" not in r1, "tests: Ookla runs carry no stream fields")
 for k_, v_ in (("maxed", "yes"), ("streams", {"down": -1}), ("streams", {"side": 4}), ("streams", [32]), ("per_stream_mbps", {"down": "x"}),
                ("maxed_dirs", ["sideways"]), ("maxed_dirs", "down")):
-    check(not M._sqm_test_valid(dict(r2, **{k_: v_})), "tests: bad %s %r rejected" % (k_, v_))
-store = M.SqmTests(path=TP)
+    check(not S._sqm_test_valid(dict(r2, **{k_: v_})), "tests: bad %s %r rejected" % (k_, v_))
+store = S.SqmTests(path=TP)
 store.add(r2)
-check(M.SqmTests(path=TP).list()[-1]["maxed_dirs"] == ["down"], "tests: the new fields survive a reload")
+check(S.SqmTests(path=TP).list()[-1]["maxed_dirs"] == ["down"], "tests: the new fields survive a reload")
 os.unlink(TP)
 
 # ── guided test end to end (FAKE binaries only) ────────────────────────────
@@ -630,7 +631,7 @@ def stub_kill(pid, sig):
     return REAL_KILL(pid, sig)
 
 
-saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE,
+saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE,
          M._LATENCY)
 conf_path = os.path.join(TMP, "sqm.conf")
 with open(conf_path, "w") as f:
@@ -642,11 +643,11 @@ def run_test(env=None, wait=25, shaped=False, engine="ookla"):
         os.environ[k_] = v_
     try:
         open(LOG, "w").close()
-        M.sqm_speedtest_start(shaped=shaped, engine=engine)
+        S.sqm_speedtest_start(shaped=shaped, engine=engine)
         t_end = time.time() + wait
-        while time.time() < t_end and M.sqm_speedtest_status()["running"]:
+        while time.time() < t_end and S.sqm_speedtest_status()["running"]:
             time.sleep(0.1)
-        return M.sqm_speedtest_status(), open(LOG).read().splitlines()
+        return S.sqm_speedtest_status(), open(LOG).read().splitlines()
     finally:
         for k_ in env or {}:
             os.environ.pop(k_, None)
@@ -659,37 +660,37 @@ try:
     subprocess._USE_POSIX_SPAWN = False                    # the sandbox blocks os.posix_spawn: fork_exec instead
     api_harness._allowed_dirs.append("/dev/null")         # stderr=DEVNULL for the fake ping
     os.environ["PATH"] = STUB
-    M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
-    M._SQM_TESTS = None
-    check(M.sqm_speedtest_available(), "e2e: the fake speedtest is found on PATH")
+    S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
+    S._SQM_TESTS = None
+    check(S.sqm_speedtest_available(), "e2e: the fake speedtest is found on PATH")
     # Ookla's licence gate (3.5.0): nothing runs before an admin accepted the terms
-    check(M.SQM_OOKLA_ACCEPT_FILE.startswith(TMP) and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE),
+    check(S.SQM_OOKLA_ACCEPT_FILE.startswith(TMP) and not os.path.exists(S.SQM_OOKLA_ACCEPT_FILE),
           "ookla gate: acceptance file in the sandbox, none yet")
     open(LOG, "w").close()
     try:
-        M.sqm_speedtest_start(engine="ookla")
+        S.sqm_speedtest_start(engine="ookla")
         check(False, "ookla gate: start refused before acceptance")
-    except M.SqmTestRefused as exc:
-        check("not been accepted" in str(exc) and "Traffic Shaping" in str(exc) and not M.sqm_speedtest_status()["running"]
+    except S.SqmTestRefused as exc:
+        check("not been accepted" in str(exc) and "Traffic Shaping" in str(exc) and not S.sqm_speedtest_status()["running"]
               and not open(LOG).read(), "ookla gate: start refused before acceptance, nothing run (%s)" % exc)
     try:
-        M.sqm_run_speedtest(dict(os.environ), timeout=5)
+        S.sqm_run_speedtest(dict(os.environ), timeout=5)
         check(False, "ookla gate: sqm_run_speedtest refuses too")
     except RuntimeError as exc:
         check("not been accepted" in str(exc) and not open(LOG).read(), "ookla gate: no --accept-license without acceptance")
-    check(M.sqm_status()["ookla"]["accepted"] is False, "ookla gate: /api/sqm says not accepted")
-    r_ = M.sqm_ookla_accept({"username": "admin1"}, True)
-    acc = json.load(open(M.SQM_OOKLA_ACCEPT_FILE))
+    check(S.sqm_status()["ookla"]["accepted"] is False, "ookla gate: /api/sqm says not accepted")
+    r_ = S.sqm_ookla_accept({"username": "admin1"}, True)
+    acc = json.load(open(S.SQM_OOKLA_ACCEPT_FILE))
     check(r_["accepted"] is True and acc["by"] == "admin1" and acc["v"] == 1 and acc["tuxwall_version"] == M.TUXWALL_VERSION
           and acc["eula"].startswith("https://www.speedtest.net/") and isinstance(acc["ts"], int) and acc["at"],
           "ookla gate: acceptance recorded (who, when, version) %s" % {k_: acc.get(k_) for k_ in ("by", "at", "speedtest_version")})
-    check(stat.S_IMODE(os.stat(M.SQM_OOKLA_ACCEPT_FILE).st_mode) == 0o600, "ookla gate: acceptance file is 0600")
-    check(M.sqm_status()["ookla"]["accepted"] is True and "by" not in M.sqm_status()["ookla"],
+    check(stat.S_IMODE(os.stat(S.SQM_OOKLA_ACCEPT_FILE).st_mode) == 0o600, "ookla gate: acceptance file is 0600")
+    check(S.sqm_status()["ookla"]["accepted"] is True and "by" not in S.sqm_status()["ookla"],
           "ookla gate: /api/sqm says accepted (no user name in the view)")
-    with open(M.SQM_OOKLA_ACCEPT_FILE, "w") as f_:
+    with open(S.SQM_OOKLA_ACCEPT_FILE, "w") as f_:
         f_.write('{"v":1,"accepted":"yes","by":"x","ts":1}')
-    check(M.sqm_ookla_acceptance() is None, "ookla gate: a malformed record is no acceptance")
-    M.sqm_ookla_accept({"username": "admin1"}, True)
+    check(S.sqm_ookla_acceptance() is None, "ookla gate: a malformed record is no acceptance")
+    S.sqm_ookla_accept({"username": "admin1"}, True)
     st_, log = run_test()
     res = st_["result"] or {}
     bb = res.get("bufferbloat") or {}
@@ -711,7 +712,7 @@ try:
           "e2e: ~4 pings/s to the latency monitor's target %s" % log[i_ping])
     check(log[i_st].split()[1:] == ["--accept-license", "--accept-gdpr", "-f", "jsonl"], "e2e: speedtest with JSON-lines progress")
     check(log[i_restore] == "bash /stub/tuxwall-sqm.sh", "e2e: restore runs the SQM script")
-    tests = M.get_sqm_tests().list()
+    tests = S.get_sqm_tests().list()
     check(len(tests) == 1 and tests[0]["grade"] == "C" and tests[0]["limits"] == {"down": 2155, "up": 271}
           and tests[0]["down"] == 2400.0, "e2e: the run is stored with the limits in force")
     check(stat.S_IMODE(os.stat(TP).st_mode) == 0o600, "e2e: sqm-tests.json is 0600")
@@ -726,14 +727,14 @@ try:
             pass
     check(not alive, "e2e: the ping process is stopped (no leftovers) %s" % alive)
     # lock unchanged: a second start while running is refused
-    M._sqm_test_job["running"] = True
+    S._sqm_test_job["running"] = True
     try:
-        M.sqm_speedtest_start()
+        S.sqm_speedtest_start()
         check(False, "e2e: start refused while running")
     except ValueError as exc:
         check("already running" in str(exc), "e2e: start refused while running (lock unchanged)")
     finally:
-        M._sqm_test_job["running"] = False
+        S._sqm_test_job["running"] = False
     st_, log = run_test({"FAKE_ST_NOPROGRESS": "1"})
     bb = (st_["result"] or {}).get("bufferbloat") or {}
     check(not st_["error"] and bb.get("method") == "time" and bb.get("grade") is not None,
@@ -745,13 +746,13 @@ try:
     # bufferbloat with shaping on: CAKE is left exactly as it is
     try:
         open(LOG, "w").close()
-        M.sqm_speedtest_start(shaped=True, engine="ookla")
+        S.sqm_speedtest_start(shaped=True, engine="ookla")
         check(False, "e2e shaped: refused while shaping is off")
-    except M.SqmTestRefused as exc:
-        check("Shaping is off" in str(exc) and not M.sqm_speedtest_status()["running"]
+    except S.SqmTestRefused as exc:
+        check("Shaping is off" in str(exc) and not S.sqm_speedtest_status()["running"]
               and not any(ln.startswith(("speedtest", "ping", "bash")) for ln in open(LOG).read().splitlines()),
               "e2e shaped: refused while shaping is off, nothing started (%s)" % exc)
-    n_tests = len(M.get_sqm_tests().list())
+    n_tests = len(S.get_sqm_tests().list())
     st_, log = run_test({"FAKE_TC_CAKE": "1"}, shaped=True)
     res = st_["result"] or {}
     bb = res.get("bufferbloat") or {}
@@ -762,10 +763,10 @@ try:
           "e2e shaped: qdiscs untouched - no tc del / replace / add, no SQM script (%s)" % touched)
     check(bb.get("shaped") is True and bb.get("grade") == "C" and res.get("suggestion") is None,
           "e2e shaped: graded, no limit advice from a shaped run %s" % {k_: bb.get(k_) for k_ in ("grade", "shaped")})
-    tests = M.get_sqm_tests().list()
+    tests = S.get_sqm_tests().list()
     check(len(tests) == n_tests + 1 and tests[-1]["shaped"] is True and tests[-1]["grade"] == "C" and tests[-1]["limits"] == {"down": 2155, "up": 271},
           "e2e shaped: stored with shaped: true + the limits in force")
-    check(M.sqm_limit_suggestion(tests)["times"] == [t["t"] for t in tests if not t["shaped"]][-3:],
+    check(S.sqm_limit_suggestion(tests)["times"] == [t["t"] for t in tests if not t["shaped"]][-3:],
           "e2e shaped: the suggestion uses the line-speed runs only")
     st_, log = run_test({"FAKE_TC_CAKE": "1", "FAKE_ST_FAIL": "1"}, shaped=True)
     check(st_["error"] and not any(ln.startswith("bash ") or ln.startswith("tc qdisc") for ln in log),
@@ -773,22 +774,22 @@ try:
     st_, log = run_test()
     check(sum(ln.startswith("tc qdisc del") for ln in log) == 3 and log[-1] == "bash /stub/tuxwall-sqm.sh" and st_["shaped"] is False
           and (st_["result"] or {}).get("suggestion"), "e2e: the default line-speed test still lifts + restores shaping")
-    n_tests = len(M.get_sqm_tests().list())
+    n_tests = len(S.get_sqm_tests().list())
     st_, log = run_test({"FAKE_ST_FAIL": "1"})
     check(st_["error"] and "Could not retrieve" in st_["error"] and log and log[-1] == "bash /stub/tuxwall-sqm.sh",
           "e2e: a failed speed test reports the error and restores shaping %s" % st_["error"])
-    check(len(M.get_sqm_tests().list()) == n_tests, "e2e: a failed run is not stored")
+    check(len(S.get_sqm_tests().list()) == n_tests, "e2e: a failed run is not stored")
     try:
-        M.sqm_run_speedtest(dict(os.environ), timeout=0.5)
+        S.sqm_run_speedtest(dict(os.environ), timeout=0.5)
         check(False, "e2e: speed test timeout")
     except RuntimeError as exc:
         check("timed out" in str(exc), "e2e: speed test killed at the timeout")
-    r_ = M.sqm_ookla_accept({"username": "admin1"}, False)
-    check(r_["accepted"] is False and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "ookla gate: acceptance withdrawn")
+    r_ = S.sqm_ookla_accept({"username": "admin1"}, False)
+    check(r_["accepted"] is False and not os.path.exists(S.SQM_OOKLA_ACCEPT_FILE), "ookla gate: acceptance withdrawn")
     try:
-        M.sqm_speedtest_start(engine="ookla")
+        S.sqm_speedtest_start(engine="ookla")
         check(False, "ookla gate: refused again after withdrawal")
-    except M.SqmTestRefused as exc:
+    except S.SqmTestRefused as exc:
         check("not been accepted" in str(exc), "ookla gate: refused again after withdrawal")
 finally:
     subprocess.Popen, subprocess.run, os.kill = saved[0], saved[1], saved[2]
@@ -798,7 +799,7 @@ finally:
         os.environ.pop("PATH", None)
     else:
         os.environ["PATH"] = saved[3]
-    M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
+    S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
     for pid in children:
         try:
             REAL_KILL(pid, 9)
@@ -806,7 +807,7 @@ finally:
             pass
 
 # ── endpoints ──────────────────────────────────────────────────────────────
-M._SQM_STATS = st
+S._SQM_STATS = st
 for path in ("/api/sqm/history?range=24h", "/api/sqm/tests"):
     r = H.request("GET", path)
     check(r.status == 401, "endpoint %s: 401 without a session" % path)
@@ -815,7 +816,7 @@ check(r.status == 200 and r.json.get("ok") and r.json["range"] == "1h" and isins
       "endpoint history: viewer 200 (%s)" % r.status)
 r = H.request("GET", "/api/sqm/history?range=%3Bid", role="admin")
 check(r.status == 200 and r.json["range"] == "live", "endpoint history: range validated")
-M._SQM_TESTS = None
+S._SQM_TESTS = None
 r = H.request("GET", "/api/sqm/tests", role="viewer")
 check(r.status == 200 and r.json["ok"] and "suggestion" in r.json and r.json["max"] == 50 and r.json["suggest_days"] == 30
       and r.json["grades"][0] == [5, "A+"] and r.json["grades"][-1] == [None, "F"], "endpoint tests: viewer 200 + grade table")
@@ -829,12 +830,12 @@ check("POST /api/sqm/speedtest/start" not in route_policy.VIEWER_OK, "route_poli
 
 # ── start API: optional {"shaped": bool}, strictly validated ───────────────
 for b_ in ({}, {"shaped": False}, {"shaped": True}):
-    check(M.sqm_test_options(b_, json.dumps(b_).encode()) == {"shaped": bool(b_.get("shaped")), "engine": "cloudflare"}, "options: %s" % b_)
-check(M.sqm_test_options({}, b"") == {"shaped": False, "engine": "cloudflare"}, "options: no body -> line-speed test, built-in engine")
+    check(S.sqm_test_options(b_, json.dumps(b_).encode()) == {"shaped": bool(b_.get("shaped")), "engine": "cloudflare"}, "options: %s" % b_)
+check(S.sqm_test_options({}, b"") == {"shaped": False, "engine": "cloudflare"}, "options: no body -> line-speed test, built-in engine")
 for b_, raw in (({"shaped": "true"}, None), ({"shaped": 1}, None), ({"shaped": None}, None), ({"shaped": True, "x": 1}, None),
                 ({"rates": 5}, None), ({}, b"[1]"), ({}, b"not json"), ({}, b"null")):
     try:
-        M.sqm_test_options(b_, raw if raw is not None else json.dumps(b_).encode())
+        S.sqm_test_options(b_, raw if raw is not None else json.dumps(b_).encode())
         check(False, "options: %r / %r rejected" % (b_, raw))
     except ValueError:
         check(True, "options: %r / %r rejected" % (b_, raw))
@@ -843,17 +844,17 @@ check(r.status == 401, "start: 401 without a session (%s)" % r.status)
 r = H.request("POST", "/api/sqm/speedtest/start", role="viewer", origin=H.SAME, body={"shaped": True})
 check(r.status == 403, "start: viewer 403 (%s)" % r.status)
 r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin="https://evil.example", body={"shaped": True})
-check(r.status == 403 and not M._sqm_test_job["running"], "start: cross-site Origin refused (CSRF check as before) (%s)" % r.status)
+check(r.status == 403 and not S._sqm_test_job["running"], "start: cross-site Origin refused (CSRF check as before) (%s)" % r.status)
 for b_ in ({"shaped": "yes"}, {"shaped": True, "engine": "x"}, b"[true]"):
     r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body=b_)
-    check(r.status == 400 and not r.json["ok"] and not M._sqm_test_job["running"], "start: %r -> 400 (%s %s)" % (b_, r.status, r.json))
-M._sqm_test_job["running"] = True
+    check(r.status == 400 and not r.json["ok"] and not S._sqm_test_job["running"], "start: %r -> 400 (%s %s)" % (b_, r.status, r.json))
+S._sqm_test_job["running"] = True
 try:
     for b_ in (None, {}, {"shaped": True}, {"shaped": False}):
         r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body=b_)
         check(r.status == 409 and "already running" in r.json["error"], "start: %r valid, one test at a time -> 409 (%s)" % (b_, r.status))
 finally:
-    M._sqm_test_job["running"] = False
+    S._sqm_test_job["running"] = False
 
 H.close()
 print("sqm_stats_check: %d passed, %d failed" % (PASS, FAIL))

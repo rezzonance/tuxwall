@@ -215,8 +215,8 @@ sleeps advance it); writes, signals, network connections and binds are blocked
 by the harness sandbox. Commands are faked twice, each mode in its own child
 process: `absent` (every command missing) and `ok` (every command succeeds
 with empty output). The self-test applies a removed helper (NameError after a
-move), a renamed response key and a dropped route; each must change the
-inventory, an unmodified copy must not. A new route fails until it is
+move), a moved module missing an import, a renamed response key and a dropped
+route; each must change the inventory, an unmodified copy must not. A new route fails until it is
 recorded; a planned behaviour change needs `--record` and the reviewed diff in
 the same commit.
 

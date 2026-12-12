@@ -272,6 +272,8 @@ def load_module(target=TARGET, name="api_server_harness", quiet=True):
         finally:
             sys.stdout = out
         mod.print = lambda *a, **k: None   # handler log lines (module globals only)
+        if getattr(mod, "_sqm", None) is not None:
+            mod._sqm.print = mod.print     # ... and of the code moved out of api_server.py
     else:
         spec.loader.exec_module(mod)
     return mod
@@ -352,9 +354,10 @@ class Harness:
         mod.AGENT_API_TOKEN_DIR = os.path.join(s, "agent")
         mod.AGENT_API_TOKEN_FILE = os.path.join(s, "agent", "api.token")
         mod.BW_CLIENTS_FILE = os.path.join(s, "bw-clients.json")
-        mod.SQM_STATS_FILE = os.path.join(s, "sqm-stats.json")
-        mod.SQM_TESTS_FILE = os.path.join(s, "sqm-tests.json")
-        mod.SQM_OOKLA_ACCEPT_FILE = os.path.join(s, "ookla-acceptance.json")
+        sqm = mod._sqm                                   # Traffic Shaping (www/includes/sqm.py, 3.6.0 split)
+        sqm.SQM_STATS_FILE = os.path.join(s, "sqm-stats.json")
+        sqm.SQM_TESTS_FILE = os.path.join(s, "sqm-tests.json")
+        sqm.SQM_OOKLA_ACCEPT_FILE = os.path.join(s, "ookla-acceptance.json")
         if getattr(mod, "_ddns", None) is not None:      # Dynamic DNS (3.5.3): never the router's files
             mod._ddns.CONFIG_FILE = os.path.join(s, "ddns.json")
             mod._ddns.STATE_FILE = os.path.join(s, "ddns-state.json")

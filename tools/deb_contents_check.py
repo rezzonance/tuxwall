@@ -37,6 +37,7 @@ REQUIRED = {
     "./etc/systemd/system/tuxwall-sqm.service": "-rw-r--r--",
     "./usr/local/share/tuxwall/scripts/setup-opencode-agent.sh": "-rwxr-xr-x",
     "./var/www/html/includes/api_server.py": None,
+    "./var/www/html/includes/sqm.py": None,             # Traffic Shaping, out of api_server.py (3.6.0)
     # dashboard HTTPS (3.3.6)
     "./usr/local/sbin/tuxwall-tls": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-tls-renew.service": "-rw-r--r--",

@@ -609,14 +609,16 @@ def compare(old, new, limit=60):
 # ── self-test: broken copies must be caught ─────────────────────────────────
 
 MUTANTS = (
-    # (name, path prefix to run, old, new): each must change the inventory.
+    # (name, path prefix to run, file in www/includes, old, new): each must change the inventory.
     # The control (no edit) on the same subset must not.
-    ("control: unmodified copy, same subset", "/api/sqm", "", ""),
-    ("a helper a handler calls is gone (NameError after a move)", "/api/sqm",
+    ("control: unmodified copy, same subset", "/api/sqm", "api_server.py", "", ""),
+    ("a helper a handler calls is gone (NameError after a move)", "/api/sqm", "sqm.py",
      "def sqm_ookla_state(", "def sqm_ookla_state_gone("),
-    ("a response key renamed", "/api/sqm",
+    ("a moved module lacks an import it needs", "/api/sqm", "sqm.py",
+     "import shutil\n", "\n"),
+    ("a response key renamed", "/api/sqm", "sqm.py",
      '"wan_shaped": wan_cake', '"wan_shapd": wan_cake'),
-    ("a route dropped from the GET dispatch", "/api/sqm",
+    ("a route dropped from the GET dispatch", "/api/sqm", "api_server.py",
      '        elif path == "/api/sqm":', '        elif path == "/api/sqm-gone":'),
 )
 
@@ -625,22 +627,25 @@ def self_test(golden, base_cases):
     import shutil
     ok = True
     inc = os.path.join(ROOT, "www", "includes")
-    with open(os.path.join(inc, "api_server.py"), encoding="utf-8") as f:
-        src = f.read()
     tmp = tempfile.mkdtemp(prefix="tw-inventory-mutant-")
     copy = os.path.join(tmp, "includes")       # the sibling modules come along (api_server imports them)
     shutil.copytree(inc, copy, ignore=shutil.ignore_patterns("__pycache__"))
     target = os.path.join(copy, "api_server.py")
     try:
-        for name, prefix, old, new in MUTANTS:
+        for name, prefix, fname, old, new in MUTANTS:
+            with open(os.path.join(inc, fname), encoding="utf-8") as f:
+                src = f.read()
             if old and src.count(old) != 1:
-                print("MUTANT %-58s CANNOT APPLY (%r found %d times) - update MUTANTS" % (name, old, src.count(old)))
+                print("MUTANT %-58s CANNOT APPLY (%r found %d times in %s) - update MUTANTS" % (
+                    name, old, src.count(old), fname))
                 ok = False
                 continue
-            with open(target, "w", encoding="utf-8") as f:
+            with open(os.path.join(copy, fname), "w", encoding="utf-8") as f:
                 f.write(src.replace(old, new) if old else src)
             cases = {c for c in base_cases if c[1].startswith(prefix)}
             results, _slow, errors = run_modes(target, cases)
+            with open(os.path.join(copy, fname), "w", encoding="utf-8") as f:
+                f.write(src)
             want = {k: v for k, v in golden.items() if k.split(" ", 3)[3] in {p for _m, p in cases}}
             diffs = [k for k in sorted(set(want) | set(results)) if want.get(k) != results.get(k)]
             changed = bool(diffs) or bool(errors)

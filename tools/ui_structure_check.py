@@ -316,13 +316,13 @@ def shaping_checks(t, html, dash):
           and ids.get("sqm-engine") is not None and ids["sqm-engine"].parent is form,
           "Traffic Shaping: the Ookla hint sits in the test toolbar, next to the engine choice (hidden until needed)")
     m = re.search(r'<p class="sqm-engine-hint" id="sqm-engine-hint" hidden>(.*?)</p>', html, re.S)
-    api = read(os.path.join(ROOT, "www", "includes", "api_server.py"))
+    api = read(os.path.join(ROOT, "www", "includes", "sqm.py"))
     am = re.search(r'SQM_SPEEDTEST_INSTALL = "([^"]+)"\nSQM_SPEEDTEST_HINT = \("([^"]+)"\n\s+"([^"]+)" % SQM_SPEEDTEST_INSTALL\)', api)
     api_hint = (am.group(2) + am.group(3)) % ("`%s`" % am.group(1)).strip("`") if am else ""
     ui_hint = re.sub(r"\s+", " ", re.sub(r"<button[^>]*>Copy</button>", "", re.sub(r"</?code[^>]*>", "", m.group(1)))) if m else ""
     check(am and m and ui_hint == api_hint.replace("`", "") and am.group(1) == "sudo bash /var/www/html/scripts/install-speedtest.sh"
           and '<code id="sqm-engine-cmd">sudo bash /var/www/html/scripts/install-speedtest.sh</code>' in m.group(1),
-          "Traffic Shaping: the hint's text == api_server.py SQM_SPEEDTEST_HINT, the command in a <code> (%r)" % ui_hint)
+          "Traffic Shaping: the hint's text == sqm.py SQM_SPEEDTEST_HINT, the command in a <code> (%r)" % ui_hint)
     cp = ids.get("sqm-engine-copy")
     check(cp is not None and cp.tag == "button" and cp.attrs.get("type") == "button" and "btn" in cp.cls() and "btn-sm" in cp.cls()
           and cp.parent is hint, "Traffic Shaping: a Copy button (existing btn btn-sm) in the hint")

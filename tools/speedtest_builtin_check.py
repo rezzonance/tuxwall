@@ -53,6 +53,7 @@ def check(cond, name):
 
 H = api_harness.Harness(name="api_server_speedtest_builtin")
 M = H.mod
+S = M._sqm          # Traffic Shaping lives in www/includes/sqm.py (3.6.0 split)
 TMP = H.scratch
 RealPopen = api_harness._real["subprocess.Popen"]
 real_run = api_harness._real["subprocess.run"]
@@ -65,21 +66,21 @@ def _never(*a, **k):
     raise RuntimeError("the real Ookla speedtest never runs in this check")
 
 
-M.sqm_run_speedtest = _never
+S.sqm_run_speedtest = _never
 subprocess._USE_POSIX_SPAWN = False                    # the sandbox blocks os.posix_spawn: fork_exec instead
 api_harness._allowed_dirs.append("/dev/null")         # stderr=DEVNULL for the child processes
-check(M.SQM_CF_BASE == "https://speed.cloudflare.com" and "TuxWall/" in M._sqm_cf_headers()["User-Agent"],
+check(S.SQM_CF_BASE == "https://speed.cloudflare.com" and "TuxWall/" in S._sqm_cf_headers()["User-Agent"],
       "production endpoint + User-Agent TuxWall/<version>")
-check(M.SQM_CF_STREAMS == (8, 32) and M.SQM_CF_STREAM_STEP == 8 and M.SQM_CF_SETTLE >= 2.0 and M.SQM_CF_MEASURE >= 1.5
-      and M.SQM_CF_GAIN == 0.05 and M.SQM_CF_NEW_SHARE == 0.5,
+check(S.SQM_CF_STREAMS == (8, 32) and S.SQM_CF_STREAM_STEP == 8 and S.SQM_CF_SETTLE >= 2.0 and S.SQM_CF_MEASURE >= 1.5
+      and S.SQM_CF_GAIN == 0.05 and S.SQM_CF_NEW_SHARE == 0.5,
       "ramp: 8 streams, +8 per step up to 32, >= 2 s settle + >= 1.5 s measured per step, 5 %% gain / 50 %% share")
 # the steps 8 -> 32 (+ one re-measure each) and the steady window fit a phase; the whole test stays about a minute
-_step = M.SQM_CF_SETTLE + M.SQM_CF_MEASURE
-check(M.SQM_CF_PHASE >= 4 * _step + M.SQM_CF_STEADY_MIN and M.SQM_CF_STEADY_MIN >= 5
-      and M.SQM_BLOAT_IDLE + 2 * M.SQM_CF_PHASE + 8 <= M.SQM_CF_TIMEOUT <= 90,
-      "phase %s s: room for 4 steps + %s s steady; whole test <= %s s <= 90" % (M.SQM_CF_PHASE, M.SQM_CF_STEADY_MIN, M.SQM_CF_TIMEOUT))
-check(M.SQM_CF_DOWN_BYTES[0] < 100_000_000 and M.SQM_CF_DOWN_BYTES[0] >= 90_000_000 and list(M.SQM_CF_DOWN_BYTES) == sorted(M.SQM_CF_DOWN_BYTES, reverse=True)
-      and M.SQM_CF_DOWN_BYTES[-1] == 25_000_000, "download requests: just under Cloudflare's 100 MB limit, smaller sizes to fall back to")
+_step = S.SQM_CF_SETTLE + S.SQM_CF_MEASURE
+check(S.SQM_CF_PHASE >= 4 * _step + S.SQM_CF_STEADY_MIN and S.SQM_CF_STEADY_MIN >= 5
+      and S.SQM_BLOAT_IDLE + 2 * S.SQM_CF_PHASE + 8 <= S.SQM_CF_TIMEOUT <= 90,
+      "phase %s s: room for 4 steps + %s s steady; whole test <= %s s <= 90" % (S.SQM_CF_PHASE, S.SQM_CF_STEADY_MIN, S.SQM_CF_TIMEOUT))
+check(S.SQM_CF_DOWN_BYTES[0] < 100_000_000 and S.SQM_CF_DOWN_BYTES[0] >= 90_000_000 and list(S.SQM_CF_DOWN_BYTES) == sorted(S.SQM_CF_DOWN_BYTES, reverse=True)
+      and S.SQM_CF_DOWN_BYTES[-1] == 25_000_000, "download requests: just under Cloudflare's 100 MB limit, smaller sizes to fall back to")
 
 FAKE = r'''
 import json, socket, ssl, sys, threading, time
@@ -268,42 +269,42 @@ def mode(port, **cfg):
 try:
     srv, PORT = start_server()
     BASE = "http://127.0.0.1:%d" % PORT
-    M.SQM_CF_BASE = BASE
+    S.SQM_CF_BASE = BASE
     # scaled-down timings for the harness (the real ones: 2 s settle, 1.5 s measured, >= 5 s steady, 24 s phases)
-    M.SQM_CF_SETTLE, M.SQM_CF_MEASURE, M.SQM_CF_STEADY_MIN, M.SQM_CF_PHASE = 1.0, 1.0, 3.0, 8
+    S.SQM_CF_SETTLE, S.SQM_CF_MEASURE, S.SQM_CF_STEADY_MIN, S.SQM_CF_PHASE = 1.0, 1.0, 3.0, 8
 
     # ── preflight + failure messages ───────────────────────────────────────
     mode(PORT)
-    rtt, colo = M.sqm_cf_preflight()
+    rtt, colo = S.sqm_cf_preflight()
     st = ctl(PORT, "/__stats")
     check(colo == "TST" and 0 <= rtt < 1000 and st["ua"] == ["TuxWall/%s" % M.TUXWALL_VERSION],
           "preflight: reachable, colo from cf-ray, User-Agent TuxWall/<version> (%s %s %s)" % (rtt, colo, st["ua"]))
     closed = PORT + 1 if PORT < 65000 else PORT - 1
     api_harness._allowed_ports.add(closed)
     try:
-        M.sqm_cf_preflight("http://127.0.0.1:%d" % closed)
+        S.sqm_cf_preflight("http://127.0.0.1:%d" % closed)
         check(False, "preflight: a closed port is an error")
-    except M.SqmCfError as exc:
+    except S.SqmCfError as exc:
         check("unreachable" in str(exc) and "refused" in str(exc) and "Traceback" not in str(exc), "preflight: unreachable -> %s" % exc)
     import socket as _s
-    check("no DNS answer" in M._sqm_cf_reason(_s.gaierror(-2, "Name or service not known")), "reason: DNS failure -> no internet?")
-    check(M._sqm_cf_reason(_s.timeout()) == "timed out" and M._sqm_cf_reason(ConnectionResetError()) == "connection reset"
-          and "unreachable" in M._sqm_cf_reason(OSError(101, "x")), "reason: timeout / reset / network unreachable")
+    check("no DNS answer" in S._sqm_cf_reason(_s.gaierror(-2, "Name or service not known")), "reason: DNS failure -> no internet?")
+    check(S._sqm_cf_reason(_s.timeout()) == "timed out" and S._sqm_cf_reason(ConnectionResetError()) == "connection reset"
+          and "unreachable" in S._sqm_cf_reason(OSError(101, "x")), "reason: timeout / reset / network unreachable")
     mode(PORT, mode="429")
     try:
-        M.sqm_cf_preflight()
+        S.sqm_cf_preflight()
         check(True, "preflight: bytes=0 still answers while __down payloads get 429")
-    except M.SqmCfError:
+    except S.SqmCfError:
         check(False, "preflight: bytes=0 still answers while __down payloads get 429")
 
     # ── rate maths ─────────────────────────────────────────────────────────
     smp = [(0.0, 0), (1.0, 1_000_000), (2.0, 3_000_000), (3.0, 6_000_000), (4.0, 9_000_000)]
-    check(M._sqm_cf_rate(smp, 2.0, 4.0) == 24e6 and M._sqm_cf_rate(smp, 0, 4) == 18e6 and M._sqm_cf_rate(smp, 5, 6) is None,
+    check(S._sqm_cf_rate(smp, 2.0, 4.0) == 24e6 and S._sqm_cf_rate(smp, 0, 4) == 18e6 and S._sqm_cf_rate(smp, 5, 6) is None,
           "rate: bits/s over a window of cumulative samples")
 
     def phase(d, dur, **cfg):
         mode(PORT, **cfg)
-        ph = M.SqmCfPhase(d, dur).run()
+        ph = S.SqmCfPhase(d, dur).run()
         return ph, ctl(PORT, "/__stats")
 
     def mbit(x):
@@ -319,7 +320,7 @@ try:
     check(abs((ph["bps"] or 0) - 2e9) / 2e9 <= 0.10, "multi-gig: steady state within 10 %% of the 2 Gbit line (%d Mbit)" % mbit(ph["bps"]))
     check(ph["maxed"] is True and abs((ph["per_stream_bps"] or 0) - 60e6) / 60e6 < 0.15,
           "multi-gig: still rising with all 32 busy at ~60 Mbit each -> maxed (%s, %d Mbit/conn)" % (ph["maxed"], mbit(ph["per_stream_bps"])))
-    check([n for n, _ in ph["steps"]] == [8, 16, 24, 32] and ph["steady"][0] >= ph["t0"] + 6 + M.SQM_CF_SETTLE - 0.3,
+    check([n for n, _ in ph["steps"]] == [8, 16, 24, 32] and ph["steady"][0] >= ph["t0"] + 6 + S.SQM_CF_SETTLE - 0.3,
           "multi-gig: 8 -> 16 -> 24 -> 32, the steady window starts after the last streams settled %s" % ph["steps"])
     # 75 Mbit/s per connection: 32 streams hit the 2 Gbit total - still 32, but each connection lost a share -> not maxed
     ph, st = phase("down", 12, cap=2e9, conn_cap=75e6, conn_ramp=0.6)
@@ -329,8 +330,8 @@ try:
     ph, st = phase("down", 8, cap=1e9)
     check(ph["streams"] == 16 and abs((ph["bps"] or 0) - 1e9) / 1e9 <= 0.10 and ph["maxed"] is False,
           "1 Gbit line: stops at 16 streams, %d Mbit, not maxed (%s)" % (mbit(ph["bps"]), ph["steps"]))
-    check(ph["down_bytes"] == M.SQM_CF_DOWN_BYTES[0] and set(st["sizes"]) == {M.SQM_CF_DOWN_BYTES[0]} and not ph["statuses"],
-          "download requests of %d bytes (%s)" % (M.SQM_CF_DOWN_BYTES[0], sorted(set(st["sizes"]))))
+    check(ph["down_bytes"] == S.SQM_CF_DOWN_BYTES[0] and set(st["sizes"]) == {S.SQM_CF_DOWN_BYTES[0]} and not ph["statuses"],
+          "download requests of %d bytes (%s)" % (S.SQM_CF_DOWN_BYTES[0], sorted(set(st["sizes"]))))
     # saturating line (400 Mbit total, 50 Mbit per connection): 8 fill it, 16 add nothing
     ph, st = phase("down", 8, cap=400e6, conn_cap=50e6)
     check(ph["streams"] == 16 and st["max_active"] <= 16, "ramp: 8 -> 16 streams, then saturated - no more (%d, server saw %d)"
@@ -339,8 +340,8 @@ try:
     check(sum(int(x) for x in [ph["samples"][-1][1]]) == ph["bytes"] and ph["bytes"] <= st["sent"]
           and st["sent"] - ph["bytes"] <= 0.1 * st["sent"],
           "accounting: bytes counted over all streams = what arrived (%d of %d sent)" % (ph["bytes"], st["sent"]))
-    check(ph["steady"][0] - ph["t0"] >= M.SQM_CF_SETTLE + M.SQM_CF_MEASURE + M.SQM_CF_SETTLE - 0.01 and ph["t1"] - ph["t0"] <= 8.6
-          and ph["steady"][1] - ph["steady"][0] >= M.SQM_CF_STEADY_MIN, "ramp-up + settle trimmed; phase ends on time")
+    check(ph["steady"][0] - ph["t0"] >= S.SQM_CF_SETTLE + S.SQM_CF_MEASURE + S.SQM_CF_SETTLE - 0.01 and ph["t1"] - ph["t0"] <= 8.6
+          and ph["steady"][1] - ph["steady"][0] >= S.SQM_CF_STEADY_MIN, "ramp-up + settle trimmed; phase ends on time")
     # per-connection cap only: more streams keep helping -> the 32 stream ceiling, flagged
     ph, st = phase("down", 12, conn_cap=25e6, conn_ramp=0.3)
     check(ph["streams"] == 32 and abs((ph["bps"] or 0) - 800e6) / 800e6 < 0.1 and ph["maxed"] is True,
@@ -372,16 +373,16 @@ try:
     mode(PORT, mode="429")
     t0 = time.time()
     try:
-        M.sqm_run_cloudflare("TST")
+        S.sqm_run_cloudflare("TST")
         check(False, "429 everywhere -> error")
-    except M.SqmCfError as exc:
+    except S.SqmCfError as exc:
         check("HTTP 429" in str(exc) and time.time() - t0 < 2 * 8 + 4, "429 -> a clean error, streams give up (%s, %.1f s)" % (exc, time.time() - t0))
     mode(PORT, mode="updead", cap=300e6)
-    data, marks, warns = M.sqm_run_cloudflare("TST")
+    data, marks, warns = S.sqm_run_cloudflare("TST")
     check(data["download"] and data["upload"] is None and "download" in marks and "upload" not in marks
           and any(w.startswith("Upload failed") for w in warns), "partial: download kept, upload failed -> warning %s" % warns)
     mode(PORT, cap=300e6)
-    data, marks, warns = M.sqm_run_cloudflare("TST", deadline=time.time() + 12)
+    data, marks, warns = S.sqm_run_cloudflare("TST", deadline=time.time() + 12)
     check(data["download"] and data["upload"] is None and any("ran out of time" in w for w in warns),
           "deadline: a phase that does not fit is skipped, not overrun %s" % warns)
     check(data["server"]["name"] == "Cloudflare TST" and data["engine"] == "cloudflare", "result names the Cloudflare colo")
@@ -422,7 +423,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
             raise api_harness.SideEffectBlocked("os.kill")
         return REAL_KILL(pid, sig)
 
-    saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY)
+    saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY)
     conf_path = os.path.join(TMP, "sqm.conf")
     with open(conf_path, "w") as f:
         f.write("WAN=stubwan0\nUP_RATE=271mbit\nDOWN_RATE=2155mbit\n")
@@ -430,28 +431,28 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
     def run_test(wait=40, **kw):
         open(LOG, "w").close()
         t0 = time.time()
-        M.sqm_speedtest_start(**kw)
-        while time.time() - t0 < wait and M.sqm_speedtest_status()["running"]:
+        S.sqm_speedtest_start(**kw)
+        while time.time() - t0 < wait and S.sqm_speedtest_status()["running"]:
             time.sleep(0.1)
-        return M.sqm_speedtest_status(), open(LOG).read().splitlines(), time.time() - t0
+        return S.sqm_speedtest_status(), open(LOG).read().splitlines(), time.time() - t0
 
     try:
         subprocess.Popen, subprocess.run, os.kill = StubPopen, real_run, stub_kill
         os.environ["PATH"] = STUB
-        M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
-        M.SQM_CF_PHASE = 7                  # room for one step (8 -> 16) and the steady window
-        M._SQM_TESTS = None
+        S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
+        S.SQM_CF_PHASE = 7                  # room for one step (8 -> 16) and the steady window
+        S._SQM_TESTS = None
         # engine selection
-        check(M.sqm_engines() == ["cloudflare"], "engines: Ookla absent -> built-in only")
+        check(S.sqm_engines() == ["cloudflare"], "engines: Ookla absent -> built-in only")
         try:
-            M.sqm_speedtest_start(engine="ookla")
+            S.sqm_speedtest_start(engine="ookla")
             check(False, "start ookla without the CLI refused")
-        except M.SqmTestRefused as exc:
-            check("not installed" in str(exc) and "Ookla" in str(exc) and not M.sqm_speedtest_status()["running"],
+        except S.SqmTestRefused as exc:
+            check("not installed" in str(exc) and "Ookla" in str(exc) and not S.sqm_speedtest_status()["running"],
                   "start: Ookla absent -> refused with the install hint (%s)" % exc)
         r = H.request("GET", "/api/sqm", role="viewer")
         check(r.status == 200 and r.json["engines"] == ["cloudflare"] and r.json["engine_default"] == "cloudflare"
-              and r.json["speedtest_hint"] == M.SQM_SPEEDTEST_HINT and "doesn't ship it" in r.json["speedtest_hint"]
+              and r.json["speedtest_hint"] == S.SQM_SPEEDTEST_HINT and "doesn't ship it" in r.json["speedtest_hint"]
               and "`sudo bash /var/www/html/scripts/install-speedtest.sh`" in r.json["speedtest_hint"]
               and "shows Ookla's licence first" in r.json["speedtest_hint"],
               "GET /api/sqm: engines + an accurate hint about Ookla (%s)" % (r.json or {}).get("engines"))
@@ -459,7 +460,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
             f.write(PY + "import sys\nsys.exit(1)\n")
         os.chmod(os.path.join(OOKLA, "speedtest"), 0o755)
         os.environ["PATH"] = STUB + os.pathsep + OOKLA
-        check(M.sqm_engines() == ["cloudflare", "ookla"], "engines: Ookla installed -> both offered")
+        check(S.sqm_engines() == ["cloudflare", "ookla"], "engines: Ookla installed -> both offered")
         os.environ["PATH"] = STUB
 
         # line speed: preflight, idle (HTTP probes, ping dead), shaping lifted, phases, restored, stored
@@ -476,13 +477,13 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         i_del = [i for i, ln in enumerate(log) if ln.startswith("tc qdisc del")]
         check(len(i_del) == 3 and log[-1] == "bash /stub/tuxwall-sqm.sh" and log.index(next(ln for ln in log if ln.startswith("ping "))) < i_del[0],
               "e2e line: shaping lifted after the idle phase, restored at the end %s" % log)
-        tests = M.get_sqm_tests().list()
+        tests = S.get_sqm_tests().list()
         check(len(tests) == 1 and tests[0]["engine"] == "cloudflare" and tests[0]["shaped"] is False and tests[0]["grade"] == "B"
               and tests[0]["server"] == "Cloudflare TST", "e2e line: stored with engine cloudflare, shaped false")
-        check(took < M.SQM_BLOAT_IDLE + 2 * M.SQM_CF_PHASE + 8, "e2e line: %.1f s (idle + 2 phases + overhead)" % took)
+        check(took < S.SQM_BLOAT_IDLE + 2 * S.SQM_CF_PHASE + 8, "e2e line: %.1f s (idle + 2 phases + overhead)" % took)
         sug = res.get("suggestion") or {}
         # 3.5.2: a built-in run never lowers a limit above 1 Gbit/s; why is said once, by the suggestion (not the run's warnings)
-        sg_ = M.sqm_limit_suggestion(tests, M.load_sqm_conf()) or {}
+        sg_ = S.sqm_limit_suggestion(tests, S.load_sqm_conf()) or {}
         check(sug.get("held", {}).get("down") == "ceiling" and sug.get("down_suggested") is None
               and not any("lowering" in w or "tops out" in w for w in sug.get("warnings", []))
               and not any("slower tier" in w or "Consider shaping" in w for w in sug.get("warnings", []))
@@ -499,34 +500,34 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         touched = [ln for ln in log if ln.startswith("bash ") or (ln.startswith("tc ") and ln.split()[1:4] != ["-s", "qdisc", "show"])]
         check(not st_["error"] and st_["shaped"] and (st_["result"] or {}).get("shaped") is True and not touched,
               "e2e shaped: done, qdiscs untouched (%s)" % touched)
-        tests = M.get_sqm_tests().list()
+        tests = S.get_sqm_tests().list()
         check(len(tests) == 2 and tests[-1]["shaped"] is True and tests[-1]["engine"] == "cloudflare"
-              and M.sqm_limit_suggestion(tests)["runs"] == 1, "e2e shaped: stored shaped, the suggestion ignores it")
+              and S.sqm_limit_suggestion(tests)["runs"] == 1, "e2e shaped: stored shaped, the suggestion ignores it")
 
         # unreachable: a clean error before shaping is touched, nothing stored
-        M.SQM_CF_BASE = "http://127.0.0.1:%d" % closed
+        S.SQM_CF_BASE = "http://127.0.0.1:%d" % closed
         st_, log, took = run_test(engine="cloudflare")
         check(st_["error"] and "unreachable" in st_["error"] and not any(ln.startswith(("tc qdisc", "bash")) for ln in log)
-              and len(M.get_sqm_tests().list()) == 2 and took < 10,
+              and len(S.get_sqm_tests().list()) == 2 and took < 10,
               "e2e unreachable: '%s', shaping never lifted, nothing stored" % st_["error"])
-        M.SQM_CF_BASE = BASE
+        S.SQM_CF_BASE = BASE
         # everything 429 after shaping was lifted -> error + shaping restored
         mode(PORT, mode="429")
         st_, log, took = run_test(engine="cloudflare")
-        check(st_["error"] and "HTTP 429" in st_["error"] and log and log[-1] == "bash /stub/tuxwall-sqm.sh" and len(M.get_sqm_tests().list()) == 2,
+        check(st_["error"] and "HTTP 429" in st_["error"] and log and log[-1] == "bash /stub/tuxwall-sqm.sh" and len(S.get_sqm_tests().list()) == 2,
               "e2e failed phases: error '%s', shaping restored, nothing stored" % st_["error"])
         # partial: upload fails -> result with a warning, not stored (both speeds needed)
         mode(PORT, mode="updead", cap=300e6)
         st_, log, took = run_test(engine="cloudflare")
         res = st_["result"] or {}
         check(not st_["error"] and res.get("down_mbps") and res.get("up_mbps") is None and any("Upload failed" in w for w in res.get("warnings", []))
-              and len(M.get_sqm_tests().list()) == 2, "e2e partial: download reported, upload warning %s" % res.get("warnings"))
+              and len(S.get_sqm_tests().list()) == 2, "e2e partial: download reported, upload warning %s" % res.get("warnings"))
         # every connection busy and still rising (25 Mbit/s each, no total limit): flagged, stored, no cut suggested
         mode(PORT, conn_cap=25e6)
         st_, log, took = run_test(engine="cloudflare")
         res = st_["result"] or {}
         sug = res.get("suggestion") or {}
-        tests = M.get_sqm_tests().list()
+        tests = S.get_sqm_tests().list()
         rec_ = tests[-1] if len(tests) == 3 else {}
         check(not st_["error"] and res.get("maxed") is True and "down" in res.get("maxed_dirs", []) and res["streams"]["down"] == 16
               and 20 <= (res.get("per_stream_mbps") or {}).get("down", 0) <= 30,
@@ -539,9 +540,9 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
               and not any("slower tier" in w for w in sug.get("warnings", [])),
               "e2e maxed: no lower download limit suggested (cap 2155) %s" % sug)
         check(rec_.get("maxed") is True and rec_.get("maxed_dirs") and rec_["streams"]["down"] == 16 and rec_["per_stream_mbps"]["down"]
-              and M._sqm_test_valid(rec_), "e2e maxed: stored with streams / per_stream_mbps / maxed %s"
+              and S._sqm_test_valid(rec_), "e2e maxed: stored with streams / per_stream_mbps / maxed %s"
               % {k: rec_.get(k) for k in ("streams", "per_stream_mbps", "maxed", "maxed_dirs")})
-        sg_ = M.sqm_limit_suggestion(tests, M.load_sqm_conf())
+        sg_ = S.sqm_limit_suggestion(tests, S.load_sqm_conf())
         check(sg_ and sg_["held"].get("down") == "ceiling" and sg_["down_mbit"] == 2155 and sg_["engine"] == "cloudflare", "e2e maxed: the suggestion box keeps 2155 too %s"
               % (sg_ or {}).get("held"))
         alive = []
@@ -560,15 +561,15 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
     finally:
         subprocess.Popen, subprocess.run, os.kill = saved[0], saved[1], saved[2]
         os.environ["PATH"] = EMPTY
-        M.SQM_CONF, M.SQM_SCRIPT, M.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
+        S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
 
     # ── start API ──────────────────────────────────────────────────────────
     for b_ in ({"engine": "cloudflare"}, {"engine": "ookla", "shaped": True}, {}):
-        o = M.sqm_test_options(b_, json.dumps(b_).encode())
+        o = S.sqm_test_options(b_, json.dumps(b_).encode())
         check(o == {"shaped": bool(b_.get("shaped")), "engine": b_.get("engine", "cloudflare")}, "options %s -> %s" % (b_, o))
     for b_ in ({"engine": "OOKLA"}, {"engine": 1}, {"engine": None}, {"engine": ["ookla"]}, {"engine": "iperf"}, {"engine": "cloudflare", "url": "x"}):
         r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body=b_)
-        check(r.status == 400 and not M._sqm_test_job["running"], "start %s -> 400 (%s)" % (b_, r.status))
+        check(r.status == 400 and not S._sqm_test_job["running"], "start %s -> 400 (%s)" % (b_, r.status))
     r = H.request("POST", "/api/sqm/speedtest/start", role="viewer", origin=H.SAME, body={"engine": "cloudflare"})
     check(r.status == 403, "start: viewer 403")
     r = H.request("POST", "/api/sqm/speedtest/start", origin=H.SAME, body={"engine": "cloudflare"})
@@ -581,40 +582,40 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
     path_saved = os.environ.get("PATH")
     os.environ["PATH"] = os.path.join(TMP, "ookla")
     try:
-        check(M.sqm_engines() == ["cloudflare", "ookla"] and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "gate: CLI there, not accepted")
+        check(S.sqm_engines() == ["cloudflare", "ookla"] and not os.path.exists(S.SQM_OOKLA_ACCEPT_FILE), "gate: CLI there, not accepted")
         r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body={"engine": "ookla"})
-        check(r.status == 409 and "not been accepted" in r.json["error"] and not M._sqm_test_job["running"],
+        check(r.status == 409 and "not been accepted" in r.json["error"] and not S._sqm_test_job["running"],
               "start ookla before acceptance -> 409 with a clear message (%s)" % r.status)
         r = H.request("GET", "/api/sqm", role="viewer")
-        check(r.status == 200 and r.json["ookla"]["accepted"] is False and r.json["ookla"]["eula"] == M.SQM_OOKLA_EULA_URL
-              and r.json["ookla"]["privacy"] == M.SQM_OOKLA_PRIVACY_URL, "GET /api/sqm: ookla.accepted false + the links")
+        check(r.status == 200 and r.json["ookla"]["accepted"] is False and r.json["ookla"]["eula"] == S.SQM_OOKLA_EULA_URL
+              and r.json["ookla"]["privacy"] == S.SQM_OOKLA_PRIVACY_URL, "GET /api/sqm: ookla.accepted false + the links")
         for role_, origin_, want in (("viewer", H.SAME, 403), (None, H.SAME, 401), ("admin", "https://evil.example", 403)):
             r = H.request("POST", "/api/sqm/ookla/accept", role=role_, origin=origin_, body={"accept": True})
-            check(r.status == want and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE),
+            check(r.status == want and not os.path.exists(S.SQM_OOKLA_ACCEPT_FILE),
                   "accept: %s / %s -> %s (%s), nothing recorded" % (role_, origin_, want, r.status))
         for b_ in ({}, {"accept": "yes"}, {"accept": 1}, {"accept": True, "by": "x"}, {"accept": None}):
             r = H.request("POST", "/api/sqm/ookla/accept", role="admin", origin=H.SAME, body=b_)
-            check(r.status == 400 and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "accept %s -> 400 (%s)" % (b_, r.status))
+            check(r.status == 400 and not os.path.exists(S.SQM_OOKLA_ACCEPT_FILE), "accept %s -> 400 (%s)" % (b_, r.status))
         r = H.request("POST", "/api/sqm/ookla/accept", role="admin", origin=H.SAME, body={"accept": True})
-        acc = json.load(open(M.SQM_OOKLA_ACCEPT_FILE)) if os.path.exists(M.SQM_OOKLA_ACCEPT_FILE) else {}
+        acc = json.load(open(S.SQM_OOKLA_ACCEPT_FILE)) if os.path.exists(S.SQM_OOKLA_ACCEPT_FILE) else {}
         check(r.status == 200 and r.json["accepted"] is True and acc.get("by") and acc.get("accepted") is True
               and acc.get("tuxwall_version") == M.TUXWALL_VERSION, "accept: admin + same origin -> recorded (who, when, version)")
         r = H.request("GET", "/api/sqm", role="viewer")
         check(r.json["ookla"]["accepted"] is True and r.json["ookla"]["accepted_at"], "GET /api/sqm: accepted + when")
         r = H.request("POST", "/api/sqm/ookla/accept", role="admin", origin=H.SAME, body={"accept": False})
-        check(r.status == 200 and r.json["accepted"] is False and not os.path.exists(M.SQM_OOKLA_ACCEPT_FILE), "accept false: withdrawn")
+        check(r.status == 200 and r.json["accepted"] is False and not os.path.exists(S.SQM_OOKLA_ACCEPT_FILE), "accept false: withdrawn")
     finally:
         os.environ["PATH"] = path_saved
-    M._sqm_test_job["running"] = True
+    S._sqm_test_job["running"] = True
     try:
         r = H.request("POST", "/api/sqm/speedtest/start", role="admin", origin=H.SAME, body={"engine": "cloudflare", "shaped": False})
         check(r.status == 409 and "already running" in r.json["error"], "start: one test at a time (409)")
     finally:
-        M._sqm_test_job["running"] = False
+        S._sqm_test_job["running"] = False
     import route_policy  # noqa: E402
     check("POST /api/sqm/speedtest/start" not in route_policy.VIEWER_OK and "GET /api/sqm/speedtest/status" in route_policy.VIEWER_OK,
           "route_policy unchanged: starting is admin, progress viewer-readable")
-    src = open(os.path.join(ROOT, "www", "includes", "api_server.py")).read()
+    src = open(os.path.join(ROOT, "www", "includes", "sqm.py")).read()
     check("__down?bytes=" in src and '"/__up"' in src and "speed.cloudflare.com" in src and src.count("SQM_CF_BASE =") == 1,
           "engine: Cloudflare's public endpoints, one base URL constant")
 
@@ -626,14 +627,14 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
                         "-addext", "subjectAltName=IP:127.0.0.1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         op.wait(timeout=60)
         tsrv, TPORT = start_server(cert)
-        M.SQM_CF_BASE = "https://127.0.0.1:%d" % TPORT
-        M._SQM_CF_SSL = TLS[TPORT] = ssl.create_default_context(cafile=cert + ".crt")
+        S.SQM_CF_BASE = "https://127.0.0.1:%d" % TPORT
+        S._SQM_CF_SSL = TLS[TPORT] = ssl.create_default_context(cafile=cert + ".crt")
         out = {}
         # 1) a 2.5 Gbit line at 80 Mbit/s per connection (all 32 streams busy) - the CPU of a real multi-gig run
         mode(TPORT, cap=2.5e9, conn_cap=80e6, conn_ramp=0.6)
         r0 = resource.getrusage(resource.RUSAGE_SELF)
         w0 = time.time()
-        ph = M.SqmCfPhase("down", 12).run()
+        ph = S.SqmCfPhase("down", 12).run()
         r1 = resource.getrusage(resource.RUSAGE_SELF)
         cpu = (r1.ru_utime - r0.ru_utime) + (r1.ru_stime - r0.ru_stime)
         gb = ph["bytes"] / 1e9
@@ -647,7 +648,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
             mode(TPORT)
             r0 = resource.getrusage(resource.RUSAGE_SELF)
             w0 = time.time()
-            ph = M.SqmCfPhase(d, 6).run()
+            ph = S.SqmCfPhase(d, 6).run()
             r1 = resource.getrusage(resource.RUSAGE_SELF)
             cpu = (r1.ru_utime - r0.ru_utime) + (r1.ru_stime - r0.ru_stime)
             gb = ph["bytes"] / 1e9
@@ -657,7 +658,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
         print("cpu (client, TLS loopback):", json.dumps(out))
         check(all(v["cpu_s_per_GB"] is not None and v["cores_at_2.5G"] < 1.0 for v in out.values()),
               "CPU: < 1 core for 2.5 Gbit/s in either direction %s" % {d: v["cores_at_2.5G"] for d, v in out.items()})
-        M._SQM_CF_SSL = None
+        S._SQM_CF_SSL = None
     else:
         print("cpu: openssl missing - skipped")
 finally:
