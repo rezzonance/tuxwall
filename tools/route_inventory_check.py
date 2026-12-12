@@ -686,6 +686,8 @@ MUTANTS = (
      "def get_llm_conf(", "def get_llm_conf_gone("),
     ("monitors: the insights series is gone", "/api/insights/history", "monitors.py",
      "    def series(self, rng):", "    def series_gone(self, rng):"),
+    ("agent proxy: a Handler method from AgentProxy is gone", "/api/security/tripwire/recovery", "agent_proxy.py",
+     "    def _tripwire_recovery_preview(self, identity):", "    def _tripwire_recovery_preview_gone(self, identity):"),
 )
 
 

@@ -16,7 +16,9 @@ patterns on the path variable become routes:
 Helpers and constants may live in the sibling modules api_server.py imports
 (the 3.6.0 split moves code out of it): `import plugin_host as _ph` makes
 `_ph.fn(self, path)` and `path in _ph.ROUTES` / `_ph.TABLE.get(path)` count,
-`from plugin_host import fn, ROUTES` the bare names. Siblings are the .py
+`from plugin_host import fn, ROUTES` the bare names, and self.<method>(path)
+calls follow Handler's base classes into them (Handler(_agp.AgentProxy, ...)).
+Siblings are the .py
 files next to api_server.py; their own imports are followed the same way.
 The "/api/..." literal coverage includes every sibling the target imports.
 
@@ -154,10 +156,12 @@ class Module:
                     self.consts[n.targets[0].id] = vals
         self.funcs = {}
         self.classes = []          # (class name, FunctionDef) for do_<METHOD> handlers
+        self.bases = {}            # class name -> its base expressions (mixins, maybe in a sibling module)
         for n in self.tree.body:
             if isinstance(n, ast.FunctionDef):
                 self.funcs[n.name] = n
             elif isinstance(n, ast.ClassDef):
+                self.bases[n.name] = list(n.bases)
                 for m in n.body:
                     if isinstance(m, ast.FunctionDef):
                         self.funcs["%s.%s" % (n.name, m.name)] = m
@@ -267,6 +271,11 @@ class Discovery:
         f = call.func
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "self":
             fn = mod.funcs.get("%s.%s" % (cls, f.attr))
+            for base in (mod.bases.get(cls, []) if fn is None else []):
+                # a base class / mixin, also one in a sibling module (Handler(_agp.AgentProxy, ...))
+                bmod, bname = self._ref(base, mod)
+                if bmod is not None and "%s.%s" % (bname, f.attr) in bmod.funcs:
+                    return bmod.funcs["%s.%s" % (bname, f.attr)], 1, bmod
             if fn is None:   # inherited / mixin: any class defining it
                 fn = next((v for k, v in mod.funcs.items() if k.endswith("." + f.attr)), None)
             return (fn, 1, mod) if fn is not None else (None, 0, None)
@@ -368,13 +377,16 @@ def discover(path=TARGET):
 _SELF_TEST_FILES = {
     "api_server.py": '''
 import routes_a as _ra
+import routes_m as _rm
 from routes_b import TABLE, b_post, B_PREFIXES
 ADMIN_GET_PREFIXES = ("/api/admin/",)
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(_rm.Mixin, BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         if path == "/api/main":
+            return
+        if self._mixin_get(path):
             return
         if path.startswith(ADMIN_GET_PREFIXES):
             pass
@@ -411,6 +423,16 @@ def b_post(h, path):
     if path in ("/api/b/save", "/api/b/delete"):
         return True
 ''',
+    "routes_m.py": '''
+class Mixin:
+    def _mixin_get(self, path):
+        if path == "/api/m/one":
+            return True
+        return self._mixin_more(path)
+
+    def _mixin_more(self, path):
+        return path.startswith("/api/m/more/")
+''',
     "routes_c.py": '''
 def deeper(h, path):
     return path == "/api/c/deep"
@@ -420,7 +442,7 @@ UNUSED_LITERAL = "/api/c/not-a-route"
 }
 _SELF_TEST_WANT = {
     "GET /api/main", "GET /api/a/one", "GET /api/a/list", "GET /api/a/set", "GET /api/b/t1", "GET /api/b/t2",
-    "GET /api/b/files/*", "GET /api/c/deep", "GET ^/api/a/(x|y)$",
+    "GET /api/b/files/*", "GET /api/c/deep", "GET ^/api/a/(x|y)$", "GET /api/m/one", "GET /api/m/more/*",
     "POST /api/b/save", "POST /api/b/delete", "POST /api/a/post1", "POST /api/a/post2",
 }
 
@@ -451,7 +473,7 @@ def self_test():
         if unc != {"/api/c/not-a-route": "routes_c.py:5"}:
             print("FAIL: coverage should flag exactly the sibling literal that is no route: %r" % (unc,))
             ok = False
-    print("route_discovery self-test: %s (%d routes from 4 modules)" % ("ok" if ok else "FAILED", len(got)))
+    print("route_discovery self-test: %s (%d routes from 5 modules)" % ("ok" if ok else "FAILED", len(got)))
     return ok
 
 

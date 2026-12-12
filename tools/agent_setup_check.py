@@ -522,7 +522,7 @@ def t_api():
     d = tempfile.mkdtemp(prefix="agent-api-")
     try:
         h.AGENT_BIN = d + "/none"
-        e = h._agent_error(mod.AgentError("connection refused", status=0))
+        e = h._agent_error(mod._agp.AgentError("connection refused", status=0))
         check(e.get("ok") is False and e.get("installed") is False and e.get("fix") == SETUP_CMD
               and SETUP_CMD in e.get("hint", ""), "binary missing -> installed:false + fix command (%s)" % e)
         b = d + "/opencode"
@@ -530,7 +530,7 @@ def t_api():
             f.write("#!/bin/sh\n")
         os.chmod(b, 0o755)
         h.AGENT_BIN = b
-        e = h._agent_error(mod.AgentError("connection refused", status=0))
+        e = h._agent_error(mod._agp.AgentError("connection refused", status=0))
         check(e.get("ok") is False and "installed" not in e and "journalctl" in e.get("hint", ""),
               "binary present -> the usual error (%s)" % e)
     finally:

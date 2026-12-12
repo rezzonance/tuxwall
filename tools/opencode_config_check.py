@@ -251,48 +251,48 @@ def t_api():
         os.fchown = lambda fd, uid, gid: None
     api.subprocess.run = lambda *a, **k: calls.append(list(a[0])) or subprocess.CompletedProcess(a[0], 0, "", "")
     try:
-        api.OPENCODE_CONF = d + "/opencode.json"
-        api.OPENCODE_LOCAL_CONF = d + "/opencode.local.json"
-        api.AGENT_LOCAL_CONF_DROPIN = d + "/20-local-config.conf"
+        api._agp.OPENCODE_CONF = d + "/opencode.json"
+        api._agp.OPENCODE_LOCAL_CONF = d + "/opencode.local.json"
+        api._agp.AGENT_LOCAL_CONF_DROPIN = d + "/20-local-config.conf"
         api.AGENT_KEYS_DIR = d + "/keys"     # never the host's /etc/tuxwall/agent/keys (root-only on a router)
         base = dict(DFLT, providers={"pkgp": {"name": "Pkg", "settings": {"baseURL": "http://127.0.0.1:1/v1"},
                                               "models": {"m": {"name": "m"}}}})
-        open(api.OPENCODE_CONF, "w").write(json.dumps(base))
-        os.chmod(api.OPENCODE_CONF, 0o644)
-        base_bytes = open(api.OPENCODE_CONF, "rb").read()
+        open(api._agp.OPENCODE_CONF, "w").write(json.dumps(base))
+        os.chmod(api._agp.OPENCODE_CONF, 0o644)
+        base_bytes = open(api._agp.OPENCODE_CONF, "rb").read()
 
         # legacy: no drop-in -> opencode.json as before, no restart
-        check(api._oc_conf_path() == api.OPENCODE_CONF, "no drop-in: the dashboard edits opencode.json")
-        conf = api._oc_conf_read()
+        check(api._agp._oc_conf_path() == api._agp.OPENCODE_CONF, "no drop-in: the dashboard edits opencode.json")
+        conf = api._agp._oc_conf_read()
         conf["model"] = "pkgp/m"
-        api._oc_conf_write(conf)
-        check(json.load(open(api.OPENCODE_CONF))["model"] == "pkgp/m" and os.path.exists(api.OPENCODE_CONF + ".bak"),
+        api._agp._oc_conf_write(conf)
+        check(json.load(open(api._agp.OPENCODE_CONF))["model"] == "pkgp/m" and os.path.exists(api._agp.OPENCODE_CONF + ".bak"),
               "no drop-in: opencode.json written (+ .bak)")
-        check(api._oc_conf_apply() is False and calls == [], "no drop-in: no agent restart (opencode hot-reloads)")
-        open(api.OPENCODE_CONF, "wb").write(base_bytes)
-        os.unlink(api.OPENCODE_CONF + ".bak")
+        check(api._agp._oc_conf_apply() is False and calls == [], "no drop-in: no agent restart (opencode hot-reloads)")
+        open(api._agp.OPENCODE_CONF, "wb").write(base_bytes)
+        os.unlink(api._agp.OPENCODE_CONF + ".bak")
 
         # local mode
-        open(api.AGENT_LOCAL_CONF_DROPIN, "w").write("[Service]\n")
-        check(api._oc_conf_path() == api.OPENCODE_LOCAL_CONF, "drop-in: the dashboard edits opencode.local.json")
-        check(api._oc_conf_read() == {}, "missing local file reads as {}")
-        conf = api._oc_conf_read()
+        open(api._agp.AGENT_LOCAL_CONF_DROPIN, "w").write("[Service]\n")
+        check(api._agp._oc_conf_path() == api._agp.OPENCODE_LOCAL_CONF, "drop-in: the dashboard edits opencode.local.json")
+        check(api._agp._oc_conf_read() == {}, "missing local file reads as {}")
+        conf = api._agp._oc_conf_read()
         conf["providers"] = {"mine": {"name": "Mine", "settings": {"baseURL": "http://127.0.0.1:2/v1"},
                                       "models": {"q": {"name": "q"}}}}
         conf["model"] = "mine/q"
-        api._oc_conf_write(conf)
-        check(open(api.OPENCODE_CONF, "rb").read() == base_bytes, "opencode.json untouched")
-        check(json.load(open(api.OPENCODE_LOCAL_CONF)) == conf, "local file written")
-        check(stat.S_IMODE(os.stat(api.OPENCODE_LOCAL_CONF).st_mode) == 0o644, "new local file takes opencode.json's mode")
-        check(not os.path.exists(api.OPENCODE_LOCAL_CONF + ".bak"), "no .bak for a file that did not exist")
-        api._oc_conf_write(dict(conf, model="pkgp/m"))
-        check(os.path.exists(api.OPENCODE_LOCAL_CONF + ".bak")
-              and stat.S_IMODE(os.stat(api.OPENCODE_LOCAL_CONF + ".bak").st_mode) == 0o600, "second write keeps .bak 0600")
-        api._oc_conf_write(conf)
-        view = api._oc_conf_view()
+        api._agp._oc_conf_write(conf)
+        check(open(api._agp.OPENCODE_CONF, "rb").read() == base_bytes, "opencode.json untouched")
+        check(json.load(open(api._agp.OPENCODE_LOCAL_CONF)) == conf, "local file written")
+        check(stat.S_IMODE(os.stat(api._agp.OPENCODE_LOCAL_CONF).st_mode) == 0o644, "new local file takes opencode.json's mode")
+        check(not os.path.exists(api._agp.OPENCODE_LOCAL_CONF + ".bak"), "no .bak for a file that did not exist")
+        api._agp._oc_conf_write(dict(conf, model="pkgp/m"))
+        check(os.path.exists(api._agp.OPENCODE_LOCAL_CONF + ".bak")
+              and stat.S_IMODE(os.stat(api._agp.OPENCODE_LOCAL_CONF + ".bak").st_mode) == 0o600, "second write keeps .bak 0600")
+        api._agp._oc_conf_write(conf)
+        view = api._agp._oc_conf_view()
         check(set(view["providers"]) == {"pkgp", "mine"} and view["model"] == "mine/q"
               and view["permissions"] == DFLT["permissions"], "view = defaults with the local file merged over")
-        check(api._oc_conf_apply() is True and calls[-1] == ["systemctl", "try-restart", "tuxwall-agent.service"],
+        check(api._agp._oc_conf_apply() is True and calls[-1] == ["systemctl", "try-restart", "tuxwall-agent.service"],
               "drop-in: a change restarts the agent (try-restart)")
         lst = {c["id"]: c for c in api.Handler._agent_custom_list()}
         check(lst.get("pkgp", {}).get("source") == "opencode.json" and lst.get("mine", {}).get("source") == "local",
@@ -305,13 +305,13 @@ def t_api():
         check(code == 409 and "package defaults" in res.get("error", ""), "package provider cannot be removed (%s)" % res)
         code, res = h._agent_providers_post("/api/agent/providers/custom/remove", {"id": "mine"})
         check(code == 409 and "default" in res.get("error", ""), "default model's provider: remove refused first")
-        api._oc_conf_write(dict(conf, model="pkgp/m"))
+        api._agp._oc_conf_write(dict(conf, model="pkgp/m"))
         calls[:] = []
         code, res = h._agent_providers_post("/api/agent/providers/custom/remove", {"id": "mine"})
-        loc = json.load(open(api.OPENCODE_LOCAL_CONF))
+        loc = json.load(open(api._agp.OPENCODE_LOCAL_CONF))
         check(code == 200 and res.get("restarted") is True and "providers" not in loc and loc.get("model") == "pkgp/m",
               "local provider removed from the local file, agent restarted (%s %s)" % (code, res))
-        check(open(api.OPENCODE_CONF, "rb").read() == base_bytes, "remove never touches opencode.json")
+        check(open(api._agp.OPENCODE_CONF, "rb").read() == base_bytes, "remove never touches opencode.json")
         code, res = h._agent_providers_post("/api/agent/providers/custom/remove", {"id": "nope"})
         check(code == 404, "unknown provider -> 404")
     finally:
