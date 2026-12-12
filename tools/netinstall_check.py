@@ -772,12 +772,12 @@ def check_installer_wait_online():
 
 
 def check_blocklist_save_race():
-    """api_server.save_blocklists: the first-start seed and the installer's
+    """dnsfilter.save_blocklists (api_server.py before 3.6.0): the first-start seed and the installer's
     first-download request save at once - one writer at a time (the loser's
     os.replace found its .tmp moved away -> empty reply on a fresh install)."""
     import ast
     import threading
-    src = read(os.path.join(ROOT, "www", "includes", "api_server.py"))
+    src = read(os.path.join(ROOT, "www", "includes", "dnsfilter.py"))     # out of api_server.py (3.6.0)
     tree = ast.parse(src)
     keep = []
     for node in tree.body:
@@ -788,8 +788,10 @@ def check_blocklist_save_race():
             keep.append(node)
     check(any(isinstance(n, ast.FunctionDef) for n in keep), "save_blocklists found")
     with tempfile.TemporaryDirectory() as td:
-        ns = {"os": os, "json": __import__("json"), "threading": threading,
-              "BLOCKLIST_DIR": td, "BLOCKLIST_CONFIG": os.path.join(td, "blocklists.json")}
+        import types
+        host = types.SimpleNamespace(BLOCKLIST_DIR=td, BLOCKLIST_CONFIG=os.path.join(td, "blocklists.json"))
+        ns = {"os": os, "json": __import__("json"), "threading": threading, "_host": host,
+              "BLOCKLIST_DIR": td, "BLOCKLIST_CONFIG": host.BLOCKLIST_CONFIG}
         exec(compile(ast.Module(body=keep, type_ignores=[]), "save_blocklists", "exec"), ns)
         errors = []
 

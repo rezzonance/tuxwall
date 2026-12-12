@@ -140,8 +140,8 @@ A._crowd.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1234, "ba
                                     "enforcement": {"mode": "nftables"}, "updated_at": int(NOW), "stale": False}
 A.build_dns = lambda: {"ok": True, "extended": True,
                        "totals": {"queries": 1000, "nxdomain": 250, "hitrate": 0.8125}}
-A.count_blocked_domains = lambda: 123456
-A.last_blocklist_update = lambda: NOW - 7200
+A._dnsf.count_blocked_domains = lambda: 123456
+A._dnsf.last_blocklist_update = lambda: NOW - 7200
 A.build_system = lambda: {
     "ok": True, "hostname": "gw", "tuxwall_version": "3.3.6", "kernel": "6.0", "uptime": 5000.0,
     "cpu": {"temp": 48.5}, "usage": {"cpu_pct": 3.2, "mem_pct": 41.0, "disk_pct": 12.3, "swap_pct": 0.0,

@@ -1268,7 +1268,7 @@ def t_api():
         # DW-5: an Access ban on an address the device only held before is not shown on it
         other = dict(dev, id=dw.mac_id(MAC_B), mac=MAC_B, ips=["192.0.2.77"], current_ips=["192.0.2.77"])
         mine = dict(dev, ips=["192.0.2.10", "192.0.2.77"], current_ips=["192.0.2.10"])
-        A.load_bans = lambda: [{"ip": "192.0.2.77"}, {"ip": "192.0.2.10"}]
+        A._dnsf.load_bans = lambda: [{"ip": "192.0.2.77"}, {"ip": "192.0.2.10"}]
         if A._qm is not None:
             check(A._quar_detail(mine, [mine, other])["lease_banned"] == ["192.0.2.10"]
                   and A._quar_detail(other, [mine, other])["lease_banned"] == ["192.0.2.77"],

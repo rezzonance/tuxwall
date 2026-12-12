@@ -672,6 +672,8 @@ MUTANTS = (
      "import os\n", "\n"),
     ("ids: the Suricata view is gone", "/api/security/suricata", "ids.py",
      "def build_suricata(", "def build_suricata_gone("),
+    ("dnsfilter: the RPZ view is gone", "/api/rpz", "dnsfilter.py",
+     "def build_rpz(", "def build_rpz_gone("),
 )
 
 
