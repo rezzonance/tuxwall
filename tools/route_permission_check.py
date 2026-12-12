@@ -554,7 +554,7 @@ def check_coverage(d, res, report=True):
             for lit, why in sorted(explained.items()):
                 print("  not a route: %-28s %s" % (lit, why))
     for lit in unexplained:
-        res.failures.append(("coverage", "\"%s\" (api_server.py line %d) is not covered by route discovery: "
+        res.failures.append(("coverage", "\"%s\" (%s) is not covered by route discovery: "
                                          "teach tools/route_discovery.py the pattern, or list it in "
                                          "route_policy.NOT_ROUTES with a reason" % (lit, uncovered[lit])))
     res.ok(pct >= P.MIN_COVERAGE, "coverage", "coverage %.1f%% < %.0f%%" % (100 * pct, 100 * P.MIN_COVERAGE))

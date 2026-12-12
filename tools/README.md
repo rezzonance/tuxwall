@@ -159,8 +159,12 @@ python3 tools/route_discovery.py                     # just the discovered route
 - `route_discovery.py` finds the routes with the AST: every `do_<METHOD>` of
   the handler class and every helper the request path is passed to
   (`path ==`, `path in (...)`/constants, `path.startswith(...)`, `re.match`
-  on the path - alternations expanded - and dict dispatch). Coverage is
-  measured against a crude grep of `"/api/..."` literals; uncovered literals
+  on the path - alternations expanded - and dict dispatch). Helpers,
+  constants and dispatch tables in the sibling modules api_server.py imports
+  count too (`_mod.fn(self, path)`, `path in _mod.ROUTES`, `from mod import
+  TABLE`; 3.6.0 split), checked by `route_discovery.py --self-test` on a
+  synthetic tree. Coverage is measured against a crude grep of `"/api/..."`
+  literals in api_server.py and those modules; uncovered literals
   need a reason in `route_policy.NOT_ROUTES` (the opencode agent's upstream
   paths) and coverage must stay >= 95 %.
 - `route_policy.py` is the table: `PUBLIC`, `TOKEN_AUTH`, `VIEWER_OK`,

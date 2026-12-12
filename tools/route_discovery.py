@@ -13,11 +13,19 @@ patterns on the path variable become routes:
     re.match(r"^/api/x/(a|b)$", path)     regex    (expanded to sample paths)
     TABLE.get(path) / TABLE[path]         exact    (module-level dict keys)
 
+Helpers and constants may live in the sibling modules api_server.py imports
+(the 3.6.0 split moves code out of it): `import plugin_host as _ph` makes
+`_ph.fn(self, path)` and `path in _ph.ROUTES` / `_ph.TABLE.get(path)` count,
+`from plugin_host import fn, ROUTES` the bare names. Siblings are the .py
+files next to api_server.py; their own imports are followed the same way.
+The "/api/..." literal coverage includes every sibling the target imports.
+
 The method of a route is the do_<METHOD> it was reached from. Prefixes
 that come from the gate lists (GATE_LISTS) and the bare "/api/" are gates,
 not routes; they are returned separately so the checker can probe them.
 
     python3 tools/route_discovery.py [api_server.py]   # print the route list
+    python3 tools/route_discovery.py --self-test       # sibling-module patterns on a synthetic tree
 """
 import ast
 import os
@@ -32,11 +40,12 @@ ROUTE_LITERAL_RE = re.compile(r"^/api(/[A-Za-z0-9._~/-]*)?$")
 
 
 class Route:
-    __slots__ = ("method", "kind", "value", "line", "via", "samples")
+    __slots__ = ("method", "kind", "value", "line", "via", "samples", "file")
 
-    def __init__(self, method, kind, value, line, via, samples=()):
+    def __init__(self, method, kind, value, line, via, samples=(), file="api_server.py"):
         self.method, self.kind, self.value, self.line, self.via = method, kind, value, line, via
         self.samples = tuple(samples)
+        self.file = file
 
     @property
     def key(self):
@@ -62,7 +71,7 @@ class Route:
         return re.match(self.value, literal) is not None
 
     def __repr__(self):
-        return "<%s %s %s:%d via %s>" % (self.method, self.kind, self.value, self.line, self.via)
+        return "<%s %s %s %s:%d via %s>" % (self.method, self.kind, self.value, self.file, self.line, self.via)
 
 
 def _str_collection(node):
@@ -129,10 +138,14 @@ def _regex_samples(pattern):
         return []
 
 
-class Discovery:
-    def __init__(self, source):
+class Module:
+    """One parsed file: its functions, methods, str-collection constants and
+    imports of sibling modules."""
+
+    def __init__(self, name, path, source):
+        self.name, self.path, self.source = name, path, source
+        self.file = os.path.basename(path)
         self.tree = ast.parse(source)
-        self.source = source
         self.consts = {}
         for n in self.tree.body:
             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
@@ -140,7 +153,7 @@ class Discovery:
                 if vals is not None:
                     self.consts[n.targets[0].id] = vals
         self.funcs = {}
-        self.handlers = []        # (class, method, FunctionDef)
+        self.classes = []          # (class name, FunctionDef) for do_<METHOD> handlers
         for n in self.tree.body:
             if isinstance(n, ast.FunctionDef):
                 self.funcs[n.name] = n
@@ -149,12 +162,77 @@ class Discovery:
                     if isinstance(m, ast.FunctionDef):
                         self.funcs["%s.%s" % (n.name, m.name)] = m
                         if m.name.startswith("do_") and m.name[3:].isupper():
-                            self.handlers.append((n.name, m.name[3:], m))
+                            self.classes.append((n.name, m.name[3:], m))
+        self.aliases = {}          # local name -> module name   (import x / import x as y)
+        self.from_names = {}       # local name -> (module name, name there)
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if "." not in a.name:
+                        self.aliases[a.asname or a.name] = a.name
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level and "." not in n.module:
+                for a in n.names:
+                    if a.name != "*":
+                        self.from_names[a.asname or a.name] = (n.module, a.name)
+
+
+class Discovery:
+    def __init__(self, source, path=TARGET, sibling_dir=None):
+        self.dir = sibling_dir if sibling_dir is not None else os.path.dirname(os.path.abspath(path))
+        self.mods = {}
+        self.main = Module("__main__", path, source)
+        self.tree, self.source = self.main.tree, source
+        self.consts = self.main.consts
+        self.funcs = self.main.funcs
+        self.handlers = list(self.main.classes)
         self.routes = {}          # key -> Route
         self.gates = {}           # (method, prefix) -> source
         self.notes = []
         for cls, method, fn in self.handlers:
-            self._walk(fn, cls, method, self._path_vars(fn), set(), fn.name)
+            self._walk(fn, self.main, cls, method, self._path_vars(fn), set(), fn.name)
+        # every sibling the target imports counts for the literal coverage, reached by the walk or not
+        for name in sorted(set(self.main.aliases.values()) | {m for m, _n in self.main.from_names.values()}):
+            self._module(name)
+
+    # ── sibling modules ──
+    def _module(self, name):
+        """The sibling module `name` (parsed once), or None when it is not a
+        file next to the target (stdlib, missing)."""
+        if name in self.mods:
+            return self.mods[name]
+        path = os.path.join(self.dir, name + ".py")
+        mod = None
+        if os.path.isfile(path) and os.path.realpath(path) != os.path.realpath(self.main.path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    mod = Module(name, path, f.read())
+            except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+                self.notes.append("sibling module %s not parsed: %s" % (name, exc))
+        self.mods[name] = mod
+        return mod
+
+    def _ref(self, node, mod):
+        """(module, name) a Name / alias.Attribute refers to, following
+        imports of sibling modules; (None, None) otherwise."""
+        if isinstance(node, ast.Name):
+            if node.id in mod.from_names:
+                mname, orig = mod.from_names[node.id]
+                other = self._module(mname)
+                if other is not None:
+                    return other, orig
+            return mod, node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in mod.aliases:
+            other = self._module(mod.aliases[node.value.id])
+            if other is not None:
+                return other, node.attr
+        return None, None
+
+    def _const(self, node, mod):
+        """(values, name) of a str-collection constant the node refers to."""
+        m, name = self._ref(node, mod)
+        if m is not None and name in m.consts:
+            return m.consts[name], name
+        return None, None
 
     @staticmethod
     def _path_vars(fn):
@@ -167,54 +245,57 @@ class Discovery:
                     names.add(n.targets[0].id)
         return names or {"path"}
 
-    def _add(self, method, kind, value, line, via, gate=False, samples=()):
+    def _add(self, method, kind, value, line, via, gate=False, samples=(), file="api_server.py"):
         if gate or value == "/api/" or value == "/api":
             self.gates.setdefault((method, value), via)
             return
-        r = Route(method, kind, value, line, via, samples)
+        r = Route(method, kind, value, line, via, samples, file)
         self.routes.setdefault(r.key, r)
 
-    def _values(self, node):
+    def _values(self, node, mod):
         """(values, from_gate_list) for a comparator node."""
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return [node.value], False
-        if isinstance(node, ast.Name) and node.id in self.consts:
-            return self.consts[node.id], node.id in GATE_LISTS
+        vals, name = self._const(node, mod)
+        if vals is not None:
+            return vals, name in GATE_LISTS
         vals = _str_collection(node)
         return (vals or []), False
 
-    def _resolve(self, call, cls):
+    def _resolve(self, call, mod, cls):
+        """(FunctionDef, args to skip, its module) for a call, or (None, 0, None)."""
         f = call.func
-        if isinstance(f, ast.Name) and f.id in self.funcs:
-            return self.funcs[f.id], 0
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "self":
-            fn = self.funcs.get("%s.%s" % (cls, f.attr))
+            fn = mod.funcs.get("%s.%s" % (cls, f.attr))
             if fn is None:   # inherited / mixin: any class defining it
-                fn = next((v for k, v in self.funcs.items() if k.endswith("." + f.attr)), None)
-            if fn is not None:
-                return fn, 1
-        return None, 0
+                fn = next((v for k, v in mod.funcs.items() if k.endswith("." + f.attr)), None)
+            return (fn, 1, mod) if fn is not None else (None, 0, None)
+        m, name = self._ref(f, mod)
+        if m is not None and name in m.funcs:
+            return m.funcs[name], 0, m
+        return None, 0, None
 
-    def _walk(self, fn, cls, method, pvars, seen, via):
-        if (fn.name, method, frozenset(pvars)) in seen:
+    def _walk(self, fn, mod, cls, method, pvars, seen, via):
+        if (mod.name, fn.name, method, frozenset(pvars)) in seen:
             return
-        seen.add((fn.name, method, frozenset(pvars)))
+        seen.add((mod.name, fn.name, method, frozenset(pvars)))
+        file = mod.file
         for n in ast.walk(fn):
             if isinstance(n, ast.Compare) and isinstance(n.left, ast.Name) and n.left.id in pvars:
                 for op, comp in zip(n.ops, n.comparators):
                     if isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
-                        vals, gate = self._values(comp)
+                        vals, gate = self._values(comp, mod)
                         for v in vals:
                             if v.startswith("/"):
-                                self._add(method, "exact", v, n.lineno, via, gate)
+                                self._add(method, "exact", v, n.lineno, via, gate, file=file)
             elif isinstance(n, ast.Call):
                 f = n.func
                 if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in pvars \
                         and f.attr == "startswith" and n.args:
-                    vals, gate = self._values(n.args[0])
+                    vals, gate = self._values(n.args[0], mod)
                     for v in vals:
                         if v.startswith("/"):
-                            self._add(method, "prefix", v, n.lineno, via, gate)
+                            self._add(method, "prefix", v, n.lineno, via, gate, file=file)
                 elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "re" \
                         and f.attr in ("match", "fullmatch", "search") and len(n.args) >= 2 \
                         and isinstance(n.args[1], ast.Name) and n.args[1].id in pvars \
@@ -222,16 +303,16 @@ class Discovery:
                     pat = n.args[0].value
                     samples = _regex_samples(pat)
                     if not samples:
-                        self.notes.append("regex at line %d not expanded: %s" % (n.lineno, pat))
-                    self._add(method, "regex", pat, n.lineno, via, samples=samples)
-                elif isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Name) \
-                        and f.value.id in self.consts and n.args and isinstance(n.args[0], ast.Name) \
-                        and n.args[0].id in pvars:
-                    for v in self.consts[f.value.id]:
+                        self.notes.append("regex at %s line %d not expanded: %s" % (file, n.lineno, pat))
+                    self._add(method, "regex", pat, n.lineno, via, samples=samples, file=file)
+                elif isinstance(f, ast.Attribute) and f.attr == "get" and n.args \
+                        and isinstance(n.args[0], ast.Name) and n.args[0].id in pvars \
+                        and self._const(f.value, mod)[0] is not None:
+                    for v in self._const(f.value, mod)[0]:
                         if v.startswith("/"):
-                            self._add(method, "exact", v, n.lineno, via)
+                            self._add(method, "exact", v, n.lineno, via, file=file)
                 else:
-                    callee, skip = self._resolve(n, cls)
+                    callee, skip, cmod = self._resolve(n, mod, cls)
                     if callee is None:
                         continue
                     params = [a.arg for a in callee.args.args][skip:]
@@ -243,54 +324,153 @@ class Discovery:
                         if isinstance(kw.value, ast.Name) and kw.value.id in pvars and kw.arg:
                             sub.add(kw.arg)
                     if sub:
-                        self._walk(callee, cls, method, sub, seen, "%s>%s" % (via, callee.name))
-            elif isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id in self.consts \
-                    and isinstance(n.slice, ast.Name) and n.slice.id in pvars:
-                for v in self.consts[n.value.id]:
+                        name = callee.name if cmod is self.main else "%s.%s" % (cmod.name, callee.name)
+                        self._walk(callee, cmod, cls, method, sub, seen, "%s>%s" % (via, name))
+            elif isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Name) and n.slice.id in pvars \
+                    and self._const(n.value, mod)[0] is not None:
+                for v in self._const(n.value, mod)[0]:
                     if v.startswith("/"):
-                        self._add(method, "exact", v, n.lineno, via)
+                        self._add(method, "exact", v, n.lineno, via, file=file)
 
     def methods(self):
         return sorted({m for _c, m, _f in self.handlers})
 
     def literals(self):
-        """The crude grep: every "/api..." string literal in the file."""
+        """The crude grep: every "/api..." string literal in the target and
+        in the sibling modules (imported by it or reached by the walk) -> "file:line"."""
         out = {}
-        for n in ast.walk(self.tree):
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and ROUTE_LITERAL_RE.match(n.value):
-                out.setdefault(n.value, n.lineno)
+        for mod in [self.main] + [m for _n, m in sorted(self.mods.items()) if m is not None]:
+            for n in ast.walk(mod.tree):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and ROUTE_LITERAL_RE.match(n.value):
+                    out.setdefault(n.value, "%s:%d" % (mod.file, n.lineno))
         return out
 
     def coverage(self):
-        """(covered literals, uncovered {literal: line})."""
+        """(covered literals, uncovered {literal: "file:line"})."""
         routes = list(self.routes.values())
         lits = self.literals()
         covered, uncovered = {}, {}
-        for lit, line in sorted(lits.items()):
+        for lit, where in sorted(lits.items()):
             hit = next((r for r in routes if r.matches(lit)), None)
             if hit is None and any(lit == g or lit.rstrip("/") == g.rstrip("/") for _m, g in self.gates):
                 hit = "gate"
-            (covered if hit else uncovered)[lit] = line
+            (covered if hit else uncovered)[lit] = where
         return covered, uncovered
 
 
 def discover(path=TARGET):
     with open(path, encoding="utf-8") as f:
-        return Discovery(f.read())
+        return Discovery(f.read(), path)
+
+
+# ── self-test: the sibling-module patterns on a synthetic tree ──────────────
+
+_SELF_TEST_FILES = {
+    "api_server.py": '''
+import routes_a as _ra
+from routes_b import TABLE, b_post, B_PREFIXES
+ADMIN_GET_PREFIXES = ("/api/admin/",)
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/api/main":
+            return
+        if path.startswith(ADMIN_GET_PREFIXES):
+            pass
+        if _ra.get_routes(self, path):
+            return
+        if path in _ra.PATHS:
+            return
+        handler = TABLE.get(path)
+        if path.startswith(B_PREFIXES):
+            return
+
+    def do_POST(self):
+        path = self.path
+        b_post(self, path)
+        _ra.DISPATCH[path](self)
+''',
+    "routes_a.py": '''
+import routes_c
+PATHS = ("/api/a/list", "/api/a/set")
+DISPATCH = {"/api/a/post1": None, "/api/a/post2": None}
+
+def get_routes(handler, p):
+    if p == "/api/a/one":
+        return True
+    if re.match(r"^/api/a/(x|y)$", p):
+        return True
+    return routes_c.deeper(handler, p)
+''',
+    "routes_b.py": '''
+TABLE = {"/api/b/t1": 1, "/api/b/t2": 2}
+B_PREFIXES = ("/api/b/files/",)
+
+def b_post(h, path):
+    if path in ("/api/b/save", "/api/b/delete"):
+        return True
+''',
+    "routes_c.py": '''
+def deeper(h, path):
+    return path == "/api/c/deep"
+
+UNUSED_LITERAL = "/api/c/not-a-route"
+''',
+}
+_SELF_TEST_WANT = {
+    "GET /api/main", "GET /api/a/one", "GET /api/a/list", "GET /api/a/set", "GET /api/b/t1", "GET /api/b/t2",
+    "GET /api/b/files/*", "GET /api/c/deep", "GET ^/api/a/(x|y)$",
+    "POST /api/b/save", "POST /api/b/delete", "POST /api/a/post1", "POST /api/a/post2",
+}
+
+
+def self_test():
+    import tempfile
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="tw-route-disc-") as d:
+        for name, src in _SELF_TEST_FILES.items():
+            with open(os.path.join(d, name), "w") as f:
+                f.write(src)
+        disc = discover(os.path.join(d, "api_server.py"))
+        got = set(disc.routes)
+        for k in sorted(_SELF_TEST_WANT - got):
+            print("FAIL: route %s not discovered" % k)
+            ok = False
+        for k in sorted(got - _SELF_TEST_WANT):
+            print("FAIL: unexpected route %s" % k)
+            ok = False
+        r = disc.routes.get("GET /api/c/deep")
+        if r is None or r.file != "routes_c.py" or "routes_a.get_routes" not in r.via:
+            print("FAIL: GET /api/c/deep should come from routes_c.py via routes_a.get_routes (%r)" % (r,))
+            ok = False
+        if ("GET", "/api/admin/") not in disc.gates:
+            print("FAIL: the gate list prefix is not a gate")
+            ok = False
+        _cov, unc = disc.coverage()
+        if unc != {"/api/c/not-a-route": "routes_c.py:5"}:
+            print("FAIL: coverage should flag exactly the sibling literal that is no route: %r" % (unc,))
+            ok = False
+    print("route_discovery self-test: %s (%d routes from 4 modules)" % ("ok" if ok else "FAILED", len(got)))
+    return ok
 
 
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        sys.exit(0 if self_test() else 1)
     d = discover(sys.argv[1] if len(sys.argv) > 1 else TARGET)
     for key in sorted(d.routes, key=lambda k: (k.split()[1], k)):
         r = d.routes[key]
-        print("%-6s %-7s %-60s line %-6d via %s" % (r.method, r.kind, r.value, r.line, r.via))
+        print("%-6s %-7s %-60s line %-6d via %s" % (r.method, r.kind, r.value, r.line, r.via)
+              + ("" if r.file == "api_server.py" else "  (%s)" % r.file))
     for (m, g), via in sorted(d.gates.items()):
         print("gate   %-6s %-60s via %s" % (m, g, via))
     cov, unc = d.coverage()
     print("routes: %d  (%s)" % (len(d.routes), ", ".join(
         "%s %d" % (m, sum(1 for r in d.routes.values() if r.method == m)) for m in d.methods())))
+    print("modules: %s" % ", ".join([d.main.file] + sorted(m.file for m in d.mods.values() if m is not None)))
     print("literal coverage: %d/%d" % (len(cov), len(cov) + len(unc)))
-    for lit, line in unc.items():
-        print("  not a route: %s (line %d)" % (lit, line))
+    for lit, where in unc.items():
+        print("  not a route: %s (%s)" % (lit, where))
     for n in d.notes:
         print("note:", n)

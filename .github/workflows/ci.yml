@@ -198,6 +198,9 @@ jobs:
         # loopback server, fail-closed sandbox (no subprocess, no writes outside a temp dir, no network)
         run: python3 tools/route_permission_check.py --mutants
 
+      - name: Route discovery follows routes into the modules api_server.py imports (synthetic tree)
+        run: python3 tools/route_discovery.py --self-test
+
       - name: Route inventory (every API route x no session/viewer/admin x commands missing/ok; identical to the recorded answers; mutation self-test)
         # hermetic: empty host, virtual clock, faked commands, same sandbox as above; a pure code move must not change
         # tools/fixtures/route_inventory.json (safety net for splitting api_server.py)
