@@ -473,8 +473,8 @@ def _community_auto_forget(ip):
 
 def _cscli_delete_decision(dec_id):
     try:
-        proc = subprocess.run([_host.CROWDSEC_BIN, "decisions", "delete", "--id", str(int(dec_id))],
-                              capture_output=True, text=True, timeout=_host.CROWDSEC_TIMEOUT)
+        proc = subprocess.run([_host._crowd.CROWDSEC_BIN, "decisions", "delete", "--id", str(int(dec_id))],
+                              capture_output=True, text=True, timeout=_host._crowd.CROWDSEC_TIMEOUT)
     except Exception as exc:
         return False, str(exc)[:200]
     return proc.returncode == 0, (proc.stderr or proc.stdout or "").strip()[-200:]
@@ -511,7 +511,7 @@ def community_auto_removal_plan(data, decisions, keep, state, record, now=None):
     by_ip = {}
     for d in decisions or []:
         if (d.get("ip") and d.get("type") == "ban" and d.get("origin") == "cscli"
-                and d.get("scenario") == _host.CUSTOM_LOCAL_BAN_REASON and d.get("id") is not None):
+                and d.get("scenario") == _host._crowd.CUSTOM_LOCAL_BAN_REASON and d.get("id") is not None):
             by_ip.setdefault(d["ip"], []).append(d)
     for ip, added in sorted(record.items()):
         if ip in keep:
@@ -546,7 +546,7 @@ class CommunityAutoWorker(threading.Thread):
         worker added whose IPs left the list. dry_run: change nothing,
         return what the pass would do."""
         data = build_community_bans()   # cached (10-min TTL) - shared with UI
-        cs = _host.build_crowdsec()
+        cs = _host._crowd.build_crowdsec()
         if not data.get("ok") or not cs.get("ok"):
             return  # unreachable or crowdsec down: retry next tick
         banned = set()
@@ -586,7 +586,7 @@ class CommunityAutoWorker(threading.Thread):
             if b["ip"] in never_ban:
                 skipped_infra += 1
                 continue
-            if _host._allowlist_match(b["ip"]):
+            if _host._crowd._allowlist_match(b["ip"]):
                 skipped_allowlist += 1
                 continue
             # 2026-11-09 audit: the feed publishes single-reporter LOW
@@ -619,7 +619,7 @@ class CommunityAutoWorker(threading.Thread):
         added = 0
         newly = []
         for ip in missing[:COMMUNITY_AUTO_BATCH]:
-            result = _host.ban_crowdsec_ip(ip, "90d", soft_invalidate=True, owner="community-auto")
+            result = _host._crowd.ban_crowdsec_ip(ip, "90d", soft_invalidate=True, owner="community-auto")
             if result.get("ok"):
                 added += 1
                 newly.append(ip)
@@ -632,7 +632,7 @@ class CommunityAutoWorker(threading.Thread):
                 failed += 1
                 print("[community-auto] could not remove decision %s: %s" % (dec_id, err), flush=True)
         if removed:
-            _host._invalidate_crowdsec_decisions_cache(soft=True)
+            _host._crowd._invalidate_crowdsec_decisions_cache(soft=True)
             print("[community-auto] removed %d delisted IP(s) this worker had banned" % len(removed),
                   flush=True)
         with _COMMUNITY_ADDED_LOCK:
@@ -919,7 +919,7 @@ def _report_q_drop_allowlisted(now=None):
         ips = {str((i.get("payload") or {}).get("ip") or "") for i in REPORT_Q["items"]}
     if not ips:
         return 0
-    allowed = {ip for ip in ips if ip and _host._allowlist_match(ip)}
+    allowed = {ip for ip in ips if ip and _host._crowd._allowlist_match(ip)}
     if not allowed:
         return 0
     with REPORT_Q_LOCK:

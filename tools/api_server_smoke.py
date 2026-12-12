@@ -31,7 +31,7 @@ spec.loader.exec_module(mod)
 # --- Pinned regression: the 3.2.0/3.2.1 bug, by exact name ---------------
 # The heavy-list timeout must exist under the name the fetch path uses.
 # A definition/usage name mismatch here is what shipped in 3.2.0.
-assert hasattr(mod, "_CROWDSEC_LIST_TIMEOUT"), \
+assert hasattr(mod._crowd, "_CROWDSEC_LIST_TIMEOUT"), \
     "_CROWDSEC_LIST_TIMEOUT is not defined at module level"
 
 # --- Key API surfaces must resolve to callables ---------------------------
@@ -41,7 +41,7 @@ for name in (
     "_crowdsec_active_decisions",
     "_fetch_crowdsec_active_decisions",
 ):
-    assert callable(getattr(mod, name, None)), \
+    assert callable(getattr(mod._crowd, name, None)), \
         f"{name} is missing or not callable"
 # moved out of api_server.py (3.6.0 split): reached through the module api_server imports
 assert callable(getattr(mod._dec, "_honey_ban", None)), "deception._honey_ban is missing or not callable"
@@ -57,7 +57,7 @@ assert mod._com.report_category_for("port scan", "") == "scan"
 # On a bare host cscli does not exist; the fetch must return a clean
 # error dict - the assertion is that no undefined name survives to
 # runtime, which is exactly what 3.2.0 got wrong.
-result = mod._fetch_crowdsec_active_decisions()
+result = mod._crowd._fetch_crowdsec_active_decisions()
 assert isinstance(result, dict) and result.get("ok") is False, \
     f"unexpected fetch result shape: {result!r:.120}"
 err = str(result.get("error", ""))

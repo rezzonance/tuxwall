@@ -377,9 +377,18 @@ def host_problems(defined):
                 if a.asname and a.name in split:
                     aliases[a.asname] = a.name
 
+    out = []
+    for alias, mname in sorted(aliases.items()):
+        binds = [n.lineno for n in ast.walk(api) if (isinstance(n, ast.Name) and n.id == alias and
+                                                    isinstance(n.ctx, (ast.Store, ast.Del)))]
+        binds += [n.lineno for n in ast.walk(api) if isinstance(n, (ast.Import, ast.ImportFrom))
+                  for a in n.names if (a.asname or a.name) == alias]
+        if len(binds) != 1:
+            out.append("api_server.py binds %s (the split module %s) %d times (lines %s): an alias must be unique"
+                       % (alias, mname, len(binds), ", ".join(map(str, sorted(binds)))))
+
     def names_of(modname):
         return module_names(ast.parse(open(os.path.join(INC, modname + ".py"), encoding="utf-8").read()))
-    out = []
     for m in split:
         tree = ast.parse(open(os.path.join(INC, m + ".py"), encoding="utf-8").read())
         for x in ast.walk(tree):

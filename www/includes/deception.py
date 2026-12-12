@@ -176,9 +176,9 @@ def deception_bans_24h():
         prev = dict(d) if d else None
     out = {"ok": False, "honeypot": 0, "canary": 0, "total": 0, "at": now}
     try:
-        proc = subprocess.run([_host.CROWDSEC_BIN, "decisions", "list", "-o", "raw",
+        proc = subprocess.run([_host._crowd.CROWDSEC_BIN, "decisions", "list", "-o", "raw",
                                "--limit", "0", "--since", "24h"],
-                              capture_output=True, text=True, timeout=_host.CROWDSEC_TIMEOUT)
+                              capture_output=True, text=True, timeout=_host._crowd.CROWDSEC_TIMEOUT)
         if proc.returncode == 0:
             honey, canary = _deception_bans_count(proc.stdout)
             out.update(ok=True, honeypot=honey, canary=canary, total=honey + canary)
@@ -335,7 +335,7 @@ def _deception_guard(ip):
     except ValueError:
         return "invalid address"
     s = str(addr)
-    allowed = _host._allowlist_match(addr)
+    allowed = _host._crowd._allowlist_match(addr)
     if allowed:
         return "CrowdSec allowlist %s" % allowed
     if not addr.is_global or addr.is_multicast:
@@ -362,9 +362,9 @@ def _deception_cscli_ban(ip, duration, reason):
         return False, "refused by the never-ban guard: " + why
     try:
         proc = subprocess.run(
-            [_host.CROWDSEC_BIN, "decisions", "add", "--ip", ip,
+            [_host._crowd.CROWDSEC_BIN, "decisions", "add", "--ip", ip,
              "--duration", duration, "--reason", reason],
-            capture_output=True, text=True, timeout=_host.CROWDSEC_TIMEOUT,
+            capture_output=True, text=True, timeout=_host._crowd.CROWDSEC_TIMEOUT,
         )
     except Exception as exc:
         return False, ("CrowdSec unavailable: %s" % (exc,))[:200]
@@ -372,7 +372,7 @@ def _deception_cscli_ban(ip, duration, reason):
         msg = (proc.stderr or proc.stdout or "cscli failed").strip().splitlines()
         return False, ("cscli rc=%d: %s" % (proc.returncode, msg[-1] if msg else ""))[:200]
     try:
-        _host._invalidate_crowdsec_decisions_cache(soft=True)
+        _host._crowd._invalidate_crowdsec_decisions_cache(soft=True)
     except Exception:
         pass
     return True, None
@@ -496,10 +496,10 @@ def _canary_ban_query(scenario):
     """(decision lines for one canary scenario) or None on failure."""
     try:
         proc = subprocess.run(
-            [_host.CROWDSEC_BIN, "decisions", "list", "-o", "raw",
+            [_host._crowd.CROWDSEC_BIN, "decisions", "list", "-o", "raw",
              "--limit", "0", "-s", scenario],
             capture_output=True, text=True,
-            timeout=min(_host.CROWDSEC_TIMEOUT, 5))
+            timeout=min(_host._crowd.CROWDSEC_TIMEOUT, 5))
     except Exception:
         return None
     if proc.returncode != 0:
@@ -755,7 +755,7 @@ def handle_canary_hit(body):
         _honey_log("canary: {} NOT banned/reported ({}) - {}".format(ip, what, why))
         return {"ok": True, "ignored": True, "ip": ip, "guard": why,
                 "message": "never banned: " + why}
-    ok, err = _deception_cscli_ban(ip, _host.CUSTOM_BLOCKLIST_DURATION,
+    ok, err = _deception_cscli_ban(ip, _host._crowd.CUSTOM_BLOCKLIST_DURATION,
                                    "canary/" + what.replace(" ", "-"))
     if ok:
         _honey_log("canary: auto-banned {} ({})".format(ip, what))
@@ -1651,7 +1651,7 @@ def _honey_ban(ip):
     missing or failing CrowdSec binary never silently drops a consented
     deception-layer report.
     """
-    ok, err = _deception_cscli_ban(ip, _host.CUSTOM_BLOCKLIST_DURATION, HONEY_REASON)
+    ok, err = _deception_cscli_ban(ip, _host._crowd.CUSTOM_BLOCKLIST_DURATION, HONEY_REASON)
     with HONEY_APPLY_LOCK:
         HONEY_STATE["stats"]["banned" if ok else "ban_failed"] += 1
     if ok:

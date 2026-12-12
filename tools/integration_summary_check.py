@@ -135,7 +135,7 @@ A._fw.open = fake_open      # _ufw_log_traffic lives in firewall.py since the 3.
 A.list_system_services = lambda: {"ok": True, "services": [dict(s) for s in SERVICES], "conflicts": []}
 A.get_security_monitor = lambda: FakeSecurity()
 A.get_latency_monitor = lambda: LAT
-A.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1234, "bans_count": 1200,
+A._crowd.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1234, "bans_count": 1200,
                                     "recent": ["203.0.113.%d" % i for i in range(1, 26)],
                                     "enforcement": {"mode": "nftables"}, "updated_at": int(NOW), "stale": False}
 A.build_dns = lambda: {"ok": True, "extended": True,
@@ -231,7 +231,7 @@ def t_swr_kick_wait():
         gate.wait(10)
         return {"ok": True, "n": len(calls)}
 
-    c = A._SwrCache("kw", 30.0, build)
+    c = A._crowd._SwrCache("kw", 30.0, build)
     check(c.kick() is True and c.kick() is False, "kick starts one refresh; a second kick does not")
     check(wait_for(lambda: len(calls) == 1) and calls[0] == "kw", "cold kick builds in a background thread")
     t0 = time.time()
@@ -250,14 +250,14 @@ def t_swr_kick_wait():
     check(not stale, "staleness judged at ref")
     gate.set()
     wait_for(lambda: not c.refreshing)
-    bad = A._SwrCache("kw-bad", 30.0, lambda: {"ok": False, "error": "source down"})
+    bad = A._crowd._SwrCache("kw-bad", 30.0, lambda: {"ok": False, "error": "source down"})
     bad.kick()
     v, _ = bad.wait(time.time() + 2)
     check(v is None and bad.error == "source down", "failed build: nothing stored, error kept (%r)" % bad.error)
 
     def boom():
         raise RuntimeError("kaput")
-    bad2 = A._SwrCache("kw-boom", 30.0, boom)
+    bad2 = A._crowd._SwrCache("kw-boom", 30.0, boom)
     bad2.kick()
     bad2.wait(time.time() + 2)
     check(bad2.error == "kaput" and not bad2.refreshing, "raising build: error kept, refresh ended")
@@ -398,17 +398,17 @@ def t_derived():
     finally:
         A._dpkg_version = real_dpkg
     # crowdsec: the panel's 30 s staleness is not the summary's
-    real_cs = A.build_crowdsec_summary
+    real_cs = A._crowd.build_crowdsec_summary
     try:
-        A.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1, "stale": True, "updated_at": int(time.time())}
+        A._crowd.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1, "stale": True, "updated_at": int(time.time())}
         check(A._integ_crowdsec()["stale"] is False, "crowdsec: recently built panel is not stale")
-        A.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1, "stale": True,
+        A._crowd.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1, "stale": True,
                                             "updated_at": int(time.time()) - 3600}
         check(A._integ_crowdsec()["stale"] is True, "crowdsec: an hour-old panel is stale")
-        A.build_crowdsec_summary = lambda: {"ok": False, "error": "cscli down"}
+        A._crowd.build_crowdsec_summary = lambda: {"ok": False, "error": "cscli down"}
         check(A._integ_crowdsec() == {"ok": False, "error": "cscli down"}, "crowdsec down: error passed on")
     finally:
-        A.build_crowdsec_summary = real_cs
+        A._crowd.build_crowdsec_summary = real_cs
 
 
 def t_isolation():

@@ -181,7 +181,7 @@ A.subprocess.run = RUN
 A._dec._canary_libs_installed = lambda: False      # never the host's /opt/opencanary (tools/canary_libs_check.py)
 # CrowdSec allowlists: none here (tools/allowlist_check.py covers them); a
 # never-stale empty cache keeps cscli out of the guard paths counted below.
-A._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), ok=True)
+A._crowd._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), ok=True)
 
 
 def _no_network(*a, **kw):
@@ -238,7 +238,7 @@ A.suricata_alerts_for_ip = lambda ip: []
 A.ufw_evidence_for_ip = lambda ip: None
 A.ufw_evidence_phrase = lambda ev: ""
 A.get_security_monitor = lambda: type("M", (), {"by_ip": {}})()
-A._invalidate_crowdsec_decisions_cache = lambda soft=False: None
+A._crowd._invalidate_crowdsec_decisions_cache = lambda soft=False: None
 # interfaces.json is read from the real path by the LAN guard; harmless (read
 # only) but keep the fixture authoritative
 A._dec._HONEY_LAN.update(ts=0.0, nets=None)
@@ -527,17 +527,17 @@ def t_guard_paths():
     check(A._ip_in_protected("2620:fe::fe", community=True) and A._ip_in_protected("8.8.4.4", community=True)
           and not A._ip_in_protected("8.8.4.4"), "public DNS: protected for community intel only")
     banned = []
-    saved = (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips)
+    saved = (A._com.build_community_bans, A._crowd.build_crowdsec, A._crowd.ban_crowdsec_ip, A._com._community_never_ban_ips)
     try:
         A._com.build_community_bans = lambda: {"ok": True, "protected": [], "bans": [
             {"ip": ip, "severity": "medium"} for ip in ("2001:4860:4860::8888", "2620:fe::fe", "9.9.9.9",
                                                          "2620:119:53::53", ATTACKER)]}
-        A.build_crowdsec = lambda: {"ok": True, "decisions": []}
-        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: banned.append(ip) or {"ok": True}
+        A._crowd.build_crowdsec = lambda: {"ok": True, "decisions": []}
+        A._crowd.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: banned.append(ip) or {"ok": True}
         A._com._community_never_ban_ips = lambda: set()
         A._com.CommunityAutoWorker()._pass()
     finally:
-        (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips) = saved
+        (A._com.build_community_bans, A._crowd.build_crowdsec, A._crowd.ban_crowdsec_ip, A._com._community_never_ban_ips) = saved
     check(banned == [ATTACKER], "community-auto skips public DNS v4/v6 feed entries (%s)" % banned)
     with A._com.COMMUNITY_BANS_LOCK:
         A._com.COMMUNITY_BANS_CACHE["data"] = None
@@ -576,16 +576,16 @@ def t_guard_recheck():
     A._dec.CANARY_RECENT.clear()
     RUN.calls.clear()
     RUN.allow = {"lab": []}
-    real = (A._csfw, A._allowlist_lockout_live, A._com._community_never_ban_ips)
+    real = (A._csfw, A._crowd._allowlist_lockout_live, A._com._community_never_ban_ips)
     A._csfw = None
-    A._allowlist_lockout_live = lambda net, client_ip: []
-    with A._ALLOWLIST_CACHE_LOCK:
-        A._ALLOWLIST_CACHE.update(ts=time.time(), nets=(), refreshing=False, ok=True)
+    A._crowd._allowlist_lockout_live = lambda net, client_ip: []
+    with A._crowd._ALLOWLIST_CACHE_LOCK:
+        A._crowd._ALLOWLIST_CACHE.update(ts=time.time(), nets=(), refreshing=False, ok=True)
     X, Y, Z, W = "45.95.147.20", "45.95.147.21", "45.95.147.22", "45.95.147.23"
     admin = {"username": "boss", "role": "admin"}
 
     def allow(ip, add=True):
-        st, res = (A.allowlist_add if add else A.allowlist_remove)({"list": "lab", "value": ip}, admin)
+        st, res = (A._crowd.allowlist_add if add else A._crowd.allowlist_remove)({"list": "lab", "value": ip}, admin)
         return st == 200 and res.get("ok")
 
     try:
@@ -604,7 +604,7 @@ def t_guard_recheck():
         check(not any(hp_hit(X) for _ in range(5)) and bans_of(X) == 1,
               "honeypot: a real catch stays deduplicated (no re-ban per hit)")
         # admin unban -> the next hit counts again
-        check(A.unban_crowdsec_ip(X)["ok"], "unban")
+        check(A._crowd.unban_crowdsec_ip(X)["ok"], "unban")
         check(hp_hit(X) and bans_of(X) == 2, "honeypot: unban -> next hit caught again")
         # caught, then allowlisted (ban lifted), then removed again -> caught again
         check(allow(X) and hp_hit(X) and bans_of(X) == 2, "allowlist add after a catch: spared")
@@ -627,7 +627,7 @@ def t_guard_recheck():
               "canary: CONFIG SET reported as malware (C3-2)")
         r = A._dec.handle_canary_hit(canary_body(Y, 17001, 6379))
         check(r.get("message") == "recently handled" and bans_of(Y) == 1, "canary: catch deduplicated")
-        check(A.unban_crowdsec_ip(Y)["ok"], "unban Y")
+        check(A._crowd.unban_crowdsec_ip(Y)["ok"], "unban Y")
         r = A._dec.handle_canary_hit(canary_body(Y, 4002, 22))
         check(r.get("banned") is True and bans_of(Y) == 2, "canary: unban -> next hit caught again")
 
@@ -664,10 +664,10 @@ def t_guard_recheck():
         check(A._dec._deception_forget("bogus") == 0 and A._dec._deception_forget("45.95.147.0/24") >= 1,
               "_deception_forget: invalid ignored, network form works")
     finally:
-        A._csfw, A._allowlist_lockout_live, A._com._community_never_ban_ips = real
+        A._csfw, A._crowd._allowlist_lockout_live, A._com._community_never_ban_ips = real
         A._dec._NEVER_BAN.update(ts=0.0, ips=None, refreshing=False)
-        with A._ALLOWLIST_CACHE_LOCK:
-            A._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), refreshing=False, ok=True)
+        with A._crowd._ALLOWLIST_CACHE_LOCK:
+            A._crowd._ALLOWLIST_CACHE.update(ts=time.time() + 10 ** 9, nets=(), refreshing=False, ok=True)
         RUN.allow = {}
         A._dec.CANARY_RECENT.clear()
         reset_honey()
@@ -954,7 +954,7 @@ def t_community_settings():
     check(A._dec._deception_bans_count(raw) == (1, 1), "bans 24 h: honeypot + canary bans counted")
     A._dec._DECEPTION_BANS.update(ts=0.0, data=None)
     d = A._dec.deception_bans_24h()
-    call = [c for c in RUN.calls if c[:3] == [A.CROWDSEC_BIN, "decisions", "list"]
+    call = [c for c in RUN.calls if c[:3] == [A._crowd.CROWDSEC_BIN, "decisions", "list"]
             or (os.path.basename(c[0]) == "cscli" and "--since" in c)][-1]
     check(d["ok"] and "--since" in call and call[call.index("--since") + 1] == "24h"
           and "add" not in call, "bans 24 h: one read-only cscli list --since 24h")
@@ -1026,13 +1026,13 @@ def t_community_pages():
         A.urllib.request.urlopen = real_open
     check(seen_urls and "severity=medium" in seen_urls[0] and payload.get("truncated") is True,
           "community pull requests severity=medium (%s)" % (seen_urls[:1],))
-    saved = (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips)
+    saved = (A._com.build_community_bans, A._crowd.build_crowdsec, A._crowd.ban_crowdsec_ip, A._com._community_never_ban_ips)
     with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
         json.dump({"enabled": True}, f)
     try:
         A._com.build_community_bans = lambda: {"ok": True, "bans": rows[:2], "truncated": True, "protected": []}
-        A.build_crowdsec = lambda: {"ok": True, "decisions": []}
-        A.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: {"ok": True}
+        A._crowd.build_crowdsec = lambda: {"ok": True, "decisions": []}
+        A._crowd.ban_crowdsec_ip = lambda ip, dur, soft_invalidate=False, owner=None: {"ok": True}
         A._com._community_never_ban_ips = lambda: set()
         A._com.CommunityAutoWorker()._pass()
         st = A._com._load_community_auto()
@@ -1043,7 +1043,7 @@ def t_community_pages():
         A._com.CommunityAutoWorker()._pass()
         check(A._com.community_settings_view()["auto_ban"]["list_truncated"] is False, "complete list: no warning")
     finally:
-        (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips) = saved
+        (A._com.build_community_bans, A._crowd.build_crowdsec, A._crowd.ban_crowdsec_ip, A._com._community_never_ban_ips) = saved
         with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
             json.dump({"enabled": False}, f)
 
@@ -1352,20 +1352,20 @@ def t_community_removals():
         added.append((ip, owner))
         world["next"] += 1
         world["decisions"].append({"ip": ip, "id": world["next"], "type": "ban", "origin": "cscli",
-                                   "scenario": A.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time())})
+                                   "scenario": A._crowd.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time())})
         return {"ok": True}
 
     def fake_delete(dec_id):
         deleted.append(dec_id)
         world["decisions"] = [d for d in world["decisions"] if d["id"] != dec_id]
         return True, ""
-    saved = (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips,
+    saved = (A._com.build_community_bans, A._crowd.build_crowdsec, A._crowd.ban_crowdsec_ip, A._com._community_never_ban_ips,
              A._com._cscli_delete_decision)
     A._com.build_community_bans = lambda: {"ok": True, "protected": [], "stale": world["stale"],
                                       "truncated": world["truncated"],
                                       "bans": [{"ip": ip, "severity": "medium"} for ip in world["list"]]}
-    A.build_crowdsec = lambda: {"ok": True, "decisions": list(world["decisions"])}
-    A.ban_crowdsec_ip, A._com._cscli_delete_decision = fake_ban, fake_delete
+    A._crowd.build_crowdsec = lambda: {"ok": True, "decisions": list(world["decisions"])}
+    A._crowd.ban_crowdsec_ip, A._com._cscli_delete_decision = fake_ban, fake_delete
     A._com._community_never_ban_ips = lambda: set()
     for f in (A.COMMUNITY_AUTO_ADDED,):
         if os.path.exists(f):
@@ -1385,9 +1385,9 @@ def t_community_removals():
             {"ip": X, "id": 2, "type": "ban", "origin": "CAPI", "scenario": "ssh-bf", "created": iso(time.time())},
             {"ip": X, "id": 3, "type": "ban", "origin": "crowdsec", "scenario": "ssh-bf", "created": iso(time.time())},
             {"ip": "45.95.161.1", "id": 4, "type": "ban", "origin": "cscli",
-             "scenario": A.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time())},
+             "scenario": A._crowd.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time())},
             {"ip": ips[1], "id": 5, "type": "ban", "origin": "cscli",       # older manual ban, same reason
-             "scenario": A.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time() - 86400)},
+             "scenario": A._crowd.CUSTOM_LOCAL_BAN_REASON, "created": iso(time.time() - 86400)},
         ]
         world["list"] = ips[2:]          # X and ips[1] delisted (10 %)
         dry = W._pass(dry_run=True)
@@ -1395,7 +1395,7 @@ def t_community_removals():
               and not deleted, "dry run: would remove 2 decisions, changes nothing (%s)" % dry)
         W._pass()
         mine = {d["id"] for d in world["decisions"] if d["ip"] in (X, ips[1]) and d["origin"] == "cscli"
-                and d["scenario"] == A.CUSTOM_LOCAL_BAN_REASON and d["id"] > 100}
+                and d["scenario"] == A._crowd.CUSTOM_LOCAL_BAN_REASON and d["id"] > 100}
         check(len(deleted) == 2 and not mine and {1, 2, 3, 4, 5} <= {d["id"] for d in world["decisions"]},
               "delisted: only its own 2 decisions deleted by id; honeypot/CAPI/engine/manual untouched")
         st = A._com._load_community_auto()
@@ -1434,7 +1434,7 @@ def t_community_removals():
         W._pass()
         check(not deleted and A._com._load_community_auto()["removal_held"] is None, "steady list: nothing to remove")
     finally:
-        (A._com.build_community_bans, A.build_crowdsec, A.ban_crowdsec_ip, A._com._community_never_ban_ips,
+        (A._com.build_community_bans, A._crowd.build_crowdsec, A._crowd.ban_crowdsec_ip, A._com._community_never_ban_ips,
          A._com._cscli_delete_decision) = saved
         with open(A._com.COMMUNITY_AUTO_STATE, "w") as f:
             json.dump({"enabled": False}, f)

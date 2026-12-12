@@ -45,10 +45,10 @@ A = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(A)
 
 TMP = tempfile.mkdtemp(prefix="cslist-check-")
-A.CUSTOM_BLOCKLIST_FILE = os.path.join(TMP, "custom-blocklist.txt")
-A.CROWDSEC_BIN = "/fake/cscli"
-YEAR = A.CUSTOM_BLOCKLIST_DURATION_SECONDS
-REASON = A.CUSTOM_BLOCKLIST_REASON
+A._crowd.CUSTOM_BLOCKLIST_FILE = os.path.join(TMP, "custom-blocklist.txt")
+A._crowd.CROWDSEC_BIN = "/fake/cscli"
+YEAR = A._crowd.CUSTOM_BLOCKLIST_DURATION_SECONDS
+REASON = A._crowd.CUSTOM_BLOCKLIST_REASON
 
 
 def go_dur(seconds):
@@ -86,7 +86,7 @@ class FakeCrowdSec:
         self.calls.append((list(args), kw.get("input")))
         if args[0] == "systemctl":
             return Proc(0, "")
-        assert args[0] == A.CROWDSEC_BIN, args
+        assert args[0] == A._crowd.CROWDSEC_BIN, args
         sub = args[1:3]
         if sub == ["decisions", "list"]:
             if self.fail_list:
@@ -122,7 +122,7 @@ class FakeCrowdSec:
 
     def writes(self):
         return [c for c, _ in self.calls
-                if c[0] == A.CROWDSEC_BIN and c[2] in ("import", "delete", "add")]
+                if c[0] == A._crowd.CROWDSEC_BIN and c[2] in ("import", "delete", "add")]
 
 
 class Proc:
@@ -131,7 +131,7 @@ class Proc:
 
 
 def write_file(*lines):
-    with open(A.CUSTOM_BLOCKLIST_FILE, "w", encoding="utf-8") as fh:
+    with open(A._crowd.CUSTOM_BLOCKLIST_FILE, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 
 
@@ -140,24 +140,24 @@ def install(fake):
 
 
 FW_SYNCS = []
-A._crowdsec_fw_sync_async = lambda delay=0: FW_SYNCS.append(delay)
+A._crowd._crowdsec_fw_sync_async = lambda delay=0: FW_SYNCS.append(delay)
 
 
 try:
     # --- file parsing -------------------------------------------------------
     write_file("# comment", "", "  1.2.3.4  ", "1.2.3.4", "192.168.1.5", "not-an-ip",
                "5.6.7.0/24", "2a01:04f8::1", "1.2.3.4 # inline")
-    entries, invalid, readable = A._custom_blocklist_file_entries()
+    entries, invalid, readable = A._crowd._custom_blocklist_file_entries()
     check(readable, "file readable")
     check([e["value"] for e in entries] == ["1.2.3.4", "5.6.7.0/24", "2a01:4f8::1"],
           "entries normalized, deduped, in order: %r" % entries)
     check(invalid == ["192.168.1.5", "not-an-ip", "1.2.3.4 # inline"],
           "non-global / bad / inline-comment lines reported: %r" % invalid)
-    os.unlink(A.CUSTOM_BLOCKLIST_FILE)
-    check(A._custom_blocklist_file_entries() == ([], [], False), "missing file -> unreadable")
+    os.unlink(A._crowd.CUSTOM_BLOCKLIST_FILE)
+    check(A._crowd._custom_blocklist_file_entries() == ([], [], False), "missing file -> unreadable")
 
     # --- live bans: longest per value --------------------------------------
-    cur = A._custom_blocklist_current_from([
+    cur = A._crowd._custom_blocklist_current_from([
         {"decisions": [
             {"value": "1.2.3.4", "scenario": REASON, "type": "ban", "duration": "100h", "id": 1},
             {"value": "1.2.3.4", "scenario": REASON, "type": "ban", "duration": "8000h", "id": 2},
@@ -171,14 +171,14 @@ try:
 
     # --- pure plan ---------------------------------------------------------
     def P(v):
-        return A._parse_blocklist_entry(v)[0]
+        return A._crowd._parse_blocklist_entry(v)[0]
     current = {
         "1.1.1.10": {"value": "1.1.1.10", "remaining": YEAR - 3600},           # fresh
         "2.2.2.2": {"value": "2.2.2.2", "remaining": YEAR - 25 * 86400},       # aging
         "3.3.3.3": {"value": "3.3.3.3", "remaining": 5000},                     # unlisted
         "2a01:4f8::1": {"value": "2a01:4f8::1", "remaining": YEAR - 60},        # v6 notation
     }
-    plan = A._custom_blocklist_plan(
+    plan = A._crowd._custom_blocklist_plan(
         [P("1.1.1.10"), P("2.2.2.2"), P("4.4.4.4"), P("2a01:04f8::1"), P("104.23.172.128"),
          P("104.16.0.0/12")], current)
     check([p["value"] for p in plan["add"]] == ["4.4.4.4"], "add: %r" % plan["add"])
@@ -188,9 +188,9 @@ try:
           "CDN IP and overlapping range are protected: %r" % plan["protected"])
 
     # --- mass-removal guard -------------------------------------------------
-    check(A._custom_blocklist_removal_guard(1, 300, True) is None, "small removal allowed")
-    check(A._custom_blocklist_removal_guard(11, 20, True), "mass removal held")
-    check(A._custom_blocklist_removal_guard(1, 3, False), "unreadable file holds removals")
+    check(A._crowd._custom_blocklist_removal_guard(1, 300, True) is None, "small removal allowed")
+    check(A._crowd._custom_blocklist_removal_guard(11, 20, True), "mass removal held")
+    check(A._crowd._custom_blocklist_removal_guard(1, 3, False), "unreadable file holds removals")
 
     # --- sync against a fake CrowdSec ---------------------------------------
     fake = FakeCrowdSec()
@@ -203,7 +203,7 @@ try:
     fake.ban("8.8.4.4", 9000, scenario="honeypot/tuxwall")
     write_file("1.1.1.10", "2.2.2.2", "4.4.4.4", "5.6.7.0/24", "104.23.172.128", "6.6.6.0/24")
 
-    res = A.sync_custom_blocklist(dry_run=True)
+    res = A._crowd.sync_custom_blocklist(dry_run=True)
     check(res["ok"] and res["add"] == ["4.4.4.4", "6.6.6.0/24"] and res["refresh"] == ["2.2.2.2"]
           and res["remove"] == ["3.3.3.3"] and res["protected"] == ["104.23.172.128"],
           "dry-run diff: %r" % res)
@@ -211,7 +211,7 @@ try:
     check(FW_SYNCS == [], "dry-run does not trigger the nft reconcile")
 
     fake.calls.clear()
-    res = A.sync_custom_blocklist()
+    res = A._crowd.sync_custom_blocklist()
     check(res["ok"] and not res["failed"], "sync ok: %r" % res)
     check(len(FW_SYNCS) == 1, "a sync with changes triggers one nft reconcile (Range bans)")
     imports = [(c, i) for c, i in fake.calls if c[2:3] == ["import"]]
@@ -221,7 +221,7 @@ try:
           == [("2.2.2.2", "Ip"), ("4.4.4.4", "Ip"), ("6.6.6.0/24", "Range")],
           "import payload: %r" % payload)
     deletes = [c for c, _ in fake.calls if c[2:3] == ["delete"]]
-    check(deletes == [[A.CROWDSEC_BIN, "decisions", "delete", "-v", "3.3.3.3", "-s", REASON]],
+    check(deletes == [[A._crowd.CROWDSEC_BIN, "decisions", "delete", "-v", "3.3.3.3", "-s", REASON]],
           "exact value+scenario delete: %r" % deletes)
     check(["systemctl", "start", "--no-block", "crowdsec-dedupe.service"]
           in [c for c, _ in fake.calls], "dedupe started after a refresh")
@@ -229,7 +229,7 @@ try:
           "other scenarios untouched")
 
     fake.calls.clear()
-    res = A.sync_custom_blocklist()
+    res = A._crowd.sync_custom_blocklist()
     check(res["add"] == [] and res["refresh"] == [] and res["remove"] == [],
           "second sync is a no-op: %r" % res)
     check(fake.writes() == [], "second sync makes no cscli writes")
@@ -243,13 +243,13 @@ try:
     fake.calls.clear()
     for i in range(20):
         fake.ban("10.%d.0.1" % i, YEAR)   # non-global values never parse, still counted live
-    res = A.sync_custom_blocklist()
+    res = A._crowd.sync_custom_blocklist()
     check(res["remove_held"] and fake.writes() == [], "mass removal held: %r" % res["remove_held"])
 
     # CrowdSec down: no guess, no writes
     fake.fail_list = True
     fake.calls.clear()
-    res = A.sync_custom_blocklist()
+    res = A._crowd.sync_custom_blocklist()
     check(not res["ok"] and fake.writes() == [], "cscli failure -> not ok, no writes")
     fake.fail_list = False
 
@@ -258,24 +258,24 @@ try:
     install(fake)
     fake.ban("1.1.1.10", YEAR - 3600)
     write_file("1.1.1.10")
-    res = A.add_custom_blocklist_entry("1.1.1.10")
+    res = A._crowd.add_custom_blocklist_entry("1.1.1.10")
     check(res["ok"] and "active" in res["message"] and fake.writes() == [],
           "re-adding an active entry does not duplicate its ban: %r" % res)
     fake.decisions.clear()
-    res = A.add_custom_blocklist_entry("1.1.1.10")
+    res = A._crowd.add_custom_blocklist_entry("1.1.1.10")
     check(res["ok"] and "re-applied" in res["message"] and len(fake.active()) == 1,
           "re-adding a lapsed entry re-applies it once: %r" % res)
-    res = A.add_custom_blocklist_entry("9.8.7.6")
-    with open(A.CUSTOM_BLOCKLIST_FILE) as fh:
+    res = A._crowd.add_custom_blocklist_entry("9.8.7.6")
+    with open(A._crowd.CUSTOM_BLOCKLIST_FILE) as fh:
         listed = fh.read().split()
     check(res["ok"] and "9.8.7.6" in listed and any(d["value"] == "9.8.7.6" for d in fake.active()),
           "new entry: appended + banned: %r" % res)
-    check(not A.add_custom_blocklist_entry("10.0.0.1")["ok"], "private entry refused")
+    check(not A._crowd.add_custom_blocklist_entry("10.0.0.1")["ok"], "private entry refused")
 
     synced = []
-    A._custom_blocklist_sync_async = lambda: synced.append(1)
-    res = A.remove_custom_blocklist_entry("9.8.7.6")
-    with open(A.CUSTOM_BLOCKLIST_FILE) as fh:
+    A._crowd._custom_blocklist_sync_async = lambda: synced.append(1)
+    res = A._crowd.remove_custom_blocklist_entry("9.8.7.6")
+    with open(A._crowd.CUSTOM_BLOCKLIST_FILE) as fh:
         listed = fh.read().split()
     check(res["ok"] and "9.8.7.6" not in listed
           and not any(d["value"] == "9.8.7.6" for d in fake.active()),

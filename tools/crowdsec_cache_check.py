@@ -90,14 +90,14 @@ class FakeCrowdsec:
 
 
 FAKE = FakeCrowdsec()
-A._fetch_crowdsec_active_decisions = FAKE.fetch
-A._cscli = lambda args, default=None: [{"name": "fw-bouncer"}] if args[:1] == ["bouncers"] else []
-A.crowdsec_enforcement = lambda: {"mode": "nftables", "at": 1}
-A._read_custom_blocklist = lambda: ["198.51.100.9"]
+A._crowd._fetch_crowdsec_active_decisions = FAKE.fetch
+A._crowd._cscli = lambda args, default=None: [{"name": "fw-bouncer"}] if args[:1] == ["bouncers"] else []
+A._crowd.crowdsec_enforcement = lambda: {"mode": "nftables", "at": 1}
+A._crowd._read_custom_blocklist = lambda: ["198.51.100.9"]
 
 
 def reset_caches():
-    for c in (A._CROWDSEC_DEC_CACHE, A._CROWDSEC_PANEL_CACHE, A._CROWDSEC_BAN_STATE_CACHE):
+    for c in (A._crowd._CROWDSEC_DEC_CACHE, A._crowd._CROWDSEC_PANEL_CACHE, A._crowd._CROWDSEC_BAN_STATE_CACHE):
         assert wait_for(lambda c=c: not c.refreshing), "refresh still running"
         c.drop()
     FAKE.gate, FAKE.fail, FAKE.fetches = None, False, 0
@@ -113,7 +113,7 @@ def t_swr_cache():
         gate.wait(10)
         return {"ok": True, "n": len(calls)}
 
-    c = A._SwrCache("t", 30.0, build)
+    c = A._crowd._SwrCache("t", 30.0, build)
     v, stale = c.read()
     check(v == {"ok": True, "n": 1} and not stale and len(calls) == 1, "cold read builds synchronously")
     check(c.get()["n"] == 1 and len(calls) == 1, "fresh read is served from the cache")
@@ -132,19 +132,19 @@ def t_swr_cache():
     # failed refresh keeps the last good value
     broken = []
     calls.clear()
-    c2 = A._SwrCache("t2", 30.0, lambda: {"ok": False, "error": "x"} if broken else build())
+    c2 = A._crowd._SwrCache("t2", 30.0, lambda: {"ok": False, "error": "x"} if broken else build())
     c2.get()
     broken.append(1)
     c2.at -= 31
     c2.get()
     check(wait_for(lambda: not c2.refreshing) and c2.get()["n"] == 1, "failed refresh keeps the last good value")
-    c3 = A._SwrCache("t3", 30.0, lambda: {"ok": False, "error": "down"})
+    c3 = A._crowd._SwrCache("t3", 30.0, lambda: {"ok": False, "error": "down"})
     check(c3.get() == {"ok": False, "error": "down"} and c3.peek()[0] is None,
           "failed cold build: error returned, nothing stored")
 
     # soft invalidation while a cold build runs: stored, but stale
     gate.clear()
-    c4 = A._SwrCache("t4", 30.0, build)
+    c4 = A._crowd._SwrCache("t4", 30.0, build)
     n0 = len(calls)
     th = threading.Thread(target=c4.get)
     th.start()
@@ -158,7 +158,7 @@ def t_swr_cache():
     # concurrent cold callers share one build
     calls.clear()
     gate.clear()
-    c3 = A._SwrCache("t3", 30.0, build)
+    c3 = A._crowd._SwrCache("t3", 30.0, build)
     got = []
     ths = [threading.Thread(target=lambda: got.append(c3.get())) for _ in range(8)]
     for th in ths:
@@ -203,32 +203,32 @@ def t_swr_cache():
 
 def t_separate_timestamps():
     reset_caches()
-    check(A._CROWDSEC_PANEL_CACHE is not A._CROWDSEC_BAN_STATE_CACHE, "panel and ban-state are separate caches")
-    bs = A.build_crowdsec_ban_state()
+    check(A._crowd._CROWDSEC_PANEL_CACHE is not A._crowd._CROWDSEC_BAN_STATE_CACHE, "panel and ban-state are separate caches")
+    bs = A._crowd.build_crowdsec_ban_state()
     check(bs.get("ok") and "198.51.100.9" in bs["ips"], "ban-state built (banlist + decisions)")
-    A._CROWDSEC_BAN_STATE_CACHE.at -= A._CROWDSEC_PANEL_TTL + 1     # ban-state ages out
-    cs = A.build_crowdsec()                                        # panel built now
+    A._crowd._CROWDSEC_BAN_STATE_CACHE.at -= A._crowd._CROWDSEC_PANEL_TTL + 1     # ban-state ages out
+    cs = A._crowd.build_crowdsec()                                        # panel built now
     check(cs.get("ok") and cs["active_count"] == FAKE.n, "panel built")
-    _, stale = A._CROWDSEC_BAN_STATE_CACHE.read()
+    _, stale = A._crowd._CROWDSEC_BAN_STATE_CACHE.read()
     check(stale, "building the panel does not make an old ban-state look fresh")
-    wait_for(lambda: not A._CROWDSEC_BAN_STATE_CACHE.refreshing)
-    A._CROWDSEC_PANEL_CACHE.at -= A._CROWDSEC_PANEL_TTL + 1
-    A.build_crowdsec_ban_state()
-    _, stale = A._CROWDSEC_PANEL_CACHE.read()
+    wait_for(lambda: not A._crowd._CROWDSEC_BAN_STATE_CACHE.refreshing)
+    A._crowd._CROWDSEC_PANEL_CACHE.at -= A._crowd._CROWDSEC_PANEL_TTL + 1
+    A._crowd.build_crowdsec_ban_state()
+    _, stale = A._crowd._CROWDSEC_PANEL_CACHE.read()
     check(stale, "building ban-state does not make an old panel look fresh")
 
 
 def t_panel_background_and_invalidation():
     reset_caches()
-    A.build_crowdsec()
+    A._crowd.build_crowdsec()
     check(FAKE.fetches == 1, "cold panel: one decisions fetch")
     # automatic ban (deception/community-auto): soft - still served, refresh now
     FAKE.gate = threading.Event()
-    A._invalidate_crowdsec_decisions_cache(soft=True)
-    check(A._CROWDSEC_DEC_CACHE.peek()[0] is not None and A._CROWDSEC_PANEL_CACHE.peek()[0] is not None,
+    A._crowd._invalidate_crowdsec_decisions_cache(soft=True)
+    check(A._crowd._CROWDSEC_DEC_CACHE.peek()[0] is not None and A._crowd._CROWDSEC_PANEL_CACHE.peek()[0] is not None,
           "soft invalidation keeps the snapshots")
     t0 = time.time()
-    outs = [A.build_crowdsec() for _ in range(10)]
+    outs = [A._crowd.build_crowdsec() for _ in range(10)]
     dt = time.time() - t0
     check(wait_for(lambda: FAKE.fetches == 2), "the next read starts a decisions refresh")
     # the refresh is gated (blocks up to 10 s): a read waiting for it would take
@@ -238,36 +238,36 @@ def t_panel_background_and_invalidation():
     check(FAKE.fetches == 2, "one decisions refresh in flight (%d)" % FAKE.fetches)
     FAKE.n = 320
     FAKE.gate.set()
-    check(wait_for(lambda: not A._CROWDSEC_DEC_CACHE.refreshing), "decisions refresh finished")
+    check(wait_for(lambda: not A._crowd._CROWDSEC_DEC_CACHE.refreshing), "decisions refresh finished")
     # on_update (which marks the panel stale) runs after `refreshing` is cleared, outside the lock, and a
     # panel refresh still running at that moment reruns and stores a FRESH panel with the new decisions.
     # Either is right; a fresh panel with the old count is the bug (checking "stale" right away failed
     # ~1 in 3 runs on a loaded runner).
     def panel_caught_up():
-        data, at = A._CROWDSEC_PANEL_CACHE.peek()
+        data, at = A._crowd._CROWDSEC_PANEL_CACHE.peek()
         return at == 0.0 or (data or {}).get("active_count") == FAKE.n
     check(wait_for(panel_caught_up), "new decisions mark the panel stale (or it already rebuilt with them)")
-    data, at = A._CROWDSEC_PANEL_CACHE.peek()
+    data, at = A._crowd._CROWDSEC_PANEL_CACHE.peek()
     check(not (at and (data or {}).get("active_count") != FAKE.n), "the old panel is never served as fresh")
-    check(wait_for(lambda: A.build_crowdsec()["active_count"] == 320), "panel picks up the new decisions")
+    check(wait_for(lambda: A._crowd.build_crowdsec()["active_count"] == 320), "panel picks up the new decisions")
 
     # interactive ban: hard - the next read waits for fresh data
     FAKE.gate = None
-    A._invalidate_crowdsec_decisions_cache()
-    check(A._CROWDSEC_PANEL_CACHE.peek()[0] is None and A._CROWDSEC_DEC_CACHE.peek()[0] is None,
+    A._crowd._invalidate_crowdsec_decisions_cache()
+    check(A._crowd._CROWDSEC_PANEL_CACHE.peek()[0] is None and A._crowd._CROWDSEC_DEC_CACHE.peek()[0] is None,
           "interactive invalidation empties the caches")
     FAKE.n = 321
-    check(A.build_crowdsec()["active_count"] == 321, "next read after an interactive ban is fresh")
+    check(A._crowd.build_crowdsec()["active_count"] == 321, "next read after an interactive ban is fresh")
 
     # failure: a stale panel keeps being served
     reset_caches()
-    A.build_crowdsec()
+    A._crowd.build_crowdsec()
     FAKE.fail = True
-    A._CROWDSEC_PANEL_CACHE.at -= A._CROWDSEC_PANEL_TTL + 1
-    A._CROWDSEC_DEC_CACHE.at = 0.0
+    A._crowd._CROWDSEC_PANEL_CACHE.at -= A._crowd._CROWDSEC_PANEL_TTL + 1
+    A._crowd._CROWDSEC_DEC_CACHE.at = 0.0
     for _ in range(3):
-        check(A.build_crowdsec().get("ok"), "CrowdSec failing: last good panel still served")
-    wait_for(lambda: not A._CROWDSEC_DEC_CACHE.refreshing)
+        check(A._crowd.build_crowdsec().get("ok"), "CrowdSec failing: last good panel still served")
+    wait_for(lambda: not A._crowd._CROWDSEC_DEC_CACHE.refreshing)
     FAKE.fail = False
 
 
@@ -279,7 +279,7 @@ def t_summary_http():
     check(r.status == 200 and j.get("ok"), "summary: viewer gets 200 (%s %s)" % (r.status, r.error))
     check(set(j) == {"ok", "active_count", "bans_count", "recent", "enforcement", "updated_at", "stale"},
           "summary keys (%s)" % sorted(j))
-    full = A.build_crowdsec()
+    full = A._crowd.build_crowdsec()
     check(j.get("active_count") == 300 and j.get("bans_count") == full["bans_count"], "summary counts")
     check(j.get("recent") == [d["ip"] for d in full["decisions"][:25]],
           "summary.recent = first 25 IPs of /api/crowdsec's decision list, same order")
@@ -323,7 +323,7 @@ def t_client_abort():
     released = threading.Event()
     entered = threading.Event()
     served = []
-    real = A.build_crowdsec
+    real = A._crowd.build_crowdsec
 
     def slow_big():
         entered.set()
@@ -331,7 +331,7 @@ def t_client_abort():
         served.append(1)
         return {"ok": True, "decisions": ["x" * 200] * 40000}    # ~8 MB
 
-    A.build_crowdsec = slow_big
+    A._crowd.build_crowdsec = slow_big
     try:
         LOG.clear()
         tag = abort_request("/api/crowdsec?x=1", entered)
@@ -364,13 +364,13 @@ def t_client_abort():
         # a real handler error still produces its traceback
         def boom():
             raise RuntimeError("real bug")
-        A.build_crowdsec = boom
+        A._crowd.build_crowdsec = boom
         r = H.request("GET", "/api/crowdsec", role="viewer")
         wait_for(lambda: r.tag in H._traces)
         check("RuntimeError: real bug" in H._traces.get(r.tag, ""), "real exceptions keep their traceback")
     finally:
         released.set()
-        A.build_crowdsec = real
+        A._crowd.build_crowdsec = real
     # the log note itself: rate limit per path, interval honoured
     A._CLIENT_ABORT_LOG.clear()
     LOG.clear()
@@ -386,7 +386,7 @@ def t_home_assistant_shapes():
     spec = importlib.util.spec_from_file_location("tuxwall_ha_crowdsec_data", path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    full = A._build_crowdsec_panel()
+    full = A._crowd._build_crowdsec_panel()
     summary = {"ok": True, "active_count": full["active_count"], "bans_count": full["bans_count"],
                "recent": [d["ip"] for d in full["decisions"][:25]]}
     check(m.crowdsec_active_count(full) == m.crowdsec_active_count(summary) == full["active_count"],

@@ -47,9 +47,9 @@ mod.load_ui_conf = lambda: {"router_lat": 40.1, "router_lon": -75.2, "active_the
 mod._custom_theme_files = lambda: []
 mod.build_status = lambda: {"ok": True, "stub": True}
 AL_CALLS = []
-mod.build_allowlists = lambda: (200, {"ok": True, "lists": [], "stub": True})
+mod._crowd.build_allowlists = lambda: (200, {"ok": True, "lists": [], "stub": True})
 for _n in ("add", "remove", "create"):
-    setattr(mod, "allowlist_" + _n, (lambda n: lambda body, ident, ip: (
+    setattr(mod._crowd, "allowlist_" + _n, (lambda n: lambda body, ident, ip: (
         AL_CALLS.append((n, body, ident.get("username"), ip)) or (200, {"ok": True, "stub": n})))(_n))
 ROLE = {"tok-admin": "admin", "tok-viewer": "viewer"}
 

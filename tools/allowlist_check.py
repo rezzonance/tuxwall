@@ -117,11 +117,11 @@ class FakeCscli:
 
 
 FAKE = FakeCscli()
-A.CROWDSEC_BIN = "/fake/cscli"
+A._crowd.CROWDSEC_BIN = "/fake/cscli"
 A.subprocess.run = FAKE
 FW_SYNCS = []
-A._crowdsec_fw_sync_async = lambda delay=0: FW_SYNCS.append(delay)
-A._invalidate_crowdsec_decisions_cache = lambda: None
+A._crowd._crowdsec_fw_sync_async = lambda delay=0: FW_SYNCS.append(delay)
+A._crowd._invalidate_crowdsec_decisions_cache = lambda: None
 
 
 class FakeCsfw:
@@ -146,20 +146,20 @@ A._recent_wan_ips = lambda: list(LIVE["wan"])
 A._dec._honey_wan_ip = lambda: LIVE["wan"][0]
 A._dec._honey_wan6 = lambda: None
 A._dec._deception_never_ban_ips = lambda: LIVE["infra"]
-_real_lockout_live = A._allowlist_lockout_live
+_real_lockout_live = A._crowd._allowlist_lockout_live
 
 
 def lockout_live(net, client_ip):
-    return A._allowlist_lockout_reasons(net, client_ip, LIVE["lan"], LIVE["own"], LIVE["infra"],
+    return A._crowd._allowlist_lockout_reasons(net, client_ip, LIVE["lan"], LIVE["own"], LIVE["infra"],
                                         LIVE["wan"], A.PROTECTED_NETS)
 
 
-A._allowlist_lockout_live = lockout_live
+A._crowd._allowlist_lockout_live = lockout_live
 ADMIN = {"username": "boss", "role": "admin"}
 
 
 def t_validation():
-    v = A._allowlist_clean_value
+    v = A._crowd._allowlist_clean_value
     for raw, want in (("192.0.2.9", "192.0.2.9/32"), (" 192.0.2.77/24 ", "192.0.2.0/24"),
                       ("2001:db8::1", "2001:db8::1/128"), ("2001:db8:1::5/48", "2001:db8:1::/48"),
                       ("::ffff:192.0.2.1", "192.0.2.1/32"), ("64:ff9b::c000:201", "192.0.2.1/32")):
@@ -168,55 +168,55 @@ def t_validation():
     for raw in ("", "abc", "192.0.2.1; rm -rf /", "192.0.2.1 192.0.2.2", "192.0.2.256", "192.0.2.0/33",
                 "::ffff:0:0/100", "64:ff9b::/120", "-e", "1" * 65, None, 5, ["192.0.2.1"]):
         check(v(raw)[1] is not None, "value %r refused" % (raw,))
-    check(A._allowlist_value_str(ipaddress.ip_network("192.0.2.9/32")) == "192.0.2.9", "single v4 plain")
-    check(A._allowlist_value_str(ipaddress.ip_network("2001:db8::/32")) == "2001:db8::/32", "range as CIDR")
+    check(A._crowd._allowlist_value_str(ipaddress.ip_network("192.0.2.9/32")) == "192.0.2.9", "single v4 plain")
+    check(A._crowd._allowlist_value_str(ipaddress.ip_network("2001:db8::/32")) == "2001:db8::/32", "range as CIDR")
 
-    e = A._allowlist_clean_expiry
+    e = A._crowd._allowlist_clean_expiry
     for raw, want in (("never", None), ("", None), (None, None), ("NEVER", None), ("1h", "1h"),
                       ("24h", "24h"), ("7d", "168h"), ("30d", "720h"), ("90m", "90m"), ("365d", "8760h")):
         check(e(raw) == (want, None), "expiry %r -> %r (got %r)" % (raw, want, e(raw)))
     for raw in ("366d", "1w", "0h", "-1h", "1.5h", "1h30m", "10", "h", 7, "9999999h"):
         check(e(raw)[1] is not None, "expiry %r refused" % (raw,))
 
-    c = A._allowlist_clean_comment
+    c = A._crowd._allowlist_clean_comment
     check(c("x" * 200) == ("x" * 200, None) and c(None) == ("", None) and c("  hi ") == ("hi", None),
           "comment up to 200 printable chars, trimmed")
     for raw in ("x" * 201, "a\nb", "tab\there", "nul\x00", 5):
         check(c(raw)[1] is not None, "comment %r refused" % (raw[:12] if isinstance(raw, str) else raw,))
 
     for name in ("home", "a", "x_y-z", "tuxwall-internal", "a" * 64):
-        check(A.ALLOWLIST_NAME_RE.match(name), "list name %r valid" % name)
+        check(A._crowd.ALLOWLIST_NAME_RE.match(name), "list name %r valid" % name)
     for name in ("Home", "-x", "_x", "a" * 65, "a b", "../x", "x/y", ""):
-        check(not A.ALLOWLIST_NAME_RE.match(name), "list name %r invalid" % name)
+        check(not A._crowd.ALLOWLIST_NAME_RE.match(name), "list name %r invalid" % name)
 
 
 def t_add():
     FAKE.calls.clear()
     for bad in ("0.0.0.0/0", "::/0", "1.2.3.4/0"):
-        st, d = A.allowlist_add({"list": "home", "value": bad, "confirm_broad": True}, ADMIN)
+        st, d = A._crowd.allowlist_add({"list": "home", "value": bad, "confirm_broad": True}, ADMIN)
         check(st == 400 and "whole internet" in d["error"], "%s always refused (%s)" % (bad, st))
-    st, d = A.allowlist_add({"list": "home", "value": "10.0.0.0/8"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "10.0.0.0/8"}, ADMIN)
     check(st == 409 and d.get("needs_confirm") == "broad" and "broad" in d["warning"],
           "v4 broader than /16 needs confirm_broad")
-    st, d = A.allowlist_add({"list": "home", "value": "2001:db8::/24"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "2001:db8::/24"}, ADMIN)
     check(st == 409 and d.get("needs_confirm") == "broad", "v6 broader than /32 needs confirm_broad")
-    st, d = A.allowlist_add({"list": "home", "value": "10.0.0.0/8", "confirm_broad": "true"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "10.0.0.0/8", "confirm_broad": "true"}, ADMIN)
     check(st == 409, "confirm_broad must be a real boolean")
     check(not FAKE.writes(), "nothing written for refused adds")
-    st, d = A.allowlist_add({"list": "nope", "value": "192.0.2.5"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "nope", "value": "192.0.2.5"}, ADMIN)
     check(st == 404, "unknown list -> 404")
-    st, d = A.allowlist_add({"list": "../etc", "value": "192.0.2.5"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "../etc", "value": "192.0.2.5"}, ADMIN)
     check(st == 400, "bad list name -> 400")
-    st, d = A.allowlist_add({"list": "home", "value": "203.0.113.7"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "203.0.113.7"}, ADMIN)
     check(st == 409 and "already" in d["error"], "duplicate -> 409")
-    st, d = A.allowlist_add({"list": "home", "value": "192.0.2.5", "comment": "a\x07"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "192.0.2.5", "comment": "a\x07"}, ADMIN)
     check(st == 400, "control character in comment -> 400")
 
     FakeCsfw.bans = {"ip": {"192.0.2.5": (0, "cscli"), "192.0.2.200": (0, "cscli")},
                      "range": {"192.0.2.0/24": (0, "cscli"), "198.51.100.0/24": (0, "x")}}
     FAKE.calls.clear()
     FW_SYNCS.clear()
-    st, d = A.allowlist_add({"list": "home", "value": "192.0.2.5", "comment": "tuxwall whitelist test",
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "192.0.2.5", "comment": "tuxwall whitelist test",
                              "expiration": "7d"}, ADMIN)
     check(st == 200 and d["ok"] and d["value"] == "192.0.2.5", "add -> 200 (%s %s)" % (st, d.get("error")))
     w = FAKE.writes()
@@ -229,24 +229,24 @@ def t_add():
     check("192.0.2.0/24" in d["message"], "message names the broader range ban")
     check(d.get("decisions_deleted") == 2 and FW_SYNCS == [0], "range table re-synced after a lift")
     check(any(e["value"] == "192.0.2.5" for e in d["entries"]), "entries returned")
-    check(A._allowlist_match("192.0.2.5") == "home", "cache invalidated right after the add")
+    check(A._crowd._allowlist_match("192.0.2.5") == "home", "cache invalidated right after the add")
 
     FAKE.calls.clear()
-    st, d = A.allowlist_add({"list": "home", "value": "192.0.2.192/26"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "192.0.2.192/26"}, ADMIN)
     check(st == 200 and d["lifted"] == ["192.0.2.200"], "range entry lifts the IP bans inside it")
     check(not any("--expiration" in " ".join(c) or "--comment" in " ".join(c) for c in FAKE.writes()),
           "never / empty comment -> no flags")
-    st, d = A.allowlist_add({"list": "cloudflare", "value": "10.0.0.0/8", "confirm_broad": True}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "cloudflare", "value": "10.0.0.0/8", "confirm_broad": True}, ADMIN)
     check(st == 200 and d["value"] == "10.0.0.0/8", "confirmed broad range added")
 
     FAKE.fail = ["allowlists", "add"]
-    st, d = A.allowlist_add({"list": "home", "value": "192.0.2.99"}, ADMIN)
+    st, d = A._crowd.allowlist_add({"list": "home", "value": "192.0.2.99"}, ADMIN)
     check(st == 502 and "boom" in d["error"], "cscli failure surfaced")
     FAKE.fail = None
 
 
 def t_lockout():
-    r = A._allowlist_lockout_reasons
+    r = A._crowd._allowlist_lockout_reasons
     lan = LIVE["lan"]
     n = ipaddress.ip_network
     check(r(n("192.0.2.0/24"), "192.168.1.50", lan, LIVE["own"], LIVE["infra"], LIVE["wan"],
@@ -269,35 +269,35 @@ def t_lockout():
           "IPv4-mapped browser address normalised")
 
     FAKE.calls.clear()
-    st, d = A.allowlist_remove({"list": "home", "value": "192.168.1.0/24"}, ADMIN, "192.168.1.50")
+    st, d = A._crowd.allowlist_remove({"list": "home", "value": "192.168.1.0/24"}, ADMIN, "192.168.1.50")
     check(st == 409 and d["needs_confirm"] == "lockout" and "192.168.1.50" in d["warning"],
           "LAN entry removal needs confirm_lockout")
     check(not FAKE.writes(), "nothing removed without the confirmation")
-    st, d = A.allowlist_remove({"list": "home", "value": "192.168.1.0/24", "confirm_lockout": 1},
+    st, d = A._crowd.allowlist_remove({"list": "home", "value": "192.168.1.0/24", "confirm_lockout": 1},
                                ADMIN, "192.168.1.50")
     check(st == 409, "confirm_lockout must be a real boolean")
-    st, d = A.allowlist_remove({"list": "home", "value": "192.0.2.77"}, ADMIN, "192.168.1.50")
+    st, d = A._crowd.allowlist_remove({"list": "home", "value": "192.0.2.77"}, ADMIN, "192.168.1.50")
     check(st == 404, "entry not in list -> 404")
     before = json.dumps(FAKE.lists["home"]["items"], sort_keys=True)
-    st, d = A.allowlist_remove({"list": "home", "value": "192.0.2.5"}, ADMIN, "192.168.1.50")
+    st, d = A._crowd.allowlist_remove({"list": "home", "value": "192.0.2.5"}, ADMIN, "192.168.1.50")
     check(st == 200 and ["allowlists", "remove", "home", "192.0.2.5"] in FAKE.writes(), "remove -> 200")
-    check(A._allowlist_match("192.0.2.5") is None, "cache invalidated right after the remove")
+    check(A._crowd._allowlist_match("192.0.2.5") is None, "cache invalidated right after the remove")
     check(json.dumps(FAKE.lists["home"]["items"], sort_keys=True) != before, "list changed")
-    st, d = A.allowlist_remove({"list": "home", "value": "2001:db8:aa::/64", "confirm_lockout": True},
+    st, d = A._crowd.allowlist_remove({"list": "home", "value": "2001:db8:aa::/64", "confirm_lockout": True},
                                ADMIN, "192.168.1.50")
     check(st == 200, "confirmed lock-out removal goes through")
 
 
 def t_create_and_list():
-    st, d = A.allowlist_create({"name": "Bad Name"}, ADMIN)
+    st, d = A._crowd.allowlist_create({"name": "Bad Name"}, ADMIN)
     check(st == 400, "create: bad name -> 400")
-    st, d = A.allowlist_create({"name": "home"}, ADMIN)
+    st, d = A._crowd.allowlist_create({"name": "home"}, ADMIN)
     check(st == 409, "create: existing -> 409")
-    st, d = A.allowlist_create({"name": "partners", "description": "partner offices"}, ADMIN)
+    st, d = A._crowd.allowlist_create({"name": "partners", "description": "partner offices"}, ADMIN)
     check(st == 200 and "partners" in FAKE.lists, "create -> 200")
     check(["allowlists", "create", "partners", "--description=partner offices"] in FAKE.writes(),
           "create argv")
-    st, d = A.build_allowlists()
+    st, d = A._crowd.build_allowlists()
     names = [x["name"] for x in d["lists"]]
     check(st == 200 and names == sorted(names) and "partners" in names, "list: all lists, sorted")
     home = next(x for x in d["lists"] if x["name"] == "home")
@@ -305,23 +305,23 @@ def t_create_and_list():
     e = home["entries"][0]
     check(e["expiration"] is None and e["expires_ts"] is None and e["created_ts"], "never-expiring entry")
     FAKE.fail = ["allowlists", "list"]
-    st, d = A.build_allowlists()
+    st, d = A._crowd.build_allowlists()
     check(st == 502 and not d["ok"], "cscli down -> 502")
     FAKE.fail = None
 
 
 def t_cache_and_guard():
-    nets = A._allowlist_nets_from(A._allowlist_parse([
+    nets = A._crowd._allowlist_nets_from(A._crowd._allowlist_parse([
         {"name": "testlist", "items": [item("203.0.113.0/24"), item("2001:db8:1::/48"),
                                        item("198.51.100.9", exp="2020-01-01T00:00:00Z")]}]))
-    check(A._allowlist_match("203.0.113.9", nets) == "testlist", "v4 range matched")
-    check(A._allowlist_match("::ffff:203.0.113.9", nets) == "testlist", "IPv4-mapped matched")
-    check(A._allowlist_match("2001:db8:1:2::3", nets) == "testlist", "v6 range matched")
-    check(A._allowlist_match("198.51.100.9", nets) is None, "expired entry ignored")
-    check(A._allowlist_match("bogus", nets) is None, "invalid ip -> None")
+    check(A._crowd._allowlist_match("203.0.113.9", nets) == "testlist", "v4 range matched")
+    check(A._crowd._allowlist_match("::ffff:203.0.113.9", nets) == "testlist", "IPv4-mapped matched")
+    check(A._crowd._allowlist_match("2001:db8:1:2::3", nets) == "testlist", "v6 range matched")
+    check(A._crowd._allowlist_match("198.51.100.9", nets) is None, "expired entry ignored")
+    check(A._crowd._allowlist_match("bogus", nets) is None, "invalid ip -> None")
 
-    with A._ALLOWLIST_CACHE_LOCK:
-        A._ALLOWLIST_CACHE.update(ts=time.time(), nets=nets, refreshing=False, ok=True)
+    with A._crowd._ALLOWLIST_CACHE_LOCK:
+        A._crowd._ALLOWLIST_CACHE.update(ts=time.time(), nets=nets, refreshing=False, ok=True)
     FAKE.calls.clear()
     check(A._dec._deception_guard("203.0.113.9") == "CrowdSec allowlist testlist", "guard: allowlist reason")
     check(A._dec._deception_guard("2001:db8:1::77") == "CrowdSec allowlist testlist", "guard: v6 allowlist")
@@ -343,36 +343,36 @@ def t_cache_and_guard():
             super().start()
     A.threading.Thread = T
     try:
-        with A._ALLOWLIST_CACHE_LOCK:
-            A._ALLOWLIST_CACHE.update(ts=time.time() - A.ALLOWLIST_CACHE_TTL - 1, refreshing=False)
+        with A._crowd._ALLOWLIST_CACHE_LOCK:
+            A._crowd._ALLOWLIST_CACHE.update(ts=time.time() - A._crowd.ALLOWLIST_CACHE_TTL - 1, refreshing=False)
         t0 = time.time()
-        check(A._allowlist_match("203.0.113.9") == "testlist", "stale set still answers")
+        check(A._crowd._allowlist_match("203.0.113.9") == "testlist", "stale set still answers")
         check(time.time() - t0 < 0.5 and started == ["allowlist"], "stale -> one background refresh")
-        A._allowlist_match("203.0.113.9")
+        A._crowd._allowlist_match("203.0.113.9")
         check(started == ["allowlist"], "no second refresh while one runs")
     finally:
         A.threading.Thread = real_thread
     for th in threading.enumerate():
         if th.name == "allowlist":
             th.join(5)
-    check(A._allowlist_match("203.0.113.9") is None and A._allowlist_match("192.168.1.9") == "home",
+    check(A._crowd._allowlist_match("203.0.113.9") is None and A._crowd._allowlist_match("192.168.1.9") == "home",
           "background refresh replaced the set with the live lists")
 
     # first use loads synchronously; a cscli failure keeps the old set
-    with A._ALLOWLIST_CACHE_LOCK:
-        A._ALLOWLIST_CACHE.update(ts=0.0, nets=None, refreshing=False, ok=False)
-    check(A._allowlist_match("192.168.1.9") == "home", "first call loads synchronously")
+    with A._crowd._ALLOWLIST_CACHE_LOCK:
+        A._crowd._ALLOWLIST_CACHE.update(ts=0.0, nets=None, refreshing=False, ok=False)
+    check(A._crowd._allowlist_match("192.168.1.9") == "home", "first call loads synchronously")
     FAKE.fail = ["allowlists", "list"]
-    A._allowlist_refresh()
-    check(A._allowlist_match("192.168.1.9") == "home", "failed refresh keeps the last good set")
+    A._crowd._allowlist_refresh()
+    check(A._crowd._allowlist_match("192.168.1.9") == "home", "failed refresh keeps the last good set")
     FAKE.fail = None
 
     # manual ban: clear message instead of a cscli call
     FAKE.calls.clear()
-    real = A._allowlist_match
-    A._allowlist_match = lambda ip, nets=None, now=None: "home" if ip == "45.95.147.99" else None
+    real = A._crowd._allowlist_match
+    A._crowd._allowlist_match = lambda ip, nets=None, now=None: "home" if ip == "45.95.147.99" else None
     try:
-        res = A.ban_crowdsec_ip("45.95.147.99", "24h")
+        res = A._crowd.ban_crowdsec_ip("45.95.147.99", "24h")
         check(not res["ok"] and res.get("allowlisted") == "home" and "allowlisted in home" in res["error"],
               "manual ban of an allowlisted IP: clear error")
         check(not FAKE.calls, "no cscli decisions add for it")
@@ -386,7 +386,7 @@ def t_cache_and_guard():
         check(A._com._report_q_drop_allowlisted() == 1 and [i["id"] for i in A._com.REPORT_Q["items"]] == ["b"]
               and A._com.REPORT_Q["stats"]["dropped_total"] == 1 and saved, "queued report dropped")
     finally:
-        A._allowlist_match = real
+        A._crowd._allowlist_match = real
 
 
 def t_live_inputs():

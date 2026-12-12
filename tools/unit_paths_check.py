@@ -99,7 +99,7 @@ WRITES = [
     ("api _write_kea / write_config(kea) + .bak copies", "api:KEA_CONF"),
     ("api domains", "api:DOMAINS_CONF_PATH"),
     ("api domains unbound include", "api:DOMAINS_INCLUDE"),
-    ("api custom banlist", "api:CUSTOM_BLOCKLIST_FILE"),
+    ("api custom banlist", "crowdsec.CUSTOM_BLOCKLIST_FILE"),
     ("api community auto state", "community.COMMUNITY_AUTO_STATE"),
     ("api llm.json + .bak", "api:LLM_CONF_PATH"),
     ("api reporting.json", "community.REPORTING_CONF_FILE"),
