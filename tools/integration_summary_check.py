@@ -164,7 +164,7 @@ A.tripwire_status = lambda: dict(TRIP["value"])
 REPORT = {"value": {"enabled": True, "last_report": NOW - 60, "last_error": None, "last_error_at": None,
                     "queue_length": 0, "sent_24h": 40, "paused": False, "held": False}}
 A._com.reporting_status = lambda: dict(REPORT["value"])
-A.build_wireguard = lambda: {"ok": True, "configured": True, "interface": {"up": True},
+A._wgm.build_wireguard = lambda: {"ok": True, "configured": True, "interface": {"up": True},
                              "peers": [{"last_handshake": NOW - 30}, {"last_handshake": NOW - 4000},
                                        {"last_handshake": 0}]}
 A.build_leases = lambda: {"ok": True, "leases": [

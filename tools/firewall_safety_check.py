@@ -1355,13 +1355,13 @@ def t_installer_defaults():
     api = importlib.import_module("api_server")
     # flattened like api_server._ufw (an argument with spaces is split)
     wg = [[x for a in rule for x in (a.split() if " " in a else [a])]
-          for rule in api.wg_ufw_open_rules(51820, WAN, "10.0.0.0/24", [22])]
+          for rule in api._wgm.wg_ufw_open_rules(51820, WAN, "10.0.0.0/24", [22])]
     rs_v, ctx_v, fs_v = lint(calls, vpn=True, extra=wg)
     bad = ["%s %s" % (f["severity"], f["title"]) for f in fs_v if f["severity"] in SERIOUS]
     check(not bad, "wireguard setup: still no medium/high/critical findings %s" % bad)
     port = [r for r in rs_v["v4"] + rs_v["v6"] if r["dport"] == "51820"]
     check(len(port) == 2 and all(r["in"] == WAN and G.classify_rule(r, ctx_v)["owner"] == "wireguard"
-                                 and r["comment"] == api.WG_UFW_TAG for r in port),
+                                 and r["comment"] == api._wgm.WG_UFW_TAG for r in port),
           "wireguard setup: 51820/udp on the WAN only (v4+v6), tagged, owner wireguard")
     for src in ("198.51.100.7", "2001:db8::7"):
         check(allowed(rs_v, WAN, src, "udp", 51820), "wireguard setup: handshake reachable on the WAN (%s)" % src)
@@ -1370,10 +1370,10 @@ def t_installer_defaults():
         check(allowed(rs_v, "wg0", src, "tcp", 22), "wireguard setup: SSH from the VPN (%s)" % src)
         check(allowed(rs_v, "wg0", src, "udp", 53), "wireguard setup: DNS from the VPN (%s)" % src)
     check(not allowed(rs_v, "wg0", "192.0.2.9", "tcp", 22), "wireguard setup: SSH on wg0 only from the VPN subnets")
-    nowan = api.wg_ufw_open_rules(51821, "", "10.0.0.0/24", [])
-    check(nowan[0] == ["allow", "51821/udp", "comment", api.WG_UFW_TAG] and len(nowan) == 5,
+    nowan = api._wgm.wg_ufw_open_rules(51821, "", "10.0.0.0/24", [])
+    check(nowan[0] == ["allow", "51821/udp", "comment", api._wgm.WG_UFW_TAG] and len(nowan) == 5,
           "wireguard setup without a known WAN: tagged port rule, no SSH rules without sshd")
-    r = G.parse_tuple("### tuple ### allow udp 51821 0.0.0.0/0 any 0.0.0.0/0 in comment=" + HEX(api.WG_UFW_TAG), "v4")
+    r = G.parse_tuple("### tuple ### allow udp 51821 0.0.0.0/0 any 0.0.0.0/0 in comment=" + HEX(api._wgm.WG_UFW_TAG), "v4")
     check(G.classify_rule(r, ctx_v)["owner"] == "wireguard", "tuxwall-wireguard tag -> owner wireguard")
     # the postinst does not open SSH/80 behind the installer's back
     post = open(os.path.join(REPO, "pkg", "DEBIAN", "postinst")).read()

@@ -84,7 +84,8 @@ def check_dashboard():
 
 
 def check_backend():
-    src = read(API)
+    # api_server.py + the WireGuard code split out of it (3.6.0)
+    src = read(API) + "\n" + read(os.path.join(os.path.dirname(API), "wireguard.py"))
     check(re.search(r"\bor WG_DEFAULT_DNS\b", src) is None, "api_server: WireGuard DNS default is _wg_default_dns(), "
           "not the empty WG_DEFAULT_DNS cache")
     check(src.count("or _wg_default_dns()") >= 4, "api_server: setup, client configs and status use _wg_default_dns()")

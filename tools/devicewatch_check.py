@@ -1300,11 +1300,11 @@ def t_api():
             A._dg = real_dg
         # WireGuard snapshot: public data only
         pre = base64.b64encode(b"p" * 32).decode()
-        A.WG_CONF = os.path.join(H.scratch, "wg0.conf")
-        w(A.WG_CONF, "[Interface]\n")
-        A._wg = lambda args, **k: "privkeyAAA\tpubkey\t51820\toff\n%s\t%s\t203.0.113.9:51820\t192.0.2.130/32\t%d\t10\t20\t25\n" % (
+        A._wgm.WG_CONF = os.path.join(H.scratch, "wg0.conf")
+        w(A._wgm.WG_CONF, "[Interface]\n")
+        A._wgm._wg = lambda args, **k: "privkeyAAA\tpubkey\t51820\toff\n%s\t%s\t203.0.113.9:51820\t192.0.2.130/32\t%d\t10\t20\t25\n" % (
             WG_PK, pre, int(time.time()) - 30)
-        A.load_wg_state = lambda: {"peers": [{"public_key": WG_PK, "name": "Laptop VPN", "address": "192.0.2.130/24",
+        A._wgm.load_wg_state = lambda: {"peers": [{"public_key": WG_PK, "name": "Laptop VPN", "address": "192.0.2.130/24",
                                               "private_key": "c2VjcmV0"}]}
         w(A.DEVICES_WG_SNAPSHOT_LEGACY, "{}")
         check(A._devices_wg_snapshot() is True and A._devices_wg_snapshot() is False, "WG snapshot: written once, unchanged -> no write")
@@ -1323,11 +1323,11 @@ def t_api():
 
         def wg_down(args, **k):
             raise RuntimeError("Unable to access interface: No such device")
-        A._wg = wg_down
-        w(A.WG_CONF, "[Interface]\nAddress = 192.0.2.129/26\nPrivateKey = c2VjcmV0\n\n# Peer: x\n[Peer]\n"
+        A._wgm._wg = wg_down
+        w(A._wgm.WG_CONF, "[Interface]\nAddress = 192.0.2.129/26\nPrivateKey = c2VjcmV0\n\n# Peer: x\n[Peer]\n"
           "PublicKey = %s\nPresharedKey = %s\nAllowedIPs = 192.0.2.130/32, 2001:db8:2::82/128\n\n[Peer]\n"
           "PublicKey = %s\nAllowedIPs = 198.18.0.0/24\n" % (WG_PK, pre, pk3))
-        A.load_wg_state = lambda: {"peers": [{"public_key": WG_PK, "name": "Laptop VPN", "address": "192.0.2.130/24"},
+        A._wgm.load_wg_state = lambda: {"peers": [{"public_key": WG_PK, "name": "Laptop VPN", "address": "192.0.2.130/24"},
                                              {"public_key": pk2, "name": "new-phone", "address": "192.0.2.131/24"}]}
         A._devices_wg_snapshot()
         sj = {p["public_key"]: p for p in json.load(open(A.DEVICES_WG_SNAPSHOT))["peers"]}

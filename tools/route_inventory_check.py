@@ -664,6 +664,8 @@ MUTANTS = (
      "import subprocess\n", "\n"),
     ("crowdsec: a function the routes call is gone", "/api/crowdsec", "crowdsec.py",
      "def build_custom_blocklist(", "def build_custom_blocklist_gone("),
+    ("wireguard: the status view lacks an import", "/api/wireguard", "wireguard.py",
+     "import ipaddress\n", "\n"),
 )
 
 

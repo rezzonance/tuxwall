@@ -103,7 +103,7 @@ WRITES = [
     ("api community auto state", "community.COMMUNITY_AUTO_STATE"),
     ("api llm.json + .bak", "api:LLM_CONF_PATH"),
     ("api reporting.json", "community.REPORTING_CONF_FILE"),
-    ("api WireGuard wg0.conf", "api:WG_CONF"),
+    ("api WireGuard wg0.conf", "wireguard.WG_CONF"),
     ("api WireGuard DNS access-control", "/etc/unbound/unbound.conf.d/90-wireguard-dns.conf"),
     ("api RPZ include", "api:RPZ_INCLUDE"),
     ("api RPZ feeds conf + .bak", "api:RPZ_FEEDS_CONF"),

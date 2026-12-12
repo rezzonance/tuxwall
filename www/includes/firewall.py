@@ -751,7 +751,7 @@ def _fw_reapply_owned():
     policy, ...) were merged into the restored files by fw_snap."""
     hooks = []
     if os.path.exists("/etc/wireguard/wg0.conf"):
-        hooks.append(("WireGuard routing", _host.ensure_wg_routing))
+        hooks.append(("WireGuard routing", _host._wgm.ensure_wg_routing))
     hooks.append(("Port forwards / DMZ", _host._restore_nat_on_boot))
     if os.path.exists("/usr/local/sbin/tuxwall-nat-ensure"):
         hooks.append(("NAT (tuxwall-nat-ensure)", lambda: subprocess.run(
