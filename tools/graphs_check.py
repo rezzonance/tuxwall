@@ -175,7 +175,7 @@ T0 = float((int(time.time()) // 3600) * 3600 - 7200)   # an hour boundary 2 h ag
 def fresh():
     if os.path.exists(P_HITS):
         os.unlink(P_HITS)
-    return M.SecurityHits(path=P_HITS)
+    return M._sec.SecurityHits(path=P_HITS)
 
 
 h = fresh()
@@ -219,9 +219,9 @@ h.prune(T0 + 32 * 86400)
 check(not h.hour and not h.minute, "rollover: hours older than 30 d dropped")
 # per-bucket address cap
 h = fresh()
-for k in range(M.SEC_HITS_IPS_PER_BUCKET + 50):
+for k in range(M._sec.SEC_HITS_IPS_PER_BUCKET + 50):
     h.add("fw", T0 + 1 + k * 0.001, 1, "198.51.100.%d-%d" % (k % 250, k), now=T0 + 5)
-check(len(h.ten_ips[T0]) == M.SEC_HITS_IPS_PER_BUCKET and h.ten[T0][0] == M.SEC_HITS_IPS_PER_BUCKET + 50,
+check(len(h.ten_ips[T0]) == M._sec.SEC_HITS_IPS_PER_BUCKET and h.ten[T0][0] == M._sec.SEC_HITS_IPS_PER_BUCKET + 50,
       "address cap per bucket; counts still complete")
 
 # persistence
@@ -235,7 +235,7 @@ st = os.stat(P_HITS)
 check(stat.S_IMODE(st.st_mode) == 0o600, "saved 0600")
 check(st.st_size <= 200 * 1024, "file bounded (%d bytes)" % st.st_size)
 check(not [f for f in os.listdir(TMP) if f.startswith(".sec-hits.")], "no temp files left")
-h2 = M.SecurityHits(path=P_HITS)
+h2 = M._sec.SecurityHits(path=P_HITS)
 check(h2.minute == {k: v for k, v in h.minute.items() if any(v)} and h2.hour == {k: v for k, v in h.hour.items() if any(v)},
       "restart: minute + hour buckets restored")
 check(h2.hw == h.hw, "restart: high-water marks restored")
@@ -244,59 +244,59 @@ check(not h2.add("ids", now - 51, 1, now=now), "restart: older re-read events ar
 check(h2.add("ids", now - 49, 1, now=now), "restart: events after the last save are counted (recovered from the log)")
 # worst case size: every minute and hour non-zero in every source
 h = fresh()
-for k in range(M.SEC_HITS_MINUTES):
+for k in range(M._sec.SEC_HITS_MINUTES):
     h.minute[int(now // 60) * 60 - 60 * k] = [99999, 99999, 9999, 999]
-for k in range(M.SEC_HITS_HOURS):
+for k in range(M._sec.SEC_HITS_HOURS):
     h.hour[int(now // 3600) * 3600 - 3600 * k] = [999999, 999999, 99999, 9999]
 h.save()
 check(os.path.getsize(P_HITS) <= 200 * 1024, "worst-case file <= 200 KB (%d)" % os.path.getsize(P_HITS))
-check(len(M.SecurityHits(path=P_HITS).minute) == M.SEC_HITS_MINUTES, "worst case loads back")
+check(len(M._sec.SecurityHits(path=P_HITS).minute) == M._sec.SEC_HITS_MINUTES, "worst case loads back")
 # corrupt / foreign
 for content in ("{broken", "[]", json.dumps({"v": 2}), json.dumps({"v": 1, "sources": ["fw"], "minute": []}),
-                json.dumps({"v": 1, "sources": list(M.SEC_HITS_IDS), "minute": [[1, "x", 0, 0, 0]]}),
-                json.dumps({"v": 1, "sources": list(M.SEC_HITS_IDS), "minute": [[60, -1, 0, 0, 0]]})):
+                json.dumps({"v": 1, "sources": list(M._sec.SEC_HITS_IDS), "minute": [[1, "x", 0, 0, 0]]}),
+                json.dumps({"v": 1, "sources": list(M._sec.SEC_HITS_IDS), "minute": [[60, -1, 0, 0, 0]]})):
     with open(P_HITS, "w") as f:
         f.write(content)
-    hc = M.SecurityHits(path=P_HITS)
+    hc = M._sec.SecurityHits(path=P_HITS)
     check(not hc.minute and not hc.hour and hc.hw["fw"] == 0, "corrupt/foreign file ignored: %s" % content[:40])
 with open(P_HITS, "w") as f:
-    json.dump({"v": 1, "sources": list(M.SEC_HITS_IDS), "hw": {"fw": now + 99999},
+    json.dump({"v": 1, "sources": list(M._sec.SEC_HITS_IDS), "hw": {"fw": now + 99999},
                "minute": [[int(now // 60) * 60 + 6000, 1, 0, 0, 0], [61, 1, 0, 0, 0]], "hour": []}, f)
-hc = M.SecurityHits(path=P_HITS)
+hc = M._sec.SecurityHits(path=P_HITS)
 check(not hc.minute and hc.hw["fw"] == 0, "future / misaligned rows and a future high-water mark dropped")
 
 # parsers
-ok = M._sec_hits_eve_line(b'{"timestamp":"2026-12-05T03:15:00.123456-0500","event_type":"alert",'
+ok = M._sec._sec_hits_eve_line(b'{"timestamp":"2026-12-05T03:15:00.123456-0500","event_type":"alert",'
                           b'"src_ip":"192.168.50.20","dest_ip":"203.0.113.9","alert":{"signature":"x"}}')
 check(ok and ok[1] == "203.0.113.9" and abs(ok[0] - 1796458500.123456) < 1, "eve: alert, external party = public end %s" % (ok,))
-check(M._sec_hits_eve_line(b'{"event_type":"alert","src_ip":"198.51.100.4","dest_ip":"192.168.50.2",'
+check(M._sec._sec_hits_eve_line(b'{"event_type":"alert","src_ip":"198.51.100.4","dest_ip":"192.168.50.2",'
                            b'"timestamp":"2026-12-05T03:15:00+00:00"}')[1] == "198.51.100.4", "eve: inbound -> source")
-check(M._sec_hits_eve_line(b'{"event_type":"flow","timestamp":"2026-12-05T03:15:00+00:00"}') is None, "eve: non-alert skipped")
-check(M._sec_hits_eve_line(b'{"event_type":"alert" broken') is None, "eve: broken JSON skipped")
-check(M._sec_hits_eve_line(b'{"event_type":"alert","timestamp":"nope"}') is None, "eve: bad timestamp skipped")
-c = M._sec_hits_canary_line(b'{"src_host":"198.51.100.8","logtype":4002,"local_time_adjusted":"2026-12-05 03:15:00.5"}')
+check(M._sec._sec_hits_eve_line(b'{"event_type":"flow","timestamp":"2026-12-05T03:15:00+00:00"}') is None, "eve: non-alert skipped")
+check(M._sec._sec_hits_eve_line(b'{"event_type":"alert" broken') is None, "eve: broken JSON skipped")
+check(M._sec._sec_hits_eve_line(b'{"event_type":"alert","timestamp":"nope"}') is None, "eve: bad timestamp skipped")
+c = M._sec._sec_hits_canary_line(b'{"src_host":"198.51.100.8","logtype":4002,"local_time_adjusted":"2026-12-05 03:15:00.5"}')
 check(c and c[1] == "198.51.100.8" and c[0] == time.mktime(time.strptime("2026-12-05 03:15:00", "%Y-%m-%d %H:%M:%S")),
       "canary: event")
-check(M._sec_hits_canary_line(b'{"src_host":"198.51.100.8","logtype":1001,"local_time_adjusted":"2026-12-05 03:15:00"}') is None,
+check(M._sec._sec_hits_canary_line(b'{"src_host":"198.51.100.8","logtype":1001,"local_time_adjusted":"2026-12-05 03:15:00"}') is None,
       "canary: bookkeeping skipped")
-check(M._sec_hits_canary_line(b'{"src_host":"","logtype":4002,"local_time_adjusted":"2026-12-05 03:15:00"}') is None,
+check(M._sec._sec_hits_canary_line(b'{"src_host":"","logtype":4002,"local_time_adjusted":"2026-12-05 03:15:00"}') is None,
       "canary: no source skipped")
 nft = json.dumps({"nftables": [{"metainfo": {}},
     {"counter": {"family": "ip", "table": "crowdsec", "name": "processed", "packets": 999}},
     {"counter": {"family": "ip", "table": "crowdsec", "name": "crowdsec-blacklists-cscli", "packets": 10}},
     {"counter": {"family": "ip6", "table": "crowdsec6", "name": "crowdsec6-blacklists-CAPI", "packets": 5}},
     {"counter": {"family": "inet", "table": "other", "name": "blacklists-x", "packets": 7}}]})
-check(M._sec_hits_nft_packets(nft) == 15, "nft: CrowdSec blacklist counters only")
+check(M._sec._sec_hits_nft_packets(nft) == 15, "nft: CrowdSec blacklist counters only")
 chain = json.dumps({"nftables": [{"rule": {"expr": [{"match": {}}, {"counter": {"packets": 3}}, {"drop": None}]}},
                                  {"rule": {"expr": [{"counter": {"packets": 100}}, {"accept": None}]}}]})
-check(M._sec_hits_nft_packets(chain) == 3, "nft: range-ban chain drop counters")
-check(M._sec_hits_nft_packets('{"nftables":[]}') is None and M._sec_hits_nft_packets("x") is None, "nft: nothing -> None")
+check(M._sec._sec_hits_nft_packets(chain) == 3, "nft: range-ban chain drop counters")
+check(M._sec._sec_hits_nft_packets('{"nftables":[]}') is None and M._sec._sec_hits_nft_packets("x") is None, "nft: nothing -> None")
 
 # tail follower
 LOG = os.path.join(TMP, "follow.log")
 with open(LOG, "wb") as f:
     f.write(b"old-1\nold-2\nold-3\n")
-tf = M._TailFollow(LOG, 9)
+tf = M._sec._TailFollow(LOG, 9)
 check(tf.read() == [b"old-3"], "tail: first read backfills, partial first line dropped")
 check(tf.read() == [], "tail: nothing new")
 with open(LOG, "ab") as f:
@@ -314,16 +314,16 @@ with open(LOG, "wb") as f:
 check(tf.read() == [b"t"], "tail: truncation restarts at 0")
 os.unlink(LOG)
 check(tf.read() is None, "tail: missing file -> None")
-real_max = M.SEC_HITS_TAIL_MAX
-M.SEC_HITS_TAIL_MAX = 12
+real_max = M._sec.SEC_HITS_TAIL_MAX
+M._sec.SEC_HITS_TAIL_MAX = 12
 with open(LOG, "wb") as f:
     f.write(b"")
-tf = M._TailFollow(LOG, 0)
+tf = M._sec._TailFollow(LOG, 0)
 tf.read()
 with open(LOG, "ab") as f:
     f.write(b"aaaa\nbbbb\ncccc\ndddd\n")
 check(tf.read() == [b"cccc", b"dddd"], "tail: a burst bigger than the cap skips ahead")
-M.SEC_HITS_TAIL_MAX = real_max
+M._sec.SEC_HITS_TAIL_MAX = real_max
 
 # tick: eve + canary + nft deltas
 with open(M._ids.SURICATA_EVE_LOG, "w") as f:
@@ -346,9 +346,9 @@ check(h.ten.get(T0) == [0, 60, 1, 1], "tick: eve alert, canary event, CrowdSec d
 check(h.active["ids"] and h.active["hp"] and h.active["cs"], "tick: sources marked active")
 
 # SecurityMonitor feeds the fw source
-mon = M.SecurityMonitor()
-hits_before = M.get_security_hits
-M._SEC_HITS = h
+mon = M._sec.SecurityMonitor()
+hits_before = M._sec.get_security_hits
+M._sec._SEC_HITS = h
 mon.record(T0 + 5, "198.51.100.77", "192.0.2.1", "22", "TCP", {"iso": "NL", "country": "Netherlands", "city": "",
                                                                "lat": None, "lon": None})
 check(h.minute.get(T0)[0] == 1, "SecurityMonitor.record counts a firewall hit")
@@ -395,10 +395,10 @@ check(r.json["range"] == "24h", "bandwidth history: unknown range -> 24h")
 
 # ── Security > Timeline time filter (3.5.0): ?since=&until= on /api/security + /api/security/suricata ──
 now_ = time.time()
-mon_ = M.SecurityMonitor()
+mon_ = M._sec.SecurityMonitor()
 for k_ in range(300):     # one block every 60 s for the last 5 h
     mon_.events.append({"ts": now_ - 18000 + k_ * 60, "src": "203.0.113.%d" % (k_ % 200 + 1), "port": 22, "proto": "TCP"})
-M._SECURITY = mon_
+M._sec._SECURITY = mon_
 w0, w1 = int(now_ - 3600), int(now_ - 2700)           # one 15 min bucket an hour ago
 r = H.request("GET", "/api/security?since=%d&until=%d" % (w0, w1), role="viewer")
 evs = r.json.get("events") or []
@@ -408,11 +408,11 @@ check(r.json["complete"] is True and r.json["truncated"] is False, "timeline win
 r = H.request("GET", "/api/security", role="viewer")
 check(r.status == 200 and len(r.json["events"]) == 50 and "series" in r.json, "no window: the snapshot as before")
 mon_.events.clear()
-for k_ in range(M.SECURITY_MAX_EVENTS):    # a busy router: the newest 400 cover only the last ~7 min
+for k_ in range(M._sec.SECURITY_MAX_EVENTS):    # a busy router: the newest 400 cover only the last ~7 min
     mon_.events.append({"ts": now_ - 400 + k_, "src": "203.0.113.9", "port": 23, "proto": "TCP"})
 r = H.request("GET", "/api/security?since=%d&until=%d" % (now_ - 900, now_ + 1), role="viewer")
 check(r.json["complete"] is False and r.json["oldest_kept"] > now_ - 900 and r.json["truncated"] is True
-      and len(r.json["events"]) == M.SECURITY_WINDOW_EVENTS, "timeline window: busy router -> partial + capped at 200, flagged")
+      and len(r.json["events"]) == M._sec.SECURITY_WINDOW_EVENTS, "timeline window: busy router -> partial + capped at 200, flagged")
 for q_, why in (("since=%d" % w0, "since alone"), ("until=%d" % w1, "until alone"), ("since=abc&until=1", "not a number"),
                 ("since=%d&until=%d" % (w1, w0), "until before since"), ("since=%d&until=%d" % (w0, w0), "empty window"),
                 ("since=%d&until=%d" % (now_ - 90000, now_), "longer than 24 h"),

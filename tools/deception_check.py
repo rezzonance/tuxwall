@@ -237,7 +237,7 @@ A._ids.suricata_evidence_for_ip = lambda ip: ("", "")
 A._ids.suricata_alerts_for_ip = lambda ip: []
 A._ids.ufw_evidence_for_ip = lambda ip: None
 A._ids.ufw_evidence_phrase = lambda ev: ""
-A.get_security_monitor = lambda: type("M", (), {"by_ip": {}})()
+A._sec.get_security_monitor = lambda: type("M", (), {"by_ip": {}})()
 A._crowd._invalidate_crowdsec_decisions_cache = lambda soft=False: None
 # interfaces.json is read from the real path by the LAN guard; harmless (read
 # only) but keep the fixture authoritative

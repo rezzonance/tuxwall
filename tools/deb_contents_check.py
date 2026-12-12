@@ -49,6 +49,7 @@ REQUIRED = {
     "./var/www/html/includes/ids.py": None,             # Suricata/Zeek views + ban evidence, out of api_server.py (3.6.0)
     "./var/www/html/includes/dnsfilter.py": None,       # blocklists, client bans, RPZ, out of api_server.py (3.6.0)
     "./var/www/html/includes/bandwidth.py": None,       # bandwidth monitors + Top Downloaders, out of api_server.py (3.6.0)
+    "./var/www/html/includes/security_feed.py": None,   # attack map + Hits over time, out of api_server.py (3.6.0)
     # dashboard HTTPS (3.3.6)
     "./usr/local/sbin/tuxwall-tls": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-tls-renew.service": "-rw-r--r--",

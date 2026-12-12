@@ -676,6 +676,8 @@ MUTANTS = (
      "def build_rpz(", "def build_rpz_gone("),
     ("bandwidth: the history view is gone", "/api/bandwidth", "bandwidth.py",
      "def bandwidth_history(", "def bandwidth_history_gone("),
+    ("security feed: the hits view is gone", "/api/security/hits", "security_feed.py",
+     "def security_hits_view(", "def security_hits_view_gone("),
 )
 
 

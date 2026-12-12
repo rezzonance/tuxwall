@@ -105,7 +105,7 @@ def build_suricata(window=None):
     if window:
         win = [a for a in alerts if window[0] <= a["ts"] < window[1]]
         return {"ok": True, "enabled": True, "since": window[0], "until": window[1], "count": len(win),
-                "alerts": win[:_host.SECURITY_WINDOW_EVENTS], "truncated": len(win) > _host.SECURITY_WINDOW_EVENTS,
+                "alerts": win[:_host._sec.SECURITY_WINDOW_EVENTS], "truncated": len(win) > _host._sec.SECURITY_WINDOW_EVENTS,
                 # eve.json is read from its last SURICATA_TAIL_BYTES, alerts of the last SURICATA_WINDOW
                 "oldest_kept": alerts[-1]["ts"] if alerts else None}
 

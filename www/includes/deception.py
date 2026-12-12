@@ -437,7 +437,7 @@ def _spawn_report(ip, reason, source, category=""):
     except Exception:
         sur_alerts = []
     try:
-        mon = _host.get_security_monitor()
+        mon = _host._sec.get_security_monitor()
         hits = int((mon.by_ip.get(ip) or {}).get("count") or 0)
     except Exception:
         hits = 0
