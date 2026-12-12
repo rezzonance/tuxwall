@@ -682,6 +682,8 @@ MUTANTS = (
      "def build_devices_feeds(", "def build_devices_feeds_gone("),
     ("alerts: the alert types view is gone", "/api/incidents/types", "alerts_glue.py",
      "def build_alert_types(", "def build_alert_types_gone("),
+    ("ai: the LLM settings view is gone", "/api/security/ai-config", "ai_assist.py",
+     "def get_llm_conf(", "def get_llm_conf_gone("),
 )
 
 

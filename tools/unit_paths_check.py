@@ -101,7 +101,7 @@ WRITES = [
     ("api domains unbound include", "api:DOMAINS_INCLUDE"),
     ("api custom banlist", "crowdsec.CUSTOM_BLOCKLIST_FILE"),
     ("api community auto state", "community.COMMUNITY_AUTO_STATE"),
-    ("api llm.json + .bak", "api:LLM_CONF_PATH"),
+    ("api llm.json + .bak", "ai_assist.LLM_CONF_PATH"),
     ("api reporting.json", "community.REPORTING_CONF_FILE"),
     ("api WireGuard wg0.conf", "wireguard.WG_CONF"),
     ("api WireGuard DNS access-control", "/etc/unbound/unbound.conf.d/90-wireguard-dns.conf"),
