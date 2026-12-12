@@ -47,9 +47,14 @@ def _dev(role):
     return str(role.get("device") or "") if isinstance(role, dict) else str(role or "")
 
 
+WAN_SH = os.path.join(os.environ.get("TUXWALL_LIB_DIR") or "/usr/local/lib/tuxwall", "wan.sh")
+
+
 def _default_dev():
+    """The default route's device: wan.sh's rule (the word after "dev"), shared with the
+    postinst and tuxwall-nat-ensure (3.6.0); '' without a default route or the library."""
     return subprocess.run(
-        ["bash", "-c", "ip route show default 2>/dev/null | awk '{print $5}' | head -n1"],
+        ["sh", "-c", '. "$1" && tw_wan_dev', "sh", WAN_SH],
         capture_output=True, text=True,
     ).stdout.strip()
 
@@ -168,10 +173,7 @@ def main():
     r_addr = str((roles.get("lan") or {}).get("address") or "") if isinstance(roles.get("lan"), dict) else ""
 
     # Detect WAN (default-route device) and LAN (private-address device).
-    wan = r_wan or subprocess.run(
-        ["bash", "-c", "ip route show default 2>/dev/null | awk '{print $5}' | head -n1"],
-        capture_output=True, text=True,
-    ).stdout.strip()
+    wan = r_wan or _default_dev()
     if not wan or wan not in known:
         return 1  # cannot detect WAN safely -> untouched
 

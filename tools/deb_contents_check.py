@@ -29,6 +29,7 @@ REQUIRED = {
     # path: mode string as dpkg-deb -c prints it
     "./usr/local/sbin/tuxwall-sqm.sh": "-rwxr-xr-x",
     "./usr/local/lib/tuxwall/opencode_config.py": "-rwxr-xr-x",
+    "./usr/local/lib/tuxwall/wan.sh": "-rwxr-xr-x",           # sourced by postinst / nat-ensure / tune-suricata (3.6.0); 755 like the dir
     "./usr/lib/systemd/system/tuxwall-agent.service.d/20-local-config.conf": "-rw-r--r--",
     "./usr/lib/systemd/system/tuxwall-agent.service.d/10-installed.conf": "-rw-r--r--",
     "./usr/share/tuxwall/opencode.default.json": "-rw-r--r--",

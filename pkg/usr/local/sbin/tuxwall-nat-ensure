@@ -15,6 +15,15 @@
 # TUXWALL_NAT_WAIT seconds (default 90) for it instead of silently exiting
 # without NAT (field report 2026-11-14: LAN lost IPv4 for an hour).
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# The WAN rule shared with the postinst and tune-suricata (POSIX sh + ip + awk: no Python
+# on the boot path). Missing library: logged, and handled like "no default route yet".
+TW_WAN_SH="${TUXWALL_LIB_DIR:-/usr/local/lib/tuxwall}/wan.sh"
+if [ -r "$TW_WAN_SH" ]; then
+  . "$TW_WAN_SH"
+else
+  echo "tuxwall-nat-ensure: $TW_WAN_SH missing - the default route cannot be read" >&2
+  tw_wan_dev() { :; }
+fi
 
 WAN="${TUXWALL_WAN_IFACE:-}"
 if [ -z "$WAN" ] && [ -r /etc/tuxwall/interfaces.json ]; then
@@ -23,7 +32,7 @@ fi
 WAIT="${TUXWALL_NAT_WAIT:-90}"
 i=0
 while [ -z "$WAN" ]; do
-  WAN="$(ip route show default 2>/dev/null | head -1 | awk '{print $5; exit}')"
+  WAN="$(tw_wan_dev)"
   [ -n "$WAN" ] && break
   if [ "$i" -ge "$WAIT" ]; then
     echo "tuxwall-nat-ensure: no WAN interface after ${WAIT}s (no TUXWALL_WAN_IFACE," \

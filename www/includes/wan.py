@@ -6,7 +6,9 @@ tools/wan_check.py pins each difference so that unifying them (step 3b) is a
 deliberate, visible change:
 
   detect_wan_iface()         network.json wan_iface -> interfaces.json WAN role
-                             -> device of `ip route show default` -> ""
+                             -> the word after "dev" on the first line of
+                             `ip route show default` (first_line_dev, the rule
+                             of /usr/local/lib/tuxwall/wan.sh) -> ""
   wan_interface_no_config()  like detect_wan_iface() but WITHOUT network.json
   wan_ifname()               role -> `ip -j route show default`[0].dev -> ""
   wan_iface_or_enp5s0()      role -> `ip -j route show default`[0].dev, and
@@ -77,10 +79,20 @@ def detect_wan_iface():
     try:
         out = subprocess.run(["ip", "route", "show", "default"],
                              capture_output=True, text=True, timeout=5).stdout
-        if " dev " in out:
-            return out.split(" dev ")[1].split()[0]
+        return first_line_dev(out)
     except Exception:
         pass
+    return ""
+
+
+def first_line_dev(text):
+    """The word after "dev" on the first line of `ip route show default` - the rule of
+    /usr/local/lib/tuxwall/wan.sh (tw_wan_dev); tools/wan_sh_check.py compares the two.
+    "default via 192.0.2.1 dev enp5s0 ..." -> enp5s0, "default dev ppp0 scope link" -> ppp0."""
+    words = (text or "").split("\n", 1)[0].split()
+    for i, w in enumerate(words[:-1]):
+        if w == "dev":
+            return words[i + 1]
     return ""
 
 

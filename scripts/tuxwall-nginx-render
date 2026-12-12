@@ -23,7 +23,9 @@ HOSTNAME_FILE="/etc/tuxwall/dashboard-hostname"
 # ── address discovery ────────────────────────────────────────────────────────
 # Every address on every interface EXCEPT the WAN (has the default route)
 # and loopback: the dashboard serves LAN, VLANs and VPN addresses.
-WAN_IF=$(ip route show default 2>/dev/null | head -1 | awk '{print $5; exit}')
+# shellcheck source=../pkg/usr/local/lib/tuxwall/wan.sh
+. "$REPO/pkg/usr/local/lib/tuxwall/wan.sh"           # tw_wan_dev: the word after "dev" (3.6.0)
+WAN_IF=$(tw_wan_dev)
 WAN_IF=${WAN_IF:-}
 
 V4=""
