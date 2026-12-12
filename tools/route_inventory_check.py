@@ -16,7 +16,9 @@ type, the JSON shape (keys and value types, never values), the normalised
 "error" text, for error answers (4xx/5xx up to 400 bytes) the whole normalised
 JSON body, the commands/writes/connections the request attempted, and the
 number of responses when it is not one (counted after the server finished the
-request: a dispatch that runs two routes answers twice).
+request: a dispatch that runs two routes answers twice). POST gate variants
+(post_variants: foreign / no Origin, agent read token, and for a few paths an
+oversized Content-Length, invalid JSON, a JSON list) have " @<variant>" keys.
 
 Near misses (near_miss_cases, added when recording): trailing slashes, query
 strings, the other method, bare / extended prefixes and gate prefixes, unknown
@@ -81,6 +83,25 @@ EXTRA_CASES = (
     ("POST", "/api/plugins/demo/pin"),
     ("POST", "/api/plugins/demo/uninstall"),
 )
+
+
+# POST gate variants (2.7c: the gates in front of the POST table must keep their order): every POST
+# case is also sent with a foreign Origin, without an Origin and with the agent read token; the
+# BODY_VARIANT_PATHS also with an oversized Content-Length, invalid JSON and a JSON list. Result keys
+# get " @<variant>" after the path.
+FOREIGN_ORIGIN = "https://inventory-foreign.example"
+BODY_VARIANT_PATHS = ("/api/status", "/api/blocklists/add", "/api/auth/login", "/api/auth/setup",
+                      "/api/backups/system/upload", "/api/firewall/snapshots/upload", "/api/sqm",
+                      "/api/route-inventory-unknown")
+
+
+def post_variants(path):
+    out = [("foreign", {"origin": FOREIGN_ORIGIN}), ("noorigin", {"origin": None}),
+           ("agenttoken", {"agent_token": True})]
+    if path in BODY_VARIANT_PATHS:
+        out += [("big", {"headers": {"Content-Length": "104857601"}, "body": b""}),
+                ("badjson", {"body": b"{not json"}), ("list", {"body": b"[1, 2]"})]
+    return out
 
 
 # ── child: one mode, every case ─────────────────────────────────────────────
@@ -553,6 +574,27 @@ def run_child(mode, target, cases_file, out_file):
                 if answers[r.tag] != 1:
                     rec["responses"] = answers[r.tag]
                 results["%s %s %s" % (role, method, path)] = rec
+        # second pass (after every plain request, so their state - login lockouts, ... - is as before)
+        k = (len(cases) + 1) * len(ROLES)
+        for method, path in cases:
+            for role in ROLES:
+                body = {} if method not in ("GET", "HEAD") else None
+                origin = h.SAME if method not in ("GET", "HEAD") else None
+                for vname, v in (post_variants(path) if method == "POST" else ()):
+                    k += 1
+                    clock.at(k)
+                    hdrs = dict(v.get("headers") or {})
+                    if v.get("agent_token"):
+                        hdrs[h.mod.AGENT_API_TOKEN_HEADER] = "inventory-not-a-token"
+                    before = set(threading.enumerate())
+                    r = h.request(method, path, role=None if role == "anon" else role,
+                                  origin=v["origin"] if "origin" in v else origin,
+                                  body=v["body"] if "body" in v else body, headers=hdrs, timeout=REQUEST_TIMEOUT)
+                    settle(before)
+                    rec = record(h.refresh(r), scratch)
+                    if answers[r.tag] != 1:
+                        rec["responses"] = answers[r.tag]
+                    results["%s %s %s @%s" % (role, method, path, vname)] = rec
         with api_harness._HarnessIO():
             with open(out_file, "w") as f:
                 json.dump({"results": results, "slow": slow}, f)
@@ -800,6 +842,13 @@ MUTANTS = (
      '        self._send(404, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):',
      '                route(self, path, identity)\n'
      '        self._send(404, {"ok": False, "error": "Not found"})\n\n    def do_POST(self):'),
+    # POST gates in front of the table (2.7c): their effect shows in the @foreign / @agenttoken variants
+    ("POST: the CSRF/origin gate no longer runs", "/api/plugins", "api_server.py",
+     '        origin = self.headers.get("Origin") or self.headers.get("Referer")\n',
+     '        origin = None\n'),
+    ("POST: the agent read token is no longer refused", "/api/plugins", "api_server.py",
+     '            self._send(403, {"ok": False, "error": "The agent read token is GET-only"})\n            return\n',
+     '            pass\n'),
     ("route table: a prefix entry moved in front of an exact route it covers", "/api/plugins", "api_server.py",
      '    ("/api/plugins/available", route_get_plugins_available),\n',
      '    (lambda path: path.startswith("/api/plugins/"), route_get_plugins_prefix),\n'
@@ -864,7 +913,7 @@ def self_test(golden, base_cases):
             results, _slow, errors = run_modes(target, cases)
             with open(os.path.join(copy, fname), "w", encoding="utf-8") as f:
                 f.write(src)
-            want = {k: v for k, v in golden.items() if k.split(" ", 3)[3] in {p for _m, p in cases}}
+            want = {k: v for k, v in golden.items() if k.split(" ", 3)[3].split(" @")[0] in {p for _m, p in cases}}
             diffs = [k for k in sorted(set(want) | set(results)) if want.get(k) != results.get(k)]
             changed = bool(diffs) or bool(errors)
             good = changed == bool(old)
@@ -961,7 +1010,7 @@ def main():
               "they are still requested: %s" % (len(lost), ", ".join("%s %s" % c for c in lost[:8])))
     diffs = compare(golden["results"], results)
     ok &= not diffs
-    print("route inventory: %d requests (%d cases x %d roles x %d modes), %d differ from %s (%.1f s)" % (
+    print("route inventory: %d requests (%d cases x %d roles x %d modes + POST gate variants), %d differ from %s (%.1f s)" % (
         len(results), len(cases), len(ROLES), len(MODES), len(diffs), os.path.relpath(GOLDEN, ROOT),
         time.time() - t0))
     if a.self_test:
