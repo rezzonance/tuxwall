@@ -98,6 +98,7 @@ REQUIRED = {
     "./usr/local/sbin/tuxwall-sshd-listen": "-rwxr-xr-x",
     "./usr/local/sbin/tuxwall-wan-rs": "-rwxr-xr-x",
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-rs": "-rwxr-xr-x",
+    "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-wan-changed": "-rwxr-xr-x",   # wan.py wan_ipv4 cache stamp (3.6.0)
     "./var/www/html/includes/wan_watch.py": None,
     # Kea serves a LAN port that comes up later (3.4.3)
     "./usr/local/sbin/tuxwall-kea-iface": "-rwxr-xr-x",

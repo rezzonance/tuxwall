@@ -81,6 +81,15 @@ CORE_TYPES = (
        "The WAN port reports no link (after two failed checks).", "wan", ("critical",)),
     _t("wan-unstable", ("wan:unstable",), "WAN link is unstable",
        "The WAN port keeps losing its link: several drops within an hour.", "wan", ("warning",)),
+    # 3.6.0: TuxWall never creates one; the WAN setting / role, else the first next-hop counts
+    _t("wan-multipath", ("wan:multipath",), "Multipath default route",
+       "The default route has several next-hops (set up outside TuxWall); TuxWall uses the WAN setting or role, "
+       "else the first next-hop.", "wan", ("info",), default="dashboard"),
+    # 3.6.0: WAN= in sqm.conf (tuxwall-sqm.sh takes it first) differs from the resolved WAN
+    _t("sqm-wan-mismatch", ("sqm:wan-mismatch",), "SQM shapes another interface than the WAN",
+       "WAN= in /etc/tuxwall/sqm.conf names another interface than TuxWall's WAN (e.g. after the "
+       "wan_iface setting changed); reported, the file is never rewritten.", "wan", ("info",),
+       default="dashboard"),
     # 3.5.3: debounced in ddns.py (ALERT_AFTER failed runs in a row, the
     # timer backs off in between); a notice by default, never pushed unless
     # the admin switches it to Push + dashboard

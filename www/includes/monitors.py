@@ -484,7 +484,7 @@ class InsightsHistory:
             except Exception:
                 r[name] = None
         try:
-            wan = _wan.detect_wan_iface()
+            wan = _wan.primary_wan()
             r["wan"] = wan
             r["net"] = self._iface_bytes(wan) if wan else None
         except Exception:

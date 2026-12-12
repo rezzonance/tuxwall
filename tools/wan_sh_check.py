@@ -2,7 +2,7 @@
 """pkg/usr/local/lib/tuxwall/wan.sh (tw_wan_dev, tw_wan_devs) and its callers (3.6.0 step 3a-3).
 
 Pure tests with a fake `ip` on PATH (route fixtures), no root, no system files:
-- tw_wan_dev and www/includes/wan.py (primary_wan / first_line_dev) give the same
+- tw_wan_dev and www/includes/wan.py (primary_wan / route_dev) give the same
   device for the same `ip route show default` text: a DHCP line with gateway, two
   defaults with different metrics, PPPoE's "dev ppp0 scope link", "dev wg0", no
   default route (nothing, as before);
@@ -49,7 +49,7 @@ FIXTURES = [  # (name, `ip route show default` text, device)
     ("none", "", ""),
     ("tabs", "default\tvia 192.0.2.1\tdev\twan0  proto static\n", "wan0"),
     ("multipath", "default proto static metric 100 \n\tnexthop via 192.0.2.1 dev wan0 weight 1 \n"
-                  "\tnexthop via 198.51.100.1 dev wan1 weight 1 \n", ""),
+                  "\tnexthop via 198.51.100.1 dev wan1 weight 1 \n", "wan0"),   # first next-hop (3b)
 ]
 
 
@@ -91,7 +91,7 @@ def t_rule(tmp):
         got_sh = sh(env, "tw_wan_dev").strip()
         got_py = wan_py(text)
         check(got_sh == want, "tw_wan_dev %s: %r (want %r)" % (name, got_sh, want))
-        check(got_py == want and wan.first_line_dev(text) == want, "wan.py primary_wan %s: %r (want %r)" % (name, got_py, want))
+        check(got_py == want and wan.route_dev(text) == want, "wan.py primary_wan %s: %r (want %r)" % (name, got_py, want))
         check(got_sh == got_py, "wan.sh and wan.py agree on %s" % name)
         old = subprocess.run(["sh", "-c", "ip route show default 2>/dev/null | head -1 | awk '{print $5; exit}'"],
                              env=env, capture_output=True, text=True).stdout.strip()

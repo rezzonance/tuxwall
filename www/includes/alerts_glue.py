@@ -778,7 +778,7 @@ def _wan_watch_conditions(now, route_dev):
     global _WAN_WATCH
     if _WAN_WATCH is None:
         _WAN_WATCH = _host._ww.WanWatch()
-    wan = _wan.role_device() or route_dev or ""
+    wan = _wan.configured_wan() or route_dev or ""
     return _WAN_WATCH.step(now, wan, bool(route_dev),
                            _iface_operstate(route_dev) if route_dev else None,
                            _host._ww.read_carrier_down(wan) if wan else None, _host._ww.read_boot_id())
@@ -849,6 +849,20 @@ def _collector_conditions(now=None):
     return []
 
 
+def _sqm_wan_mismatch():
+    """The sqm:wan-mismatch detail when WAN= in sqm.conf (tuxwall-sqm.sh takes it first) names
+    another interface than primary_wan(), else None (3.6.0). sqm.conf mirrors the role (the
+    installer and Interfaces -> Apply write it); a wan_iface setting can differ. sqm.conf is
+    the admin's settings file: reported, never rewritten."""
+    pinned = (_host._sqm.load_sqm_conf().get("wan") or "").strip()
+    wan = _wan.primary_wan()
+    if not pinned or not wan or pinned == wan:
+        return None
+    return ("Traffic shaping (SQM) is pinned to %s in /etc/tuxwall/sqm.conf, but TuxWall's WAN is %s "
+            "(port forwards, NAT, honeypot follow %s). Re-apply Interfaces, or correct WAN= in "
+            "sqm.conf; the limits there stay as they are." % (pinned, wan, wan))
+
+
 def _incident_conditions():
     now = time.time()
     desired = {}
@@ -857,7 +871,19 @@ def _incident_conditions():
     def add(key, severity, title, detail):
         desired[key] = (severity, title, detail)
 
-    wan = _wan.default_route_iface()
+    wan, multipath = _wan.active_route()
+    if multipath:
+        add("wan:multipath", "info", "Multipath default route",
+            "The default route has several next-hops: it is managed outside TuxWall. TuxWall uses %s "
+            "(the WAN setting or role, else the first next-hop)." % (_wan.primary_wan() or "no interface"))
+    try:
+        mm = _sqm_wan_mismatch()
+        if mm:
+            add("sqm:wan-mismatch", "info", "SQM shapes another interface than the WAN", mm)
+    except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("sqm:wan-mismatch")
+        print("[incidents] sqm wan check: %r" % (exc,), flush=True)
+
     if _host._ww is not None:
         # 3.4.1: two failed checks (~30-60 s) before wan:route / wan:link
         # open, plus wan:unstable from the WAN's carrier drops per hour
@@ -878,7 +904,7 @@ def _incident_conditions():
     if not lan_ifaces:
         # derive: every UP non-WAN physical interface (skip VLAN subs,
         # the tarpit handles those separately)
-        wan = _wan.detect_wan_iface()
+        wan = _wan.primary_wan()
         try:
             out = subprocess.run(["ip", "-o", "link", "show"],
                                  capture_output=True, text=True, timeout=5).stdout
@@ -1188,7 +1214,7 @@ def _incident_conditions():
                 pass
         proc = subprocess.run(["ufw", "status"], capture_output=True,
                               text=True, timeout=10)
-        wan_if = _wan.wan_iface_or_enp5s0()
+        wan_if = _wan.primary_wan()
         for line in proc.stdout.splitlines():
             m = re.match(r"^(\d+)/(tcp|udp)(?: on (\S+))?\s+ALLOW IN\s", line)
             if not m:
@@ -1293,7 +1319,7 @@ def _incident_conditions():
     # copies on every ufw reload (observed in the field). tuxwall-nat owns
     # the masquerade; duplicates are dead weight that grows over time.
     try:
-        wan_if = _wan.wan_iface_or_enp5s0()
+        wan_if = _wan.primary_wan()
         if wan_if:
             proc = subprocess.run(["iptables-save", "-t", "nat"],
                                   capture_output=True, text=True, timeout=10)

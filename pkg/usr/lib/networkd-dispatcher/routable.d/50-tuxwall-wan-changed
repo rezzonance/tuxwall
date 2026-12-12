@@ -1,0 +1,8 @@
+#!/bin/sh
+# TuxWall (3.6.0): an interface became routable (a WAN lease, a new address): tell the
+# dashboard's WAN address cache (www/includes/wan.py wan_ipv4, WAN_CHANGED_STAMP) to read
+# again now instead of after its 60 s. A timestamp only; never blocks networkd-dispatcher.
+[ -n "${IFACE:-}" ] || exit 0
+case "$IFACE" in lo|wg*|tun*|tap*|veth*|docker*|virbr*|ifb*) exit 0 ;; esac
+touch /run/tuxwall-wan.stamp 2>/dev/null || true
+exit 0

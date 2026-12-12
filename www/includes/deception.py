@@ -1426,11 +1426,12 @@ def start_canary_fw_watchdog():
 # the source via CrowdSec. Any connection to these ports is hostile by
 # definition, so no reputation cross-checking is needed before a ban.
 def _honey_wan_iface():
-    """The deception layer's WAN: network.json override, else the default
-    route, re-read on every use (an import-time constant would freeze the
-    answer from whenever the API happened to start - including a moment
-    when the route was briefly down). enp5s0 is a last resort only."""
-    return _wan.detect_wan_iface() or "enp5s0"
+    """The deception layer's WAN: wan.primary_wan(), re-read on every use (an
+    import-time constant would freeze the answer from whenever the API happened
+    to start - including a moment when the route was briefly down). "" when
+    there is none: the traps bind nothing and no ufw rule is written (before
+    3.6.0 a guessed "enp5s0")."""
+    return _wan.primary_wan()
 
 
 HONEY_DEFAULT_PORTS = [23, 2323, 3389, 445, 5555]
@@ -1476,14 +1477,22 @@ _HONEY_LAN = {"ts": 0.0, "nets": None}
 _HONEY_ACCEPT_ERR_LOGGED = {}
 
 
+_LAN_NETS_WAN_KNOWN = [True]     # last state seen by _deception_lan_nets (logs a change once)
+
+
 def _deception_lan_nets():
     """Every network the router serves - LAN, VLANs, OPT ports, WireGuard -
     including GLOBAL IPv6 prefixes (the delegated /64 on the LAN is
     globally routable, so `not is_global` alone missed it). Read from the
     interfaces (never the WAN), plus interfaces.json/network.json and
-    loopback."""
+    loopback. No WAN known (no role, no default route): every non-lo
+    interface counts - a never-ban list errs on the side of protecting more."""
     nets = list(_host._lan_subnets())
     wan = _honey_wan_iface()
+    if bool(wan) != _LAN_NETS_WAN_KNOWN[0]:
+        _LAN_NETS_WAN_KNOWN[0] = bool(wan)
+        if not wan:
+            _honey_log("no WAN interface known: every interface's networks are never-ban")
     try:
         out = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True,
                              text=True, timeout=5).stdout
@@ -1492,7 +1501,7 @@ def _deception_lan_nets():
             if len(parts) < 4 or parts[2] not in ("inet", "inet6"):
                 continue
             iface = parts[1].split("@")[0]
-            if iface == "lo" or not wan or iface == wan or iface.startswith(wan + "."):
+            if iface == "lo" or (wan and (iface == wan or iface.startswith(wan + "."))):
                 continue
             try:
                 net = ipaddress.ip_interface(parts[3]).network
@@ -1624,9 +1633,12 @@ def _honey_wan_ip():
 
 def _honey_wan6():
     """Resolve the WAN interface's global IPv6 (None if none/ULA-only)."""
+    wan = _honey_wan_iface()
+    if not wan:
+        return None
     try:
         r = subprocess.run(
-            ["ip", "-j", "-6", "addr", "show", _honey_wan_iface()],
+            ["ip", "-j", "-6", "addr", "show", wan],
             capture_output=True, text=True, timeout=5,
         )
         for iface in json.loads(r.stdout or "[]"):
@@ -1963,11 +1975,12 @@ def _honey_rule_present(port):
     """True if a WAN allow for this port exists already (tagged or not).
     Existing untagged rules are left as they are: ufw would otherwise
     rewrite them just to add the comment."""
-    if _host._fw_guard is None:
-        return False
+    wan = _honey_wan_iface()
+    if _host._fw_guard is None or not wan:
+        return False        # no WAN: "" would match every interface-less rule (e.g. allow 22/tcp)
     try:
         rs = _host._fw_guard.load_ruleset(_host._fw._fw_ctx(raw=False))
-        return _host._fw_guard._has_allow(rs["v4"], _honey_wan_iface(), "tcp", int(port))
+        return _host._fw_guard._has_allow(rs["v4"], wan, "tcp", int(port))
     except Exception:
         return False
 
@@ -1975,9 +1988,13 @@ def _honey_rule_present(port):
 def _honey_ufw_allow(port):
     if _honey_rule_present(port):
         return True
+    wan = _honey_wan_iface()
+    if not wan:
+        _honey_log("ufw allow port {}: no WAN interface - not opened".format(port))
+        return False
     try:
         # tagged so the firewall guard can tell honeypot rules apart
-        _host._ufw(["allow", "in", "on", _honey_wan_iface(),
+        _host._ufw(["allow", "in", "on", wan,
               "to", "any", "port", str(port), "proto", "tcp",
               "comment", _host._fw_guard.HONEYPOT_TAG if _host._fw_guard else "tuxwall-honeypot"])
     except Exception as exc:
@@ -1987,8 +2004,11 @@ def _honey_ufw_allow(port):
 
 
 def _honey_ufw_deny(port):
+    wan = _honey_wan_iface()
+    if not wan:
+        return                # no WAN: there is no "allow in on <WAN>" rule to remove
     try:
-        _host._ufw(["delete", "allow", "in", "on", _honey_wan_iface(),
+        _host._ufw(["delete", "allow", "in", "on", wan,
               "to", "any", "port", str(port), "proto", "tcp"])
     except Exception:
         pass  # rule not present - fine

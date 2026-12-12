@@ -40,10 +40,6 @@ SQM_SCRIPT = "/usr/local/sbin/tuxwall-sqm.sh"
 SQM_DEFAULTS = {"wan": "", "ifb": "ifb4wan", "up_mbit": 285, "down_mbit": 1850}
 
 
-def _sqm_wan():
-    if not SQM_DEFAULTS["wan"]:
-        SQM_DEFAULTS["wan"] = _detect_wan_iface() or "enp5s0"
-    return SQM_DEFAULTS["wan"]
 # The guided test runs on the built-in engine (Cloudflare's speed test
 # service, python3 stdlib only - see SQM_CF_BASE). Ookla's speedtest CLI is
 # an optional second engine: proprietary, under Ookla's own licence, NOT in
@@ -174,7 +170,7 @@ def save_sqm_conf(conf):
     tmp = SQM_CONF + ".tmp"
     with open(tmp, "w") as f:
         f.write("# TuxWall SQM rates (Mbit). Managed by dashboard Bandwidth > Traffic Shaping.\n")
-        f.write("WAN=%s\n" % conf.get("wan", SQM_DEFAULTS["wan"]))
+        f.write("WAN=%s\n" % (conf.get("wan") or ""))    # the pin as loaded (or given), never a detected WAN
         f.write("UP_RATE=%dmbit\n" % int(conf["up_mbit"]))
         f.write("DOWN_RATE=%dmbit\n" % int(conf["down_mbit"]))
     os.replace(tmp, SQM_CONF)

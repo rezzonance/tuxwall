@@ -78,69 +78,82 @@ def setup(tmp, conf=None, role="", answers=None):
     wan._topology = Topo(role)
     fake = Fake(answers or {})
     wan.subprocess.run = fake
-    wan.WG_WAN_IP["ip"] = ""
+    wan._WAN_IPV4.update(ip="", at=0.0)
+    wan.WAN_CHANGED_STAMP = os.path.join(tmp, "wan.stamp")
+    if os.path.exists(wan.WAN_CHANGED_STAMP):
+        os.unlink(wan.WAN_CHANGED_STAMP)
     return fake
 
 
-def t_variants(tmp):
-    txt = "default via 192.0.2.1 dev wan0 proto dhcp src 192.0.2.10 metric 100\n"
-    js = json.dumps([{"dst": "default", "gateway": "192.0.2.1", "dev": "wan0", "prefsrc": "192.0.2.10"}])
-    both = {ROUTE_TXT: txt, ROUTE_JSON: js}
-    # detect_wan_iface: network.json -> role -> route
-    setup(tmp, conf={"wan_iface": "cfg0"}, role="role0", answers=both)
-    check(wan.detect_wan_iface() == "cfg0", "detect: network.json wan_iface wins")
-    setup(tmp, role="role0", answers=both)
-    check(wan.detect_wan_iface() == "role0", "detect: then the interfaces.json role")
-    f = setup(tmp, answers=both)
-    check(wan.detect_wan_iface() == "wan0" and f.calls == [(ROUTE_TXT, 5)], "detect: then `ip route show default` (5 s)")
-    setup(tmp)
-    check(wan.detect_wan_iface() == "", "detect: nothing -> ''")
+DHCP = "default via 192.0.2.1 dev wan0 proto dhcp src 192.0.2.10 metric 100\n"
+# the fixture matrix (3b): which source decides, for every caller of wan.py
+MATRIX = [  # (name, network.json, role, route text, primary, configured, active, multipath)
+    ("setting", {"wan_iface": "cfg0"}, "role0", DHCP, "cfg0", "cfg0", "wan0", False),
+    ("role", None, "role0", DHCP, "role0", "role0", "wan0", False),
+    ("route", None, "", DHCP, "wan0", "", "wan0", False),
+    ("two defaults", None, "", DHCP + "default via 198.51.100.1 dev eno1 metric 200\n", "wan0", "", "wan0", False),
+    ("ppp0", None, "", "default dev ppp0 scope link\n", "ppp0", "", "ppp0", False),
+    ("multipath", None, "", "default proto static metric 100 \n\tnexthop via 192.0.2.1 dev wan0 weight 1 \n"
+                            "\tnexthop via 198.51.100.1 dev wan1 weight 1 \n", "wan0", "", "wan0", True),
+    ("multipath + role", None, "role0", "default proto static \n\tnexthop via 192.0.2.1 dev wan1 weight 1 \n"
+                                        "\tnexthop via 198.51.100.1 dev wan0 weight 1 \n", "role0", "role0", "wan1", True),
+    ("none", None, "", "", "", "", "", False),
+]
+
+
+def t_matrix(tmp):
+    for name, conf, role, route, primary, configured, active, mp in MATRIX:
+        f = setup(tmp, conf=conf, role=role, answers={ROUTE_TXT: route})
+        check(wan.primary_wan() == primary, "primary_wan %s: %r (want %r)" % (name, wan.primary_wan(), primary))
+        check(wan.configured_wan() == configured, "configured_wan %s" % name)
+        check(wan.active_wan() == active and wan.active_route() == (active, mp), "active_wan / active_route %s" % name)
+        check(wan.wan_interfaces() == ([primary] if primary else []) and wan.is_wan(primary) == bool(primary)
+              and wan.wan_role(primary) == ("primary" if primary else None), "multi-WAN API shape %s" % name)
+        check(wan.route_dev(route) == active, "route_dev %s" % name)
+    f = setup(tmp, conf={"wan_iface": "cfg0"}, answers={ROUTE_TXT: DHCP})
+    wan.primary_wan()
+    check(f.calls == [], "a configured WAN needs no route lookup (boot: no wait for the default route)")
+    f = setup(tmp, answers={ROUTE_TXT: DHCP})
+    wan.primary_wan()
+    check(f.calls == [(ROUTE_TXT, 5)], "without a configured WAN: `ip route show default` (5 s)")
     setup(tmp, answers={ROUTE_TXT: OSError("no ip")})
-    check(wan.detect_wan_iface() == "", "detect: ip fails -> ''")
-    # QUIRK: wan_interface_no_config ignores network.json
-    setup(tmp, conf={"wan_iface": "cfg0"}, answers=both)
-    check(wan.wan_interface_no_config() == "wan0", "QUIRK no_config: network.json is not read (3b: one rule)")
-    setup(tmp, conf={"wan_iface": "cfg0"}, role="role0", answers=both)
-    check(wan.wan_interface_no_config() == "role0", "no_config: the role first")
-    # QUIRK: wan_iface_or_enp5s0 falls back to a hard-coded name
-    setup(tmp, answers={ROUTE_JSON: "[]"})
-    check(wan.wan_iface_or_enp5s0() == "enp5s0", "QUIRK or_enp5s0: no default route -> 'enp5s0' (3b: None + clear error)")
-    setup(tmp, answers={ROUTE_JSON: json.dumps([{"dst": "default", "gateway": "192.0.2.1"}])})
-    check(wan.wan_iface_or_enp5s0() == "enp5s0", "QUIRK or_enp5s0: a route without dev -> 'enp5s0'")
-    f = setup(tmp, conf={"wan_iface": "cfg0"}, answers=both)
-    check(wan.wan_iface_or_enp5s0() == "wan0" and f.calls == [(ROUTE_JSON, 5)],
-          "QUIRK or_enp5s0: network.json not read; `ip -j route show default`")
-    # wan_ifname: role -> json route -> ''
-    setup(tmp, answers={ROUTE_JSON: "[]"})
-    check(wan.wan_ifname() == "", "wan_ifname: no route -> ''")
-    setup(tmp, role="role0", answers=both)
-    check(wan.wan_ifname() == "role0", "wan_ifname: the role first")
-    # default_route_iface: the route only, never the role / network.json
-    f = setup(tmp, conf={"wan_iface": "cfg0"}, role="role0", answers=both)
-    check(wan.default_route_iface() == "wan0" and f.calls == [(ROUTE_TXT, 4)],
-          "default_route_iface: the route's device only (4 s)")
-    check(wan.role_device() == "role0", "role_device: the interfaces.json role only")
+    check(wan.primary_wan() == "" and wan.active_route() == ("", False), "ip fails -> no WAN")
+    for gone in ("detect_wan_iface", "wan_interface_no_config", "wan_ifname", "wan_iface_or_enp5s0",
+                 "default_route_iface", "role_device", "wan_ipv4_cached", "WG_WAN_IP"):
+        check(not hasattr(wan, gone), "the 3a variant %s is gone (one rule)" % gone)
 
 
 def t_ipv4(tmp):
-    txt = "default via 192.0.2.1 dev wan0 proto dhcp\n"
-    # the shapes `ip -4 -o addr show` prints (field 5 is brd / metric / scope, never "global")
     addr = ("1: lo    inet 127.0.0.1/8 scope host lo\n"
             "3: lan0    inet 10.0.0.1/24 brd 10.0.0.255 scope global lan0\n"
+            "2: wan0    inet 169.254.1.1/16 scope link wan0\n"
             "2: wan0    inet 192.0.2.10/23 metric 100 brd 192.0.2.255 scope global dynamic wan0\n")
-    f = setup(tmp, answers={ROUTE_TXT: txt, ADDR4: addr})
-    check(wan.wan_ipv4_cached() == "192.0.2.10", "ipv4: the address of the default-route device")
-    f.answers[ROUTE_TXT] = "default via 198.51.100.1 dev wan1\n"
-    f.answers[ADDR4] = addr.replace("192.0.2.10", "198.51.100.7")
-    check(wan.wan_ipv4_cached() == "192.0.2.10" and len(f.calls) == 2,
-          "QUIRK ipv4: cached for the process lifetime, no new lookup after an address change (3b: short TTL)")
-    setup(tmp, answers={ROUTE_TXT: "", ADDR4: addr})
-    check(wan.wan_ipv4_cached() == "", "QUIRK ipv4: the 'first global IPv4' fallback reads field 5, which real "
-          "`ip -o` output never has as 'global' -> no default route gives '' (3b)")
-    setup(tmp, answers={ROUTE_TXT: "", ADDR4: "4: x0    inet 10.9.9.9/24 global\n"})
-    check(wan.wan_ipv4_cached() == "10.9.9.9", "ipv4: the fallback as written (field 5 == 'global')")
-    setup(tmp)
-    check(wan.wan_ipv4_cached() == "", "ipv4: nothing -> ''")
+    clock = [1000.0]
+    real_time = wan.time.time
+    wan.time.time = lambda: clock[0]
+    try:
+        f = setup(tmp, answers={ROUTE_TXT: DHCP, ADDR4: addr})
+        check(wan.wan_ipv4() == "192.0.2.10", "ipv4: the global IPv4 of primary_wan (link-local skipped)")
+        n = len(f.calls)
+        f.answers[ADDR4] = addr.replace("192.0.2.10", "198.51.100.7")
+        clock[0] += wan.WAN_IPV4_TTL - 1
+        check(wan.wan_ipv4() == "192.0.2.10" and len(f.calls) == n, "ipv4: cached within WAN_IPV4_TTL")
+        clock[0] += 2
+        check(wan.wan_ipv4() == "198.51.100.7", "ipv4: read again after WAN_IPV4_TTL (was cached for the process lifetime)")
+        f.answers[ADDR4] = addr.replace("192.0.2.10", "203.0.113.5")
+        clock[0] += 1
+        with open(wan.WAN_CHANGED_STAMP, "w"):
+            pass
+        os.utime(wan.WAN_CHANGED_STAMP, (clock[0], clock[0]))
+        check(wan.wan_ipv4() == "203.0.113.5", "ipv4: read again at once after the dispatcher hook touched the stamp")
+        setup(tmp, role="role0", answers={ROUTE_TXT: "", ADDR4: addr.replace("wan0", "role0")})
+        check(wan.wan_ipv4() == "192.0.2.10", "ipv4: the role's device, no default route needed")
+        setup(tmp, answers={ROUTE_TXT: "", ADDR4: addr})
+        check(wan.wan_ipv4() == "", "ipv4: no WAN -> '' (the dead 'first global IPv4' fallback is gone)")
+        setup(tmp, answers={ROUTE_TXT: DHCP, ADDR4: "3: lan0    inet 10.0.0.1/24 scope global lan0\n"})
+        check(wan.wan_ipv4() == "", "ipv4: a WAN without a global IPv4 -> '' (never another interface's)")
+    finally:
+        wan.time.time = real_time
 
 
 def t_info(tmp):
@@ -195,6 +208,221 @@ def t_api(tmp):
     check(wan.wan_interfaces() == [] and wan.primary_wan() == "" and not wan.is_wan("wan0"), "no WAN -> empty")
 
 
+def t_callers(tmp):
+    """Every API caller of wan.py names primary_wan()'s device for each fixture; with no WAN the
+    port forwards / DMZ refuse (no iptables call) and the honeypot writes no ufw rule."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import api_harness
+    A = api_harness.load_module(name="api_server_wan_callers")
+    W = A._wan
+    real = (W.subprocess.run, W._topology, W.NETWORK_CONF)
+    ipt, ufw = [], []
+    A._ipt = lambda *args, table="filter", check=True: ipt.append((table,) + args)
+    A._ipt_rule_exists = lambda table, chain, *a: False
+    A._lan_iface = lambda: "lan0"
+    A.PF_PERSIST = os.path.join(tmp, "portforward.json")
+    A.DMZ_PERSIST = os.path.join(tmp, "dmz.json")
+    real_rule_present = A._dec._honey_rule_present
+    A._dec._honey_rule_present = lambda port: False
+    A._ufw = lambda args: ufw.append(list(args))
+    try:
+        for name, conf, role, route, primary, _c, _a, _m in MATRIX:
+            p = os.path.join(tmp, "network.json")
+            if conf is None:
+                if os.path.exists(p):
+                    os.unlink(p)
+            else:
+                with open(p, "w") as f:
+                    json.dump(conf, f)
+            W.NETWORK_CONF, W._topology = p, Topo(role)
+            W.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(argv, 0, route if list(argv) == list(ROUTE_TXT) else "", "")
+            got = {"port forwards": _try(A._pf_wan), "honeypot": A._dec._honey_wan_iface(),
+                   "quarantine": (A._devm._quar_wan() or [""])[0], "dhcp/lan exclusion": W.primary_wan()}
+            pf_want = primary or "ValueError"          # no WAN: port forwards refuse
+            check(all(v == (pf_want if k == "port forwards" else primary) for k, v in got.items()),
+                  "callers agree on %s: %r" % (name, got))
+        # no WAN (fixture "none" is the last one set): refuse / skip
+        del ipt[:]
+        del ufw[:]
+        body = {"ext_port": 8443, "int_ip": "192.0.2.50", "int_port": 443, "proto": "tcp", "note": "t"}
+        r = _try(lambda: A.add_portforward(body))
+        check(r == "ValueError" and not ipt and not os.path.exists(A.PF_PERSIST),
+              "no WAN: a port forward is refused, no iptables rule, nothing stored (%r %r)" % (r, ipt))
+        r = _try(lambda: A.enable_dmz({"ip": "192.0.2.60"}))
+        check(r == "ValueError" and not ipt, "no WAN: the DMZ is refused, no iptables rule (%r)" % (r,))
+        with open(A.PF_PERSIST, "w") as f:
+            json.dump([dict(body, id="x1", enabled=True)], f)
+        v = A.build_portforward()
+        check(v.get("wan") == "" and "No WAN interface" in v.get("error", "") and v["rules"][0]["active"] is False,
+              "no WAN: the port-forward list says why, nothing active (%r)" % v)
+        check(A._dec._honey_ufw_allow(23) is False and A._dec._honey_ufw_deny(23) is None and not ufw,
+              "no WAN: the honeypot writes and deletes no ufw rule (%r)" % ufw)
+        check(A._dec._honey_wan6() is None, "no WAN: no IPv6 lookup for the honeypot")
+        # owner review: the never-ban list must not shrink without a WAN, and "" must not
+        # match interface-less ufw rules
+        t_no_wan_lan_nets(A, W)
+        t_no_wan_rule_present(A, real_rule_present, W, tmp)
+        # a WAN: the rules name it
+        W._topology = Topo("wan9")
+        os.unlink(A.PF_PERSIST)
+        A.add_portforward(body)
+        check(ipt and all("wan9" in rule for rule in ipt), "with a WAN: the port forward rules name it (%r)" % ipt[:2])
+        check(A._dec._honey_ufw_allow(23) is True and ufw and ufw[-1][:4] == ["allow", "in", "on", "wan9"],
+              "with a WAN: the honeypot rule names it")
+    finally:
+        W.subprocess.run, W._topology, W.NETWORK_CONF = real
+
+
+def t_sqm_mismatch():
+    """sqm:wan-mismatch: WAN= in sqm.conf (tuxwall-sqm.sh takes it first) vs primary_wan()."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import api_harness
+    A = api_harness.load_module(name="api_server_sqm_mismatch")
+    G = A._alg
+    pin = [""]
+    wan_now = [""]
+    real = (A._sqm.load_sqm_conf, G._wan.primary_wan)
+    A._sqm.load_sqm_conf = lambda: {"wan": pin[0], "ifb": "ifb4wan", "up_mbit": 270, "down_mbit": 2060}
+    G._wan.primary_wan = lambda: wan_now[0]
+    try:
+        for p, w, want in (("enp5s0", "enp5s0", False), ("", "enp5s0", False), ("enp5s0", "", False),
+                           ("enp5s0", "wan9", True)):
+            pin[0], wan_now[0] = p, w
+            d = G._sqm_wan_mismatch()
+            check(bool(d) == want and (not d or ("enp5s0" in d and "wan9" in d)),
+                  "sqm:wan-mismatch pin %r, WAN %r: %s" % (p, w, "raised" if d else "none"))
+    finally:
+        A._sqm.load_sqm_conf, G._wan.primary_wan = real
+    src = open(os.path.join(ROOT, "www", "includes", "alerts_glue.py")).read()
+    check('add("sqm:wan-mismatch", "info"' in src, "the incident check raises sqm:wan-mismatch (info)")
+
+
+IP_O_ADDR = (
+    "1: lo    inet 127.0.0.1/8 scope host lo\n"
+    "2: wan0    inet 198.18.0.20/24 brd 198.18.0.255 scope global dynamic wan0\n"
+    "3: lan0    inet 10.0.0.1/24 brd 10.0.0.255 scope global lan0\n"
+    "3: lan0    inet6 2001:db8:1:2::1/64 scope global\n"
+    "3: lan0    inet6 fe80::1/64 scope link\n"
+    "4: lan0.39@lan0    inet 192.168.39.1/24 brd 192.168.39.255 scope global lan0.39\n"
+    "5: opt1    inet 172.16.5.1/24 brd 172.16.5.255 scope global opt1\n"
+    "6: wg0    inet 10.8.0.1/24 scope global wg0\n")
+
+
+def t_no_wan_lan_nets(A, W):
+    """_deception_lan_nets (the never-ban list): with a WAN its networks are left out; without
+    one (no role, no route) every non-lo interface counts - before the fix "" skipped them all."""
+    import ipaddress
+    real = (A._lan_subnets, W.subprocess.run, W._topology)
+    A._lan_subnets = lambda: []
+    want = {ipaddress.ip_network(n) for n in ("10.0.0.0/24", "2001:db8:1:2::/64", "192.168.39.0/24",
+                                              "172.16.5.0/24", "10.8.0.0/24")}
+    wan_net = ipaddress.ip_network("198.18.0.0/24")
+
+    def fake(argv, **k):
+        argv = list(argv)
+        if argv == ["ip", "-o", "addr", "show"]:
+            return subprocess.CompletedProcess(argv, 0, IP_O_ADDR, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")     # no default route
+    try:
+        W.subprocess.run = fake
+        W._topology = Topo("")
+        nets = set(A._dec._deception_lan_nets())
+        check(want <= nets, "no WAN: LAN, delegated v6 prefix, VLAN, OPT and wg networks stay never-ban (missing %s)"
+              % sorted(map(str, want - nets)))
+        check(wan_net in nets, "no WAN: even the would-be WAN's private network counts (protect more)")
+        W._topology = Topo("wan0")
+        nets = set(A._dec._deception_lan_nets())
+        check(want <= nets and wan_net not in nets, "with a WAN: its network is left out, the others stay")
+    finally:
+        A._lan_subnets, W.subprocess.run, W._topology = real
+
+
+UFW_DEFAULT = 'IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\nDEFAULT_OUTPUT_POLICY="ACCEPT"\nDEFAULT_FORWARD_POLICY="DROP"\n'
+GENERIC_23 = ("### tuple ### allow tcp 23 0.0.0.0/0 any 0.0.0.0/0 in",
+              "-A ufw-user-input -p tcp --dport 23 -j ACCEPT")
+WAN_23 = ("### tuple ### allow tcp 23 0.0.0.0/0 any 0.0.0.0/0 in_enp5s0 comment=%s" % "tuxwall-honeypot".encode().hex(),
+          "-A ufw-user-input -i enp5s0 -p tcp --dport 23 -j ACCEPT")
+
+
+def _ufw_root(tmp, blocks):
+    """A scratch root with real ufw files: user.rules (the tuples between the markers),
+    user6.rules (empty), /etc/default/ufw; the other UFW_FILES are absent (read as "")."""
+    root = os.path.join(tmp, "ufw-root")
+    os.makedirs(os.path.join(root, "etc", "ufw"), exist_ok=True)
+    os.makedirs(os.path.join(root, "etc", "default"), exist_ok=True)
+    body = "".join("%s\n%s\n\n" % b for b in blocks)
+    for name, text in (("user.rules", body), ("user6.rules", "")):
+        with open(os.path.join(root, "etc", "ufw", name), "w") as f:
+            f.write("*filter\n:ufw-user-input - [0:0]\n### RULES ###\n\n%s### END RULES ###\nCOMMIT\n" % text)
+    with open(os.path.join(root, "etc", "default", "ufw"), "w") as f:
+        f.write(UFW_DEFAULT)
+    return root
+
+
+def t_no_wan_rule_present(A, rule_present, W, tmp):
+    """_honey_rule_present with the real fw_guard (parse_tuple, load_ruleset, _has_allow) on real
+    ufw files under a scratch root - the only redirect is _fw._fw_ctx -> Ctx(root=<tmp>). The WAN
+    comes through wan.py like everywhere in this file (role via _topology, no default route).
+    Before the fix, no WAN ("") matched the interface-less allow 23/tcp (_has_allow: r["in"] == "")."""
+    if A._fw_guard is None:
+        check(False, "fw_guard not loaded in the harness")
+        return
+    G = A._fw_guard
+    real = (A._fw._fw_ctx, W._topology, W.subprocess.run)
+    W.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(list(argv), 0, "", "")   # no default route
+    try:
+        for name, role, blocks, want in (
+                ("no WAN + generic allow 23/tcp", "", [GENERIC_23], False),
+                ("WAN enp5s0 + its honeypot allow 23/tcp", "enp5s0", [GENERIC_23, WAN_23], True),
+                ("WAN enp5s0 + only the generic rule", "enp5s0", [GENERIC_23], False),
+                ("no WAN, no rules", "", [], False)):
+            root = _ufw_root(tmp, blocks)
+            A._fw._fw_ctx = lambda client_ip="", raw=True, root=root: G.Ctx(root=root, raw=False)
+            W._topology = Topo(role)
+            rs = G.load_ruleset(A._fw._fw_ctx(raw=False))
+            check(len(rs["v4"]) == len(blocks), "%s: the fixture parses (%d rules)" % (name, len(rs["v4"])))
+            got = rule_present(23)
+            check(got is want, "_honey_rule_present(23), %s: %r (want %r)" % (name, got, want))
+        root = _ufw_root(tmp, [GENERIC_23, WAN_23])
+        rules = G.load_ruleset(G.Ctx(root=root, raw=False))["v4"]
+        check([(r["in"], r["dport"], r["comment"]) for r in rules] == [("", "23", ""), ("enp5s0", "23", "tuxwall-honeypot")]
+              and G._has_allow(rules[:1], "", "tcp", 23),
+              "the real parse: in '' / 'enp5s0', the decoded honeypot tag; _has_allow('') matches the generic rule")
+    finally:
+        A._fw._fw_ctx, W._topology, W.subprocess.run = real
+
+
+WAN_LOOKUPS = {"primary_wan", "configured_wan", "active_wan", "active_route", "wan_ipv4", "wan_info",
+               "wan_interfaces", "_honey_wan_iface", "_honey_wan_ip", "_honey_wan6", "_pf_wan"}
+
+
+def t_no_import_time_wan():
+    """No module-level assignment calls a WAN lookup: an import-time constant freezes the answer
+    from the API's start (possibly "" before the WAN lease) - HONEY_WAN_IFACE was one (removed 3b)."""
+    inc = os.path.join(ROOT, "www", "includes")
+    bad = []
+    for name in sorted(os.listdir(inc)):
+        if not name.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(inc, name)).read())
+        for node in tree.body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+                for sub in ast.walk(node.value):
+                    if isinstance(sub, ast.Call):
+                        f = sub.func
+                        fn = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+                        if fn in WAN_LOOKUPS:
+                            bad.append("%s:%d %s()" % (name, node.lineno, fn))
+    check(not bad, "no import-time WAN constant in www/includes (%s)" % bad)
+
+
+def _try(fn):
+    try:
+        return fn()
+    except ValueError:
+        return "ValueError"
+
+
 # Sites that still READ the default routes themselves, through their own runner (the tests
 # inject the readings there); the parsing rules are wan.py's - the lint checks they call it.
 DELEGATES = {
@@ -214,7 +442,7 @@ PINNED = {
     ("devicewatch.py", "default_route_devs"),          # separate service; JSON rule (route_json_devices)
 }
 ALLOWED = DELEGATES | DISPLAY | PINNED
-HARDCODED_OK = {("deception.py", "_honey_wan_iface"), ("sqm.py", "_sqm_wan")}    # QUIRK "enp5s0" fallbacks (3b)
+HARDCODED_OK = set()          # 3b: no interface name is guessed anywhere in www/includes
 
 
 def t_lint():
@@ -260,12 +488,14 @@ def main():
     real_run, real_topo, real_conf = wan.subprocess.run, wan._topology, wan.NETWORK_CONF
     with tempfile.TemporaryDirectory(prefix="tw-wan-") as tmp:
         try:
-            for t in (t_variants, t_ipv4, t_info, t_api):
+            for t in (t_matrix, t_ipv4, t_info, t_api, t_callers):
                 t(tmp)
+            t_sqm_mismatch()
+            t_no_import_time_wan()
             t_parsing()
         finally:
             wan.subprocess.run, wan._topology, wan.NETWORK_CONF = real_run, real_topo, real_conf
-            wan.WG_WAN_IP["ip"] = ""
+            wan._WAN_IPV4.update(ip="", at=0.0)
     t_lint()
     print("wan_check: %d passed, %d failed" % (passed, failed))
     sys.exit(1 if failed else 0)

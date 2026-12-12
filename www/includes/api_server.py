@@ -1746,7 +1746,7 @@ def _net_conf():
 
 
 # The WAN lookups that were here (_detect_wan_iface, get_wan_ip, get_wan_interface, and _wan_info,
-# _wan_ifname, _wan_iface further down): www/includes/wan.py (3.6.0 step 3a), unchanged.
+# _wan_ifname, _wan_iface further down): www/includes/wan.py - one rule since 3.6.0 step 3b.
 
 
 def _lan_subnets():
@@ -1758,7 +1758,7 @@ def _lan_subnets():
         return [ipaddress.ip_network(str(n))
                 for n in conf["lan_subnets"] if n]
     # dynamic: every private subnet on every non-WAN interface
-    wan = _wan.detect_wan_iface()
+    wan = _wan.primary_wan()
     nets = []
     try:
         out = subprocess.run(["ip", "-o", "addr", "show"],
@@ -1783,10 +1783,6 @@ def _lan_subnets():
     # loopback always counts as "ours"
     nets.append(ipaddress.ip_network("127.0.0.0/8"))
     return nets
-
-
-# (deception.py) evaluated at import, after bind(): it asks wan.detect_wan_iface()
-HONEY_WAN_IFACE = _dec._honey_wan_iface()  # legacy references during migration
 
 
 # --- WireGuard / VPN (wg0 config, peers, routing/DNS glue, firewall rules): www/includes/wireguard.py 
@@ -3747,7 +3743,7 @@ def delete_system_backup(filename, who="", client=""):
 # --- SQM / traffic shaping (CAKE on WAN + IFB): www/includes/sqm.py ----------
 import sqm as _sqm  # noqa: E402
 # late-bound like the module globals the code used before the move (tests replace _LATENCY)
-_sqm.bind(TUXWALL_VERSION, _mon.LATENCY_TARGET, lambda: _mon._LATENCY, lambda: _wan.detect_wan_iface(), _bwm.BandwidthMonitor,
+_sqm.bind(TUXWALL_VERSION, _mon.LATENCY_TARGET, lambda: _mon._LATENCY, lambda: _wan.primary_wan(), _bwm.BandwidthMonitor,
           _bwm._bw_kib, _bwm._bw_uint)
 from sqm import (sqm_apply, sqm_history, sqm_ookla_accept, sqm_ookla_options, sqm_speedtest_start,  # noqa: E402
                  sqm_speedtest_status, sqm_status, sqm_test_options, sqm_tests_view, start_sqm_stats)
@@ -4132,7 +4128,7 @@ def list_dhcp_subnets():
     kea = _read_kea()
     d4 = kea.get("Dhcp4", {})
     ifaces = _iface_ipv4_addrs()
-    wan = _wan.wan_ifname()
+    wan = _wan.primary_wan()
     subnets = []
     for idx, subnet in enumerate(d4.get("subnet4", [])):
         try:
@@ -7899,9 +7895,20 @@ def _save_pf(rules):
         json.dump(rules, f, indent=2)
 
 
+def _pf_wan():
+    """The WAN for port forwards and the DMZ: wan.primary_wan(). None found -> ValueError (the
+    routes answer 400 with the message; the boot restore logs it): never a rule for an interface
+    that is not there (before 3.6.0 a silent "enp5s0")."""
+    wan = _wan.primary_wan()
+    if not wan:
+        raise ValueError("No WAN interface found (no wan_iface setting, no WAN role, no default route) - "
+                         "port forwards and the DMZ need one")
+    return wan
+
+
 def _apply_pf_rule(rule):
     """Insert a single port forward into iptables (idempotent)."""
-    wan  = _wan.wan_iface_or_enp5s0()
+    wan  = _pf_wan()
     lan  = _lan_iface()
     ext  = str(rule["ext_port"])
     dst  = rule["int_ip"]
@@ -7926,7 +7933,7 @@ def _apply_pf_rule(rule):
 
 def _remove_pf_rule(rule):
     """Remove a single port forward from iptables."""
-    wan  = _wan.wan_iface_or_enp5s0()
+    wan  = _pf_wan()
     lan  = _lan_iface()
     ext  = str(rule["ext_port"])
     dst  = rule["int_ip"]
@@ -7949,9 +7956,14 @@ def _remove_pf_rule(rule):
 
 def build_portforward():
     rules = _load_pf()
+    wan = _wan.primary_wan() if rules else ""
+    if rules and not wan:   # no WAN: nothing can be active; say why instead of guessing an interface
+        for rule in rules:
+            rule["active"] = False
+        return {"ok": True, "rules": rules, "wan": "",
+                "error": "No WAN interface found (no wan_iface setting, no WAN role, no default route)"}
     # Enrich with live iptables state
     for rule in rules:
-        wan = _wan.wan_iface_or_enp5s0()
         ext = str(rule["ext_port"])
         dst = rule["int_ip"]
         dpt = str(rule["int_port"])
@@ -8065,7 +8077,7 @@ def _apply_dmz_isolation(ip):
     """
     lan_subnet = _lan_subnet()
     gw         = _gateway_ip()
-    wan        = _wan.wan_iface_or_enp5s0()
+    wan        = _pf_wan()
     lan        = _lan_iface()
 
     # 1. Allow DMZ client to reach the gateway (DNS port 53, DHCP is broadcast, any)
@@ -8095,7 +8107,7 @@ def _remove_dmz_isolation(ip):
     """Remove DMZ isolation rules for a client."""
     lan_subnet = _lan_subnet()
     gw         = _gateway_ip()
-    wan        = _wan.wan_iface_or_enp5s0()
+    wan        = _pf_wan()
     lan        = _lan_iface()
 
     rules_to_remove = [
@@ -9453,7 +9465,7 @@ def _af_section_firewall():
 
 
 def _af_section_nat():
-    wan = _wan.wan_interface_no_config()
+    wan = _wan.primary_wan()
     rules = [l.strip() for l in _af_run(["iptables", "-t", "nat", "-S", "POSTROUTING"]).splitlines()
              if "MASQUERADE" in l or "SNAT" in l]
     want = "-A POSTROUTING -o %s -j MASQUERADE" % wan

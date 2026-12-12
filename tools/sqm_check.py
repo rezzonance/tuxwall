@@ -51,8 +51,11 @@ def expected(wan, up, down, ifb="ifb4wan"):
     ]
 
 
+LIB_DIR = os.path.join(ROOT, "pkg", "usr", "local", "lib", "tuxwall")
+
+
 class Sandbox:
-    def __init__(self, wan_exists=True):
+    def __init__(self, wan_exists=True, route=""):
         self.dir = tempfile.mkdtemp(prefix="sqm-check.")
         self.etc = os.path.join(self.dir, "etc")
         self.stub = os.path.join(self.dir, "stub")
@@ -67,7 +70,11 @@ class Sandbox:
         for cmd in ("tc", "modprobe", "sleep"):
             self._stub(cmd, 'echo "{} $*" >> "$SQM_LOG"\n'.format(cmd))
         show = "exit 0" if wan_exists else "exit 1"
-        self._stub("ip", 'if [ "$1 $2" = "link show" ]; then {}; fi\necho "ip $*" >> "$SQM_LOG"\n'.format(show))
+        with open(os.path.join(self.dir, "route.txt"), "w") as f:
+            f.write(route)
+        # `ip -4 route show default` (wan.sh, only without a configured WAN) is a read: answered, not logged
+        self._stub("ip", 'if [ "$*" = "-4 route show default" ]; then cat "{}/route.txt"; exit 0; fi\n'
+                         'if [ "$1 $2" = "link show" ]; then {}; fi\necho "ip $*" >> "$SQM_LOG"\n'.format(self.dir, show))
 
     def _stub(self, name, body):
         p = os.path.join(self.stub, name)
@@ -81,7 +88,7 @@ class Sandbox:
 
     def run(self, *args):
         open(self.log, "w").close()
-        env = {"PATH": self.stub + ":/usr/bin:/bin", "SQM_LOG": self.log}
+        env = {"PATH": self.stub + ":/usr/bin:/bin", "SQM_LOG": self.log, "TUXWALL_LIB_DIR": LIB_DIR}
         p = subprocess.run(["bash", self.script, *args], capture_output=True, text=True, env=env, timeout=60)
         with open(self.log) as f:
             calls = [line.rstrip("\n") for line in f]
@@ -95,8 +102,8 @@ def dry_commands(out):
     return [line[2:] for line in out.splitlines() if line.startswith("+ ")]
 
 
-def scenario(name, files, want):
-    sb = Sandbox()
+def scenario(name, files, want, route=""):
+    sb = Sandbox(route=route)
     try:
         for fname, text in files.items():
             sb.write(fname, text)
@@ -113,6 +120,49 @@ def scenario(name, files, want):
         sb.close()
 
 
+def t_conf_roundtrip():
+    """sqm.py: load -> save writes back exactly the WAN= sqm.conf had (or an empty one), never a
+    detected WAN; the dashboard path (sqm_apply with rates only) keeps the pin; only an explicit
+    wan from the API changes it (3.6.0)."""
+    sys.path.insert(0, os.path.join(ROOT, "www", "includes"))
+    import sqm
+    tmp = tempfile.mkdtemp(prefix="tw-sqm-conf-")
+    real = (sqm.SQM_CONF, sqm.SQM_SCRIPT, sqm.subprocess.run, sqm._detect_wan_iface)
+    try:
+        sqm.SQM_CONF = os.path.join(tmp, "sqm.conf")
+        sqm.SQM_SCRIPT = os.path.join(tmp, "tuxwall-sqm.sh")
+        with open(sqm.SQM_SCRIPT, "w") as f:
+            f.write("exit 0\n")
+        sqm.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(argv, 0, "", "")
+        sqm._detect_wan_iface = lambda: "wan9"          # a detected WAN: must never be written
+
+        def wan_lines():
+            with open(sqm.SQM_CONF) as f:
+                return [ln.rstrip("\n") for ln in f if ln.startswith("WAN=")]
+        for name, content, want in (
+                ("the installer's pin", "WAN=enp5s0\nUP_RATE=270mbit\nDOWN_RATE=2060mbit\n", "WAN=enp5s0"),
+                ("no WAN= line", "UP_RATE=40mbit\nDOWN_RATE=300mbit\n", "WAN="),
+                ("an empty WAN=", "WAN=\nUP_RATE=40mbit\nDOWN_RATE=300mbit\n", "WAN="),
+                ("no sqm.conf", None, "WAN=")):
+            if os.path.exists(sqm.SQM_CONF):
+                os.unlink(sqm.SQM_CONF)
+            if content is not None:
+                with open(sqm.SQM_CONF, "w") as f:
+                    f.write(content)
+            sqm.save_sqm_conf(sqm.load_sqm_conf())
+            check(wan_lines() == [want], "sqm.conf round trip, %s: %r (want %r)" % (name, wan_lines(), want))
+            sqm.sqm_apply(250, 1900)
+            conf = sqm.load_sqm_conf()
+            check(wan_lines() == [want] and (conf["up_mbit"], conf["down_mbit"]) == (250, 1900),
+                  "dashboard apply (rates only), %s: WAN= kept, rates written" % name)
+        sqm.sqm_apply(250, 1900, wan="eth1")
+        check(wan_lines() == ["WAN=eth1"], "an explicit wan from the API is written")
+        check(sqm.SQM_DEFAULTS["wan"] == "", "SQM_DEFAULTS names no WAN")
+    finally:
+        sqm.SQM_CONF, sqm.SQM_SCRIPT, sqm.subprocess.run, sqm._detect_wan_iface = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     check(os.path.isfile(SCRIPT), "packaged script exists: pkg/usr/local/sbin/tuxwall-sqm.sh")
     check(os.stat(SCRIPT).st_mode & stat.S_IXUSR, "packaged script is executable")
@@ -121,6 +171,7 @@ def main():
     check(idx.startswith("100755"), "git records the script as 0755 (the .deb installs it 0755)")
     check(not os.path.exists(os.path.join(ROOT, "scripts/tuxwall-sqm.sh")), "one script: scripts/ copy is gone")
     check(subprocess.run(["bash", "-n", SCRIPT]).returncode == 0, "bash -n")
+    t_conf_roundtrip()
     with open(os.path.join(ROOT, "tuxwall-install.sh")) as f:
         inst = f.read()
     check("scripts/tuxwall-sqm.sh" not in inst, "installer no longer uses scripts/tuxwall-sqm.sh")
@@ -146,7 +197,27 @@ def main():
              {"sqm.conf": "UP_RATE=40mbit\nDOWN_RATE=300mbit\n",
               "interfaces.json": json.dumps({"wan": {"device": "enp9s0"}})},
              expected("enp9s0", "40mbit", "300mbit"))
-    scenario("no config -> generic defaults", {}, expected("eth0", "95mbit", "920mbit"))
+    # 3.6.0: the dashboard writes "WAN=" when it never knew the WAN (sqm.py SQM_DEFAULTS); that
+    # empty line no longer clears the role (before 3.6.0 the script then shaped an empty interface name)
+    scenario("empty WAN= in sqm.conf -> interfaces.json role (not the route)",
+             {"sqm.conf": "WAN=\nUP_RATE=40mbit\nDOWN_RATE=300mbit\n",
+              "interfaces.json": json.dumps({"wan": {"device": "enp9s0"}})},
+             expected("enp9s0", "40mbit", "300mbit"), route="default via 192.0.2.1 dev wan7 proto dhcp\n")
+    scenario("empty WAN=, no role -> the default route's device",
+             {"sqm.conf": "WAN=\nUP_RATE=40mbit\nDOWN_RATE=300mbit\n"},
+             expected("wan7", "40mbit", "300mbit"), route="default via 192.0.2.1 dev wan7 proto dhcp\n")
+    # 3.6.0: no fixed "eth0" any more - the default route's device (wan.sh), and no WAN at all: not applied
+    scenario("no config -> the default route's device (wan.sh)", {}, expected("wan7", "95mbit", "920mbit"),
+             route="default via 192.0.2.1 dev wan7 proto dhcp metric 100\n")
+    scenario("no config, PPPoE-style route -> ppp0", {}, expected("ppp0", "95mbit", "920mbit"),
+             route="default dev ppp0 scope link\n")
+    sb = Sandbox(route="")
+    try:
+        rc, out, calls = sb.run()
+        check(rc == 1 and "no WAN interface" in out and calls == [],
+              "no config and no default route: SQM not applied, nothing run (rc {} {})".format(rc, calls))
+    finally:
+        sb.close()
 
     sb = Sandbox(wan_exists=False)
     try:

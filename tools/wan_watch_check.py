@@ -173,7 +173,7 @@ def t_api_glue():
     tmp = tempfile.mkdtemp(prefix="wan-glue-")
     A._alg._WAN_WATCH = A._ww.WanWatch(state_file=os.path.join(tmp, "w.json"))
     A._topo = lambda fn, default="": "wan0" if fn == "wan_device" else default
-    A._wan.role_device = lambda: "wan0"          # the glue reads the role through wan.py (3.6.0 step 3a)
+    A._wan.configured_wan = lambda: "wan0"       # the glue reads the configured WAN through wan.py (3.6.0 step 3b)
     A._alg._iface_operstate = lambda name: "up"
     A._ww.read_carrier_down = lambda iface, root="/sys/class/net": 5
     A._ww.read_boot_id = lambda path=None: BOOT

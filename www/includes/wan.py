@@ -1,46 +1,50 @@
-"""Which interface is the WAN - the one place that answers it (3.6.0, step 3a).
+"""Which interface is the WAN - the one place that answers it (3.6.0, steps 3a/3b).
 
-Today TuxWall has one WAN. The functions below are the lookups the API used
-before, moved here unchanged (3a-1); their names say how they differ, and
-tools/wan_check.py pins each difference so that unifying them (step 3b) is a
-deliberate, visible change:
+One rule for every caller (step 3b; before, the API had seven lookups that
+disagreed in edge cases):
 
-  detect_wan_iface()         network.json wan_iface -> interfaces.json WAN role
-                             -> the word after "dev" on the first line of
-                             `ip route show default` (first_line_dev, the rule
-                             of /usr/local/lib/tuxwall/wan.sh) -> ""
-  wan_interface_no_config()  like detect_wan_iface() but WITHOUT network.json
-  wan_ifname()               role -> `ip -j route show default`[0].dev -> ""
-  wan_iface_or_enp5s0()      role -> `ip -j route show default`[0].dev, and
-                             "enp5s0" when there is none (port forwarding, DMZ)
-  default_route_iface()      the default route's device only (wan_watch: where
-                             traffic goes right now, not the configured role)
-  wan_ipv4_cached()          IPv4 of the default-route device, else the first
-                             global IPv4; cached for the life of the process
-  wan_info()                 default-route device, its addresses and gateways
-  role_device()              only the interfaces.json WAN role (wan_watch)
+  primary_wan()     the wan_iface setting (/etc/tuxwall/network.json) -> the
+                    interfaces.json WAN role -> the device of the default
+                    route (route_dev: the word after the first "dev"; for a
+                    multipath route - managed outside TuxWall, the incident
+                    check raises wan:multipath - the first next-hop's) -> ""
+                    (no WAN). Callers
+                    refuse (port forwards, DMZ) or skip (honeypot ufw rules)
+                    on "": no interface name is ever guessed.
+  configured_wan()  the first two only (no route lookup; wan_watch combines it
+                    with the route it already read)
+  active_wan()      the default route's device only: where traffic goes now
+                    (wan_watch); today the same line as primary_wan()
+  wan_ipv4()        the global IPv4 of primary_wan(); read again after
+                    WAN_IPV4_TTL s or when the networkd-dispatcher hook touched
+                    WAN_CHANGED_STAMP
+  wan_info()        default-route device, its addresses and gateways (status)
 
-Modules that read the routes through their own runner hand the readings to the
-parsing rules here (route_gateways, first_route_device, text_route_device,
-text_route_via_dev; step 3a-2).
+Root scripts keep their own source order (none reads network.json). SQM differs on
+purpose: tuxwall-sqm.sh takes WAN= in /etc/tuxwall/sqm.conf FIRST (a mirror of the role
+that the installer and Interfaces -> Apply write), then the role, then the route; the
+incident check raises sqm:wan-mismatch when that pin differs from primary_wan().
 
-The API for later (multi-WAN failover, PPPoE) sits on top and returns the
-single WAN, exactly as now:
+The route rule is the one of /usr/local/lib/tuxwall/wan.sh (tw_wan_dev) for the
+shell scripts; tools/wan_sh_check.py compares the two. Modules that read the
+routes through their own runner hand the readings to the parsing rules here
+(route_gateways, first_route_device, text_route_device, text_route_via_dev);
+the root helpers that keep their own copy are pinned against route_text_devices
+/ route_json_devices (tools/wan_rules_check.py).
 
-  wan_interfaces()  all WANs (today a list of one, or empty)
-  primary_wan()     the main line           (= detect_wan_iface())
-  active_wan()      the line the default route uses right now
-                    (= default_route_iface(); today == primary_wan())
+The API for multi-WAN failover / PPPoE later returns the single WAN today:
+  wan_interfaces()  all WANs (a list of one, or empty)
   is_wan(iface)     iface is one of wan_interfaces()
   wan_role(iface)   "primary" | None ("backup" later)
 
-Stdlib + topology.py only: usable from the API and, later, from the other
-services and a CLI. Never caches an interface index; only wan_ipv4_cached()
-caches (an address, as before).
+Stdlib + topology.py only. Never caches an interface index; wan_ipv4() caches an
+address for at most WAN_IPV4_TTL seconds.
 """
 import json
+import os
 import re
 import subprocess
+import time
 
 try:
     import topology as _topology
@@ -68,83 +72,103 @@ def _net_conf():
         return {}
 
 
-def detect_wan_iface():
-    """The interface holding the default route, or the config's answer."""
+def route_dev(text):
+    """The default route's device in `ip route show default` text: the word after the first
+    "dev" - the first line's device ("default via 192.0.2.1 dev enp5s0 ..." -> enp5s0, "default
+    dev ppp0 scope link" -> ppp0), and for a multipath route (managed outside TuxWall; its first
+    line names no device) the first next-hop's, deterministically. The rule of
+    /usr/local/lib/tuxwall/wan.sh (tw_wan_dev); tools/wan_sh_check.py compares the two."""
+    for line in (text or "").splitlines():
+        words = line.split()
+        for i, w in enumerate(words[:-1]):
+            if w == "dev":
+                return words[i + 1]
+    return ""
+
+
+def route_multipath(text):
+    """True when `ip route show default` shows a multipath route (next-hop lines)."""
+    return any(line.split()[:1] == ["nexthop"] for line in (text or "").splitlines())
+
+
+def configured_wan():
+    """The WAN as configured: the network.json wan_iface setting, else the interfaces.json
+    WAN role; "" when neither names one (no route lookup)."""
     conf = _net_conf()
     if conf.get("wan_iface"):
         return str(conf["wan_iface"])
-    topo = _topo("wan_device")
-    if topo:
-        return topo
+    return _topo("wan_device")
+
+
+def _route_text(timeout=5):
     try:
-        out = subprocess.run(["ip", "route", "show", "default"],
-                             capture_output=True, text=True, timeout=5).stdout
-        return first_line_dev(out)
-    except Exception:
-        pass
-    return ""
-
-
-def first_line_dev(text):
-    """The word after "dev" on the first line of `ip route show default` - the rule of
-    /usr/local/lib/tuxwall/wan.sh (tw_wan_dev); tools/wan_sh_check.py compares the two.
-    "default via 192.0.2.1 dev enp5s0 ..." -> enp5s0, "default dev ppp0 scope link" -> ppp0."""
-    words = (text or "").split("\n", 1)[0].split()
-    for i, w in enumerate(words[:-1]):
-        if w == "dev":
-            return words[i + 1]
-    return ""
-
-
-WG_WAN_IP = {"ip": ""}
-
-
-def wan_ipv4_cached():
-    if WG_WAN_IP["ip"]:
-        return WG_WAN_IP["ip"]
-    try:
-        route = subprocess.run(
-            ["ip", "route", "show", "default"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        m = re.search(r"dev\s+(\S+)", route)
-        dev = m.group(1) if m else ""
-        addr = subprocess.run(
-            ["ip", "-4", "-o", "addr", "show"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        for line in addr.splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and parts[2] == "inet":
-                iface = parts[1].rstrip(":")
-                if dev and iface == dev:
-                    WG_WAN_IP["ip"] = parts[3].split("/")[0]
-                    return WG_WAN_IP["ip"]
-        for line in addr.splitlines():
-            parts = line.split()
-            if (len(parts) >= 5 and parts[2] == "inet"
-                    and parts[4] == "global"):
-                WG_WAN_IP["ip"] = parts[3].split("/")[0]
-                return WG_WAN_IP["ip"]
-    except Exception:
-        pass
-    return ""
-
-
-def wan_interface_no_config():
-    """The WAN interface: interfaces.json, else the default route's device."""
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        route = subprocess.run(
-            ["ip", "route", "show", "default"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        m = re.search(r"dev\s+(\S+)", route)
-        return m.group(1) if m else ""
+        return subprocess.run(["ip", "route", "show", "default"],
+                              capture_output=True, text=True, timeout=timeout).stdout
     except Exception:
         return ""
+
+
+def _route_dev(timeout=5):
+    return route_dev(_route_text(timeout))
+
+
+def primary_wan():
+    """THE rule for "which interface is the WAN" (3.6.0 step 3b): the wan_iface setting ->
+    the interfaces.json WAN role -> the default route's device (route_dev; a multipath route:
+    its first next-hop) -> "" (no WAN: callers refuse or skip, they never guess an interface
+    name)."""
+    return configured_wan() or _route_dev()
+
+
+def active_wan():
+    """The line the default route uses right now (wan_watch: where traffic goes, not the
+    configured role); today the same line as primary_wan()."""
+    return _route_dev(timeout=4)
+
+
+def active_route():
+    """(active_wan(), multipath?) from one read of the default route (the incident check)."""
+    text = _route_text(timeout=4)
+    return route_dev(text), route_multipath(text)
+
+
+# The WAN's IPv4 for WireGuard endpoints / status: read again after WAN_IPV4_TTL seconds, and
+# at once after the networkd-dispatcher hook routable.d/50-tuxwall-wan-changed touched
+# WAN_CHANGED_STAMP (an interface became routable: new lease / address). Was cached for the
+# whole life of the API process before 3.6.0 (stale after an ISP address change).
+WAN_IPV4_TTL = 60
+WAN_CHANGED_STAMP = "/run/tuxwall-wan.stamp"
+_WAN_IPV4 = {"ip": "", "at": 0.0}
+
+
+def _stamp():
+    try:
+        return os.stat(WAN_CHANGED_STAMP).st_mtime
+    except OSError:
+        return 0.0
+
+
+def wan_ipv4():
+    """The global IPv4 of primary_wan(), or "" (no WAN, or no IPv4 on it)."""
+    now = time.time()
+    if _WAN_IPV4["ip"] and now - _WAN_IPV4["at"] < WAN_IPV4_TTL and _stamp() <= _WAN_IPV4["at"]:
+        return _WAN_IPV4["ip"]
+    ip = ""
+    dev = primary_wan()
+    if dev:
+        try:
+            addr = subprocess.run(["ip", "-4", "-o", "addr", "show"],
+                                  capture_output=True, text=True, timeout=5).stdout
+            for line in addr.splitlines():
+                parts = line.split()
+                if len(parts) >= 4 and parts[2] == "inet" and parts[1].rstrip(":") == dev \
+                        and "global" in parts[4:]:
+                    ip = parts[3].split("/")[0]
+                    break
+        except Exception:
+            ip = ""
+    _WAN_IPV4.update(ip=ip, at=now)
+    return ip
 
 
 def wan_info():
@@ -182,54 +206,6 @@ def wan_info():
         except Exception:
             pass
     return wan
-
-
-def wan_ifname():
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        proc = subprocess.run(["ip", "-j", "route", "show", "default"],
-                              capture_output=True, text=True, timeout=5)
-        routes = json.loads(proc.stdout or "[]")
-        if routes:
-            return routes[0].get("dev", "")
-    except Exception:
-        pass
-    return ""
-
-
-def wan_iface_or_enp5s0():
-    """Return the WAN interface name: interfaces.json, else the default route."""
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        r = subprocess.run(
-            ["ip", "-j", "route", "show", "default"],
-            capture_output=True, text=True, timeout=5
-        )
-        routes = json.loads(r.stdout or "[]")
-        if routes:
-            return routes[0].get("dev", "enp5s0")
-    except Exception:
-        pass
-    return "enp5s0"
-
-
-def default_route_iface():
-    try:
-        proc = subprocess.run(["ip", "route", "show", "default"], capture_output=True,
-                              text=True, timeout=4)
-        for line in proc.stdout.splitlines():
-            parts = line.split()
-            if "dev" in parts:
-                i = parts.index("dev")
-                if i + 1 < len(parts):
-                    return parts[i + 1]
-    except Exception:
-        pass
-    return ""
 
 
 # ── reading the default routes: the parsing rules (3a-2) ──────────────────────
@@ -293,22 +269,7 @@ def route_json_devices(routes):
     return out
 
 
-def role_device():
-    """The device the interfaces.json WAN role names, or "" (no lookup of routes)."""
-    return _topo("wan_device")
-
-
 # ── the API for multi-WAN / PPPoE later; today: the single WAN, as above ──
-
-def primary_wan():
-    """The main line (today: detect_wan_iface())."""
-    return detect_wan_iface()
-
-
-def active_wan():
-    """The line the default route uses right now (today: the same line)."""
-    return default_route_iface()
-
 
 def wan_interfaces():
     """Every WAN, primary first (today: at most one)."""

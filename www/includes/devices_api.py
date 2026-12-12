@@ -432,7 +432,7 @@ def _devices_local_context():
     """(router addresses, networks of every non-WAN interface) - a local
     indicator there could never match (only device <-> outside traffic is
     checked), so adding one is refused with an explanation."""
-    wan = _wan.detect_wan_iface()
+    wan = _wan.primary_wan()
     ips, nets = set(), []
     try:
         data = json.loads(subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True,
@@ -1147,7 +1147,7 @@ def _quar_map():
 
 
 def _quar_wan():
-    w = _wan.detect_wan_iface()
+    w = _wan.primary_wan()
     return [w] if w else []
 
 

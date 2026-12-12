@@ -892,8 +892,10 @@ MUTANTS = (
      "def get_llm_conf(", "def get_llm_conf_gone("),
     ("monitors: the insights series is gone", "/api/insights/history", "monitors.py",
      "    def series(self, rng):", "    def series_gone(self, rng):"),
-    ("wan: a WAN lookup the routes call is gone", "/api/security/honeypot", "wan.py",
-     "def detect_wan_iface(", "def detect_wan_iface_gone("),
+    # /api/wireguard reads wan_ipv4() -> primary_wan() per request (3b: the import-time
+    # HONEY_WAN_IFACE that used to break the import is gone)
+    ("wan: a WAN lookup the routes call is gone", "/api/wireguard", "wan.py",
+     "def primary_wan(", "def primary_wan_gone("),
     ("wan: the system view's WAN info is gone", "/api/system", "wan.py",
      "def wan_info(", "def wan_info_gone("),
     ("wan: the parsing rule fw_guard uses is gone (3a-2)", "/api/firewall", "wan.py",

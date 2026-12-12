@@ -18,12 +18,34 @@ import sys
 TMPL = "/etc/opencanaryd/opencanary.conf.tmpl"
 CONF = "/etc/opencanaryd/opencanary.conf"
 TOKEN_FILE = "/var/lib/tuxwall/canary-token"
-WAN_IFACE = "enp5s0"  # fallback when interfaces.json has no WAN role
-try:
-    with open("/etc/tuxwall/interfaces.json") as _f:
-        WAN_IFACE = (json.load(_f).get("wan") or {}).get("device") or WAN_IFACE
-except Exception:
-    pass
+
+
+def wan_iface():
+    """The WAN: the interfaces.json role, else the default route's device - the word after the
+    first "dev" in `ip route show default` (www/includes/wan.py route_dev; a root helper keeps its
+    own copy, tools/wan_rules_check.py pins it). "" when neither (3.6.0; was a fixed "enp5s0")."""
+    try:
+        with open("/etc/tuxwall/interfaces.json") as f:
+            dev = (json.load(f).get("wan") or {}).get("device")
+        if dev:
+            return str(dev)
+    except Exception:
+        pass
+    try:
+        import subprocess
+        out = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True,
+                             timeout=5).stdout
+    except Exception:
+        return ""
+    for line in out.splitlines():
+        words = line.split()
+        for i, w in enumerate(words[:-1]):
+            if w == "dev":
+                return words[i + 1]
+    return ""
+
+
+WAN_IFACE = wan_iface()
 
 
 def wan_ip():
@@ -66,7 +88,7 @@ def token():
 def main():
     ip = wan_ip()
     if not ip:
-        print("opencanary-render: no global WAN IPv4 on %s" % WAN_IFACE,
+        print("opencanary-render: no global WAN IPv4 on %s" % (WAN_IFACE or "(no WAN interface: no role, no default route)"),
               file=sys.stderr)
         return 1
     tok = token()

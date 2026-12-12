@@ -28,8 +28,15 @@ run() {
     fi
 }
 
-# Set WAN to your actual WAN-facing network interface (e.g. eth0, enp3s0, ppp0)
-WAN="eth0"
+# The WAN - for SQM, WAN= in sqm.conf comes FIRST (not wan.py's wan_iface -> role -> route):
+#   1. WAN= in /etc/tuxwall/sqm.conf when not empty - a mirror of the role, written by the
+#      installer and by Interfaces -> Apply (assign_plan r_sqm); the dashboard writes it back
+#      unchanged; the incident check raises sqm:wan-mismatch when it differs from the WAN;
+#   2. else the role in /etc/tuxwall/interfaces.json;
+#   3. else the default route's device (wan.sh tw_wan_dev).
+# 3.6.0: none of them -> SQM is not applied (was a fixed "eth0"); an empty WAN= no longer
+# clears the role (was: an empty interface name).
+WAN=""
 IFB="ifb4wan"
 
 # Set to ~95% of your provisioned upload speed to avoid ISP queue buildup
@@ -38,6 +45,7 @@ UP_RATE="95mbit"
 DOWN_RATE="920mbit"
 
 # The WAN role recorded in /etc/tuxwall/interfaces.json replaces the default.
+_w=""
 if [ -r /etc/tuxwall/interfaces.json ]; then
     _w="$(python3 -c 'import json; print((json.load(open("/etc/tuxwall/interfaces.json")).get("wan") or {}).get("device") or "")' 2>/dev/null)"
     [ -n "$_w" ] && WAN="$_w"
@@ -49,6 +57,16 @@ SQM_CONF="/etc/tuxwall/sqm.conf"
 if [ -r "$SQM_CONF" ]; then
     # shellcheck disable=SC1090
     . "$SQM_CONF"
+fi
+[ -n "$WAN" ] || WAN="$_w"
+if [ -z "$WAN" ]; then
+    TW_WAN_SH="${TUXWALL_LIB_DIR:-/usr/local/lib/tuxwall}/wan.sh"
+    # shellcheck source=../lib/tuxwall/wan.sh
+    [ -r "$TW_WAN_SH" ] && . "$TW_WAN_SH" && WAN="$(tw_wan_dev)"
+fi
+if [ -z "$WAN" ]; then
+    echo "no WAN interface (no WAN role, no WAN= in $SQM_CONF, no default route) - SQM not applied"
+    exit 1
 fi
 
 # Wait up to 30s for the WAN port (reboot ordering)
