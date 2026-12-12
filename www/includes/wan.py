@@ -271,6 +271,28 @@ def text_route_via_dev(text):
     return (m.group(1), m.group(2)) if m else (None, None)
 
 
+def route_text_devices(text):
+    """Every "dev <name>" in `ip route show default` text, in order, once each (multipath
+    next-hops included): the rule of the root helpers that list all WAN devices
+    (tuxwall-tripwire wan_ifaces, tuxwall-kea-iface) and of wan.sh tw_wan_devs. They keep
+    their own copy (they run as root outside the web root); tools/wan_rules_check.py pins them."""
+    out = []
+    for m in re.finditer(r"\bdev (\S+)", text or ""):
+        if m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def route_json_devices(routes):
+    """The top-level "dev" of every parsed `ip -j route show default` entry, in order, once each
+    (QUIRK: a multipath route has its devices only in "nexthops") - devicewatch's rule."""
+    out = []
+    for r in routes or []:
+        if isinstance(r, dict) and r.get("dev") and r["dev"] not in out:
+            out.append(r["dev"])
+    return out
+
+
 def role_device():
     """The device the interfaces.json WAN role names, or "" (no lookup of routes)."""
     return _topo("wan_device")

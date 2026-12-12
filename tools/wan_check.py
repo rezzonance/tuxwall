@@ -10,7 +10,8 @@ Pure tests on fake readings (no ip command, no files outside a temp dir):
 - lint: outside wan.py no new code in www/includes reads `ip route show
   default` or hard-codes the WAN name; the sites that still read (their own
   runner: DELEGATES) must leave the parsing to wan.py, the rest only show
-  the text (DISPLAY) or are separate services (LATER, step 3a-3).
+  the text (DISPLAY) or keep their own rule pinned by tools/wan_rules_check.py
+  (PINNED).
 """
 import ast
 import json
@@ -208,11 +209,11 @@ DISPLAY = {
     ("api_server.py", "_af_section_system"),           # agent facts
     ("ipv6_takeover.py", "_v4"),                       # the takeover probe report
 }
-# Not yet moved: separate service (step 3a-3).
-LATER = {
-    ("devicewatch.py", "default_route_devs"),
+# Keep their own rule, pinned against wan.py by tools/wan_rules_check.py (step 3a-3b).
+PINNED = {
+    ("devicewatch.py", "default_route_devs"),          # separate service; JSON rule (route_json_devices)
 }
-ALLOWED = DELEGATES | DISPLAY | LATER
+ALLOWED = DELEGATES | DISPLAY | PINNED
 HARDCODED_OK = {("deception.py", "_honey_wan_iface"), ("sqm.py", "_sqm_wan")}    # QUIRK "enp5s0" fallbacks (3b)
 
 
