@@ -189,6 +189,56 @@ python3 tools/route_discovery.py                     # just the discovered route
   Origins are accepted like http ones while `SAME_HOST_OTHER_PORT` is
   "accept" (flip it once scheme+port are compared).
 
+## route_inventory_check.py — what every API route answers (CI)
+
+```bash
+python3 tools/route_inventory_check.py              # compare with tools/fixtures/route_inventory.json (~3 s)
+python3 tools/route_inventory_check.py --self-test  # + broken copies must be caught (CI runs this)
+python3 tools/route_inventory_check.py --stability  # run twice, list requests that differ
+python3 tools/route_inventory_check.py --record     # rewrite the golden file (review the diff)
+```
+
+The safety net for splitting `api_server.py` into modules: a pure move of
+code must not change the golden file. Every discovered route (plus every case
+already recorded, so routes that leave api_server.py keep being requested) is
+sent through the real Handler (`api_harness.py`) as no session, viewer and
+admin (POSTs: same Origin, body `{}`). Recorded: status, content type, the
+JSON shape (keys and value types, never values), the normalised `error` text,
+and the commands, writes, connections and binds the request attempted.
+
+The run is hermetic, so the file is the same on every machine: reads outside
+the repo, the scratch dir and Python's own library dirs fail with
+FileNotFoundError (an empty host); users/groups, uid, hostname, uname, CPU
+count and load are fixed; DNS fails; the clock is virtual (request n runs at
+2031-01-01 00:00 UTC + n hours, so TTL caches are cold and dates never drift;
+sleeps advance it); writes, signals, network connections and binds are blocked
+by the harness sandbox. Commands are faked twice, each mode in its own child
+process: `absent` (every command missing) and `ok` (every command succeeds
+with empty output). The self-test applies a removed helper (NameError after a
+move), a renamed response key and a dropped route; each must change the
+inventory, an unmodified copy must not. A new route fails until it is
+recorded; a planned behaviour change needs `--record` and the reviewed diff in
+the same commit.
+
+## api_server_usage.py — who uses api_server.py, through which names (CI)
+
+```bash
+python3 tools/api_server_usage.py           # the map (markdown); --json for JSON
+python3 tools/api_server_usage.py --check   # CI
+```
+
+AST only. Lists the Python users (imports, loads by path, the harness's
+`.mod`), the module names each reads and replaces (monkeypatch points), the
+checks that read `api_server.py` as text, and every other file naming it
+(deploy lists, package scripts, docs). `--check`: every name a user reads or
+replaces is still a module-level name of api_server.py; a replaced name must
+be defined there, not only re-exported from a split-out module (the patch
+would no longer reach the code that uses it); and the source contracts hold:
+the cloudflared plugin's setup-helper.sh execs `_plugin_hash_skip`,
+`_plugin_content_hash`, `PLUGIN_CONFIG_FILE`, `PLUGIN_PIN_FILE` and
+`PLUGIN_HASH_V` out of api_server.py's AST, and tuxwall-tripwire-restore seds
+the `TUXWALL_VERSION = "..."` line.
+
 ## https_check.py — dashboard HTTPS (CI)
 
 ```bash
