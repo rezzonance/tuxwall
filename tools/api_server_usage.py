@@ -299,8 +299,8 @@ def collect():
                 src = f.read()
         except (UnicodeDecodeError, OSError):
             continue
-        if "api_server" not in src:
-            continue
+        if "api_server" not in src and "api_harness" not in src:
+            continue      # (a check may load it only through the harness, never naming the file)
         rel = os.path.relpath(path, ROOT)
         if is_python(path):
             try:

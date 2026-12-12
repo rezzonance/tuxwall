@@ -287,7 +287,7 @@ def t_api():
             json.dump({"schema": 1, "generated_at": int(time.time()), "devices": [dev]}, f)
         with open(st + "/findings.json", "w") as f:
             json.dump({"schema": 1, "generated_at": int(time.time()), "findings": []}, f)
-        A.SURICATA_EVE_LOG = os.path.join(sc, "eve.json")
+        A._ids.SURICATA_EVE_LOG = os.path.join(sc, "eve.json")
         now = time.time()
 
         def ev(sid, src, dst, age):
@@ -295,16 +295,16 @@ def t_api():
             return json.dumps({"timestamp": ts, "event_type": "alert", "src_ip": src, "dest_ip": dst,
                                "alert": {"signature_id": sid, "signature": "ET INFO Observed DNS Query to .biz TLD",
                                          "severity": 3, "category": "Potentially Bad Traffic"}})
-        with open(A.SURICATA_EVE_LOG, "w") as f:
+        with open(A._ids.SURICATA_EVE_LOG, "w") as f:
             for line in [ev(2027863, "192.0.2.10", "192.0.2.1", 60)] * 5 + [ev(2027863, "192.0.2.20", "192.0.2.1", 60)] * 2 + \
                     [ev(2027863, "192.0.2.10", "192.0.2.1", 90000), ev(2027999, "192.0.2.10", "192.0.2.1", 60)]:
                 f.write(line + "\n")
 
         def wait_job():
             for _ in range(200):
-                with A._SUR_SUP_LOCK:
-                    if not A._SUR_SUP_JOB.get("running"):
-                        return dict(A._SUR_SUP_JOB)
+                with A._ids._SUR_SUP_LOCK:
+                    if not A._ids._SUR_SUP_JOB.get("running"):
+                        return dict(A._ids._SUR_SUP_JOB)
                 time.sleep(0.02)
             return None
 
@@ -349,12 +349,12 @@ def t_api():
               and H.request("POST", U, role="admin", origin=H.SAME, body={"action": "remove", "key": "1:network:"}).status == 404,
               "API: unknown device 404, bad sid 400, bad action 400, unknown key 404")
         # one job at a time
-        with A._SUR_SUP_LOCK:
-            A._SUR_SUP_JOB["running"] = True
+        with A._ids._SUR_SUP_LOCK:
+            A._ids._SUR_SUP_JOB["running"] = True
         check(H.request("POST", U, role="admin", origin=H.SAME, body={"action": "remove", "key": "2027863:network:"}).status == 409,
               "API: a second change while one is applied -> 409")
-        with A._SUR_SUP_LOCK:
-            A._SUR_SUP_JOB["running"] = False
+        with A._ids._SUR_SUP_LOCK:
+            A._ids._SUR_SUP_JOB["running"] = False
         for k in ("2027863:network:", "2027999:device:" + dev["id"]):
             H.request("POST", U, role="admin", origin=H.SAME, body={"action": "remove", "key": k})
             wait_job()

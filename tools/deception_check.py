@@ -233,10 +233,10 @@ A._lan_subnets = lambda: [A.ipaddress.ip_network(n) for n in
                           ("192.168.1.0/24", "192.168.10.0/24", "192.168.2.0/24", "10.0.0.0/24",
                            "127.0.0.0/8")]
 A._com._community_never_ban_ips = lambda: {NTP, "192.168.1.1", WAN4}
-A.suricata_evidence_for_ip = lambda ip: ("", "")
-A.suricata_alerts_for_ip = lambda ip: []
-A.ufw_evidence_for_ip = lambda ip: None
-A.ufw_evidence_phrase = lambda ev: ""
+A._ids.suricata_evidence_for_ip = lambda ip: ("", "")
+A._ids.suricata_alerts_for_ip = lambda ip: []
+A._ids.ufw_evidence_for_ip = lambda ip: None
+A._ids.ufw_evidence_phrase = lambda ev: ""
 A.get_security_monitor = lambda: type("M", (), {"by_ip": {}})()
 A._crowd._invalidate_crowdsec_decisions_cache = lambda soft=False: None
 # interfaces.json is read from the real path by the LAN guard; harmless (read
@@ -699,14 +699,14 @@ def t_categories():
     # a specific category survives the UFW refinement; a generic one is refined
     reset_queue()
     write_reporting({"enabled": True, "key": "k" * 32})
-    A.ufw_evidence_for_ip = lambda ip: {"packets": 7}
-    A.ufw_evidence_phrase = lambda ev: "port scan of 12 ports"
+    A._ids.ufw_evidence_for_ip = lambda ip: {"packets": 7}
+    A._ids.ufw_evidence_phrase = lambda ev: "port scan of 12 ports"
     try:
         A._dec._spawn_report(ATTACKER, "honeypot: RDP probe on 3389/tcp", "honeypot", "rdp")
         A._dec._spawn_report(ATTACKER2, "canary: redis command (Redis 6379/tcp)", "canary", "other")
     finally:
-        A.ufw_evidence_for_ip = lambda ip: None
-        A.ufw_evidence_phrase = lambda ev: ""
+        A._ids.ufw_evidence_for_ip = lambda ip: None
+        A._ids.ufw_evidence_phrase = lambda ev: ""
     cats = {i["payload"]["ip"]: i["payload"] for i in A._com.REPORT_Q["items"]}
     check(cats[ATTACKER]["category"] == "rdp" and cats[ATTACKER2]["category"] == "scan",
           "specific kept, generic refined")

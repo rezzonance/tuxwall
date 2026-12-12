@@ -670,6 +670,8 @@ MUTANTS = (
      "def tripwire_status(", "def tripwire_status_gone("),
     ("integrity: the AIDE view lacks an import", "/api/security/aide", "integrity.py",
      "import os\n", "\n"),
+    ("ids: the Suricata view is gone", "/api/security/suricata", "ids.py",
+     "def build_suricata(", "def build_suricata_gone("),
 )
 
 

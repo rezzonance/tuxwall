@@ -400,7 +400,7 @@ def _spawn_report(ip, reason, source, category=""):
         _honey_log("report skipped for {}: {}".format(ip, why))
         return {"ok": False, "reason": why}
     try:
-        sur_cat, sur_sig = _host.suricata_evidence_for_ip(ip)
+        sur_cat, sur_sig = _host._ids.suricata_evidence_for_ip(ip)
     except Exception:
         sur_cat, sur_sig = ("", "")
     ev_cat, suffix, ufw_ev = "", "", None
@@ -411,8 +411,8 @@ def _spawn_report(ip, reason, source, category=""):
         # No signature evidence (typical: bare SYNs to closed ports match no
         # rule) — describe the drop pattern the firewall itself recorded.
         try:
-            ufw_ev = _host.ufw_evidence_for_ip(ip)
-            phrase = _host.ufw_evidence_phrase(ufw_ev)
+            ufw_ev = _host._ids.ufw_evidence_for_ip(ip)
+            phrase = _host._ids.ufw_evidence_phrase(ufw_ev)
             mapped = _host._com.report_category_for(phrase, "") if phrase else ""
         except Exception:
             ufw_ev, phrase, mapped = None, "", ""
@@ -433,7 +433,7 @@ def _spawn_report(ip, reason, source, category=""):
         elif ev_cat:
             category = ev_cat
     try:
-        sur_alerts = _host.suricata_alerts_for_ip(ip)
+        sur_alerts = _host._ids.suricata_alerts_for_ip(ip)
     except Exception:
         sur_alerts = []
     try:
