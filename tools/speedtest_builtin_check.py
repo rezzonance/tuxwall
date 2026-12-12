@@ -423,7 +423,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
             raise api_harness.SideEffectBlocked("os.kill")
         return REAL_KILL(pid, sig)
 
-    saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY)
+    saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._mon._LATENCY)
     conf_path = os.path.join(TMP, "sqm.conf")
     with open(conf_path, "w") as f:
         f.write("WAN=stubwan0\nUP_RATE=271mbit\nDOWN_RATE=2155mbit\n")
@@ -439,7 +439,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
     try:
         subprocess.Popen, subprocess.run, os.kill = StubPopen, real_run, stub_kill
         os.environ["PATH"] = STUB
-        S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
+        S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._mon._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
         S.SQM_CF_PHASE = 7                  # room for one step (8 -> 16) and the steady window
         S._SQM_TESTS = None
         # engine selection
@@ -561,7 +561,7 @@ if sys.argv[1:4] == ['-s', 'qdisc', 'show']:
     finally:
         subprocess.Popen, subprocess.run, os.kill = saved[0], saved[1], saved[2]
         os.environ["PATH"] = EMPTY
-        S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
+        S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._mon._LATENCY = saved[4], saved[5], saved[6], saved[7]
 
     # ── start API ──────────────────────────────────────────────────────────
     for b_ in ({"engine": "cloudflare"}, {"engine": "ookla", "shaped": True}, {}):

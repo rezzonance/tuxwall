@@ -684,6 +684,8 @@ MUTANTS = (
      "def build_alert_types(", "def build_alert_types_gone("),
     ("ai: the LLM settings view is gone", "/api/security/ai-config", "ai_assist.py",
      "def get_llm_conf(", "def get_llm_conf_gone("),
+    ("monitors: the insights series is gone", "/api/insights/history", "monitors.py",
+     "    def series(self, rng):", "    def series_gone(self, rng):"),
 )
 
 

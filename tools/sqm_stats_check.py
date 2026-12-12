@@ -632,7 +632,7 @@ def stub_kill(pid, sig):
 
 
 saved = (subprocess.Popen, subprocess.run, os.kill, os.environ.get("PATH"), S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE,
-         M._LATENCY)
+         M._mon._LATENCY)
 conf_path = os.path.join(TMP, "sqm.conf")
 with open(conf_path, "w") as f:
     f.write("WAN=stubwan0\nUP_RATE=271mbit\nDOWN_RATE=2155mbit\n")
@@ -660,7 +660,7 @@ try:
     subprocess._USE_POSIX_SPAWN = False                    # the sandbox blocks os.posix_spawn: fork_exec instead
     api_harness._allowed_dirs.append("/dev/null")         # stderr=DEVNULL for the fake ping
     os.environ["PATH"] = STUB
-    S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
+    S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._mon._LATENCY = conf_path, "/stub/tuxwall-sqm.sh", 1, None
     S._SQM_TESTS = None
     check(S.sqm_speedtest_available(), "e2e: the fake speedtest is found on PATH")
     # Ookla's licence gate (3.5.0): nothing runs before an admin accepted the terms
@@ -799,7 +799,7 @@ finally:
         os.environ.pop("PATH", None)
     else:
         os.environ["PATH"] = saved[3]
-    S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._LATENCY = saved[4], saved[5], saved[6], saved[7]
+    S.SQM_CONF, S.SQM_SCRIPT, S.SQM_BLOAT_IDLE, M._mon._LATENCY = saved[4], saved[5], saved[6], saved[7]
     for pid in children:
         try:
             REAL_KILL(pid, 9)

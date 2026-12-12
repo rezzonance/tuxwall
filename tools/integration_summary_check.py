@@ -134,7 +134,7 @@ A.open = fake_open
 A._fw.open = fake_open      # _ufw_log_traffic lives in firewall.py since the 3.6.0 split
 A.list_system_services = lambda: {"ok": True, "services": [dict(s) for s in SERVICES], "conflicts": []}
 A._sec.get_security_monitor = lambda: FakeSecurity()
-A.get_latency_monitor = lambda: LAT
+A._mon.get_latency_monitor = lambda: LAT
 A._crowd.build_crowdsec_summary = lambda: {"ok": True, "active_count": 1234, "bans_count": 1200,
                                     "recent": ["203.0.113.%d" % i for i in range(1, 26)],
                                     "enforcement": {"mode": "nftables"}, "updated_at": int(NOW), "stale": False}
