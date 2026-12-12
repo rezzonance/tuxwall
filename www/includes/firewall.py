@@ -757,7 +757,7 @@ def _fw_reapply_owned():
         hooks.append(("NAT (tuxwall-nat-ensure)", lambda: subprocess.run(
             ["/usr/local/sbin/tuxwall-nat-ensure"], capture_output=True, timeout=30)))
     try:
-        with open(_host.TRIPWIRE_STATE) as f:
+        with open(_host._tw.TRIPWIRE_STATE) as f:
             tripped = bool(json.load(f).get("tripped"))
     except Exception:
         tripped = False

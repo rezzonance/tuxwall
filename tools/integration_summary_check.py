@@ -160,7 +160,7 @@ A._dec.build_canary = lambda: {"ok": True, "active": True, "events_24h": 55, "so
 TRIP = {"value": {"ok": True, "mode": "medium", "enabled": True, "tripped": False, "trip_mode": "high",
                   "since": NOW - 86400 * 10, "reason": "old trip", "phase": "normal", "strength": "medium",
                   "trips": 2, "resolved_at": NOW - 86400 * 9}}
-A.tripwire_status = lambda: dict(TRIP["value"])
+A._tw.tripwire_status = lambda: dict(TRIP["value"])
 REPORT = {"value": {"enabled": True, "last_report": NOW - 60, "last_error": None, "last_error_at": None,
                     "queue_length": 0, "sent_24h": 40, "paused": False, "held": False}}
 A._com.reporting_status = lambda: dict(REPORT["value"])

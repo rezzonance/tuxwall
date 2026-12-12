@@ -44,6 +44,7 @@ REQUIRED = {
     "./var/www/html/includes/firewall.py": None,        # firewall (ufw), out of api_server.py (3.6.0)
     "./var/www/html/includes/crowdsec.py": None,        # CrowdSec (panel, bans, banlist, allowlists), out of api_server.py (3.6.0)
     "./var/www/html/includes/wireguard.py": None,       # WireGuard, out of api_server.py (3.6.0)
+    "./var/www/html/includes/tripwire_api.py": None,    # tripwire dashboard glue, out of api_server.py (3.6.0)
     # dashboard HTTPS (3.3.6)
     "./usr/local/sbin/tuxwall-tls": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-tls-renew.service": "-rw-r--r--",

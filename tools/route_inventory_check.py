@@ -666,6 +666,8 @@ MUTANTS = (
      "def build_custom_blocklist(", "def build_custom_blocklist_gone("),
     ("wireguard: the status view lacks an import", "/api/wireguard", "wireguard.py",
      "import ipaddress\n", "\n"),
+    ("tripwire: the status view is gone", "/api/security/tripwire", "tripwire_api.py",
+     "def tripwire_status(", "def tripwire_status_gone("),
 )
 
 
