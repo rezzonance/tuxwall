@@ -21,7 +21,7 @@ REPO=${TUXWALL_REPO:-/home/jeff/github-tuxwall}
 BRANCH=${BRANCH:-main}
 WWW=/var/www/html
 BACKUP=/root/config-backup-archive/etc-tuxwall
-FILES=(includes/api_server.py includes/sqm.py index.html scripts/dashboard.js css/bento.css
+FILES=(includes/api_server.py includes/sqm.py includes/plugin_host.py index.html scripts/dashboard.js css/bento.css
        css/buttons.css css/enhance.css css/insights.css css/netmap.css css/themes.css
        css/worldmap.css scripts/buttons.js scripts/enhance.js scripts/insights.js
        scripts/netmap.js scripts/worldmap.js)

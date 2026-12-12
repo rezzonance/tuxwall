@@ -250,15 +250,15 @@ def t_api():
             json.dump(OLD_ALERTS, f)
         # plugins: alpha ok, beta disabled, gamma blocked, delta unreadable manifest
         man = {"alpha": {"name": "Alpha APs"}, "beta": {"name": "Beta"}, "gamma": {"name": "Gamma"}}
-        A._plugin_ids = lambda: ["alpha", "beta", "delta", "gamma"]
-        A._plugin_pin_status = lambda pid: {"state": "mismatch" if pid == "gamma" else "ok"}
+        A._ph._plugin_ids = lambda: ["alpha", "beta", "delta", "gamma"]
+        A._ph._plugin_pin_status = lambda pid: {"state": "mismatch" if pid == "gamma" else "ok"}
 
         def load_manifest(pid):
             if pid not in man:
                 raise ValueError("broken manifest")
             return dict(man[pid], id=pid, api=1, alerts=True)
-        A._plugin_load_manifest = load_manifest
-        A._plugin_load_config = lambda pid, m=None: {"enabled": pid != "beta"}
+        A._ph._plugin_load_manifest = load_manifest
+        A._ph._plugin_load_config = lambda pid, m=None: {"enabled": pid != "beta"}
         dispatched = []
         A._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []
 
@@ -468,7 +468,7 @@ def t_silence_api():
         T.SILENCE_FILE = os.path.join(s, "alert-silences.json")
         with open(A.ALERT_CONFIG_FILE, "w") as f:
             json.dump(OLD_ALERTS, f)
-        A._plugin_ids = lambda: []
+        A._ph._plugin_ids = lambda: []
         A._ALERT_REGISTRY.update(at=0.0, reg=None, index=None)
         dispatched = []
         A._dispatch_alert = lambda cfg, inc, tr, force=False, priority=None: dispatched.append((inc["key"], tr)) or []

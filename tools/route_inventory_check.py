@@ -654,6 +654,8 @@ MUTANTS = (
      '"wan_shaped": wan_cake', '"wan_shapd": wan_cake'),
     ("a route dropped from the GET dispatch", "/api/sqm", "api_server.py",
      '        elif path == "/api/sqm":', '        elif path == "/api/sqm-gone":'),
+    ("plugin host: the pin check lacks an import (fixture plugins)", "/api/plugins", "plugin_host.py",
+     "import hmac\n", "\n"),
 )
 
 

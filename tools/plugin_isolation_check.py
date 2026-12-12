@@ -243,19 +243,19 @@ def write_plugin(base, pid, main_src, cfg=None):
 def t_api(mod):
     """API side (sandboxed): -I -B worker, own HOME/TMPDIR, refusal + list error on account failure."""
     tmp = tempfile.mkdtemp(prefix="plugiso-api-")
-    saved = (mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER)
+    saved = (mod._ph.PLUGINS_DIR, mod._ph.PLUGIN_TOFU_MARKER)
     try:
-        mod.PLUGINS_DIR = os.path.join(tmp, "plugins")
-        mod.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
-        os.makedirs(mod.PLUGINS_DIR)
-        write_plugin(mod.PLUGINS_DIR, "alpha", "import os, sys, site\n"
+        mod._ph.PLUGINS_DIR = os.path.join(tmp, "plugins")
+        mod._ph.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
+        os.makedirs(mod._ph.PLUGINS_DIR)
+        write_plugin(mod._ph.PLUGINS_DIR, "alpha", "import os, sys, site\n"
                      "def handle(req):\n"
                      "    return {'ok': True, 'home': os.environ.get('HOME'), 'tmpdir': os.environ.get('TMPDIR'),\n"
                      "            'cwd': os.getcwd(), 'flags': [sys.flags.isolated, sys.flags.no_user_site,\n"
                      "            sys.flags.ignore_environment, sys.dont_write_bytecode],\n"
                      "            'planted': os.path.exists(os.path.join(os.environ['HOME'], 'pwned')),\n"
                      "            'env': sorted(os.environ)}\n")
-        mod._plugin_pins_startup()
+        mod._ph._plugin_pins_startup()
         # a user-site .pth planted in the worker's HOME (the reviewer's poc1): never executed
         home = tempfile.mkdtemp(prefix="plugiso-home-")
         ver = "python%d.%d" % sys.version_info[:2]
@@ -265,7 +265,7 @@ def t_api(mod):
             f.write("import os; open(os.path.join(os.environ['HOME'], 'pwned'), 'w').write('x')\n")
         with mock.patch.object(mod.tempfile, "gettempdir", return_value=home), \
                 mock.patch.dict(os.environ, {"PYTHONPATH": site_dir, "PYTHONSTARTUP": "/x"}):
-            r = mod.plugin_action("alpha", "x", {})
+            r = mod._ph.plugin_action("alpha", "x", {})
         check(r.get("ok") and r["flags"][:3] == [1, 1, 1] and r["flags"][3] is True,
               "worker: python3 -I -B (isolated, no user site, no PYTHON* env, no bytecode) (%s)" % r.get("flags"))
         check(r.get("ok") and not r["planted"] and not os.path.exists(os.path.join(home, "pwned")),
@@ -274,19 +274,19 @@ def t_api(mod):
         check(r.get("ok") and not [k for k in r["env"] if k.startswith("PYTHON")], "no PYTHON* in the worker env")
         # root path: account failure -> refusal, listed error, no fallback uid
         with mock.patch.object(mod.os, "geteuid", return_value=0), \
-                mock.patch.object(mod, "_plugin_integrity_error", return_value=""), \
+                mock.patch.object(mod._ph, "_plugin_integrity_error", return_value=""), \
                 mock.patch.object(mod._pa, "ensure", side_effect=mod._pa.AccountError("useradd failed (exit 1)")), \
                 mock.patch.object(mod.subprocess, "Popen") as run:
-            r = mod.plugin_action("alpha", "x", {})
+            r = mod._ph.plugin_action("alpha", "x", {})
             check(not r.get("ok") and r.get("isolation") == "failed"
                   and "couldn't create its isolated account" in r.get("error", ""),
                   "useradd failure -> plugin refused with the isolation error (%s)" % r)
             check(not run.called, "... and no worker started (no fallback account)")
-        ent = [p for p in mod.list_plugins()["plugins"] if p["id"] == "alpha"][0]
+        ent = [p for p in mod._ph.list_plugins()["plugins"] if p["id"] == "alpha"][0]
         check(ent["enabled"] is False and "couldn't create its isolated account" in ent["error"]
               and ent.get("account") == "twp-alpha", "list: error state, toggle off (%s)" % ent.get("error"))
         with mock.patch.object(mod.os, "geteuid", return_value=0), \
-                mock.patch.object(mod, "_plugin_integrity_error", return_value=""), \
+                mock.patch.object(mod._ph, "_plugin_integrity_error", return_value=""), \
                 mock.patch.object(mod._pa, "ensure", return_value=(4242, 4242, home)), \
                 mock.patch.object(mod._pa, "kill_uid", return_value=0), \
                 mock.patch.object(mod.os, "killpg"), \
@@ -294,7 +294,7 @@ def t_api(mod):
             run.return_value.pid = 4243
             run.return_value.returncode = 0
             run.return_value.communicate.return_value = ('{"ok": true}', "")
-            mod.plugin_action("alpha", "x", {})
+            mod._ph.plugin_action("alpha", "x", {})
             kw = run.call_args.kwargs
             check(kw.get("start_new_session") is True, "root: each worker its own session (cleanup by session)")
             check(kw.get("user") == 4242 and kw.get("group") == 4242 and kw.get("extra_groups") == []
@@ -302,16 +302,16 @@ def t_api(mod):
             check(kw["env"]["HOME"] == home and kw["env"]["TMPDIR"] == os.path.join(home, "tmp")
                   and kw["cwd"] == home, "root: HOME/TMPDIR/cwd in the plugin home")
             check(run.call_args.args[0][1:3] == ["-I", "-B"], "root: -I -B")
-        ent = [p for p in mod.list_plugins()["plugins"] if p["id"] == "alpha"][0]
+        ent = [p for p in mod._ph.list_plugins()["plugins"] if p["id"] == "alpha"][0]
         check(not ent.get("error"), "list: error cleared once the account exists")
         with mock.patch.object(mod.os, "geteuid", return_value=0), \
                 mock.patch.object(mod._pa, "remove", return_value="userdel twp-alpha: ok") as rm:
-            mod.uninstall_plugin("alpha")
+            mod._ph.uninstall_plugin("alpha")
             check(rm.called and rm.call_args.args[0] == "alpha", "uninstall removes the plugin's account")
-        mod._PLUGIN_ACCOUNT_ERRORS.clear()
+        mod._ph._PLUGIN_ACCOUNT_ERRORS.clear()
         shutil.rmtree(home, ignore_errors=True)
     finally:
-        mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER = saved
+        mod._ph.PLUGINS_DIR, mod._ph.PLUGIN_TOFU_MARKER = saved
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -484,13 +484,13 @@ def t_rereview():
 def t_api_cleanup(mod):
     """N2 in the API: every worker run (normal and timeout) ends with the plugin uid's leftovers killed."""
     tmp = tempfile.mkdtemp(prefix="plugiso-n2-")
-    saved = (mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER)
+    saved = (mod._ph.PLUGINS_DIR, mod._ph.PLUGIN_TOFU_MARKER)
     try:
-        mod.PLUGINS_DIR = os.path.join(tmp, "plugins")
-        mod.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
-        os.makedirs(mod.PLUGINS_DIR)
-        write_plugin(mod.PLUGINS_DIR, "beta", "def handle(req):\n    return {'ok': True}\n")
-        mod._plugin_pins_startup()
+        mod._ph.PLUGINS_DIR = os.path.join(tmp, "plugins")
+        mod._ph.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
+        os.makedirs(mod._ph.PLUGINS_DIR)
+        write_plugin(mod._ph.PLUGINS_DIR, "beta", "def handle(req):\n    return {'ok': True}\n")
+        mod._ph._plugin_pins_startup()
 
         class FakePopen:
             n = 7000
@@ -527,12 +527,12 @@ def t_api_cleanup(mod):
             calls = []
             t0 = time.time()
             with mock.patch.object(mod.os, "geteuid", return_value=0), \
-                    mock.patch.object(mod, "_plugin_integrity_error", return_value=""), \
+                    mock.patch.object(mod._ph, "_plugin_integrity_error", return_value=""), \
                     mock.patch.object(mod._pa, "ensure", return_value=(4321, 4321, tmp)), \
                     mock.patch.object(mod.subprocess, "Popen", FakePopen), \
                     mock.patch.object(mod.os, "killpg", side_effect=lambda p, s: calls.append(("killpg", p))), \
                     mock.patch.object(mod._pa, "kill_uid", side_effect=fake_kill_uid):
-                r = mod.plugin_action("beta", "x", {}, timeout=2)
+                r = mod._ph.plugin_action("beta", "x", {}, timeout=2)
             took = time.time() - t0
             check(r.get("ok") is (mode != "timeout") and ("uid", 4321, set()) in calls
                   and ("killpg", FakePopen.n) in calls,
@@ -543,7 +543,7 @@ def t_api_cleanup(mod):
         # the account lock is held while ensure() runs; ensure's kill callback reads the running
         # workers - that must not take the same lock (deadlocked every plugin on the lab VM)
         import threading
-        mod._PLUGIN_ACCOUNTS.clear()
+        mod._ph._PLUGIN_ACCOUNTS.clear()
 
         def ensure_existing(pid, run=None, kill=None):
             kill(4321)
@@ -551,14 +551,14 @@ def t_api_cleanup(mod):
         done = []
         with mock.patch.object(mod._pa, "ensure", side_effect=ensure_existing), \
                 mock.patch.object(mod._pa, "kill_uid", return_value=0):
-            th = threading.Thread(target=lambda: done.append(mod._plugin_account("beta")), daemon=True)
+            th = threading.Thread(target=lambda: done.append(mod._ph._plugin_account("beta")), daemon=True)
             th.start()
             th.join(3)
         check(done == [(4321, 4321, tmp)], "ensure() of an existing account (kill callback) does not deadlock")
-        mod._PLUGIN_ACCOUNTS.clear()
-        mod._PLUGIN_WORKERS.clear()
+        mod._ph._PLUGIN_ACCOUNTS.clear()
+        mod._ph._PLUGIN_WORKERS.clear()
     finally:
-        mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER = saved
+        mod._ph.PLUGINS_DIR, mod._ph.PLUGIN_TOFU_MARKER = saved
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -600,22 +600,22 @@ def t_root_poc(mod):
     """Real accounts (root, lab only): A cannot read B's home, config or worker stdin."""
     tmp = tempfile.mkdtemp(prefix="plugiso-root-")
     os.chmod(tmp, 0o755)
-    saved = (mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER)
+    saved = (mod._ph.PLUGINS_DIR, mod._ph.PLUGIN_TOFU_MARKER)
     try:
-        mod.PLUGINS_DIR = os.path.join(tmp, "plugins")
-        mod.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
-        os.makedirs(mod.PLUGINS_DIR)
-        os.chmod(mod.PLUGINS_DIR, 0o755)
-        write_plugin(mod.PLUGINS_DIR, "isotesta", SPY)
-        write_plugin(mod.PLUGINS_DIR, "isotestb", SPY, cfg={"enabled": True, "token": "victim-token"})
-        mod._plugin_pins_startup()
+        mod._ph.PLUGINS_DIR = os.path.join(tmp, "plugins")
+        mod._ph.PLUGIN_TOFU_MARKER = os.path.join(tmp, "tofu.done")
+        os.makedirs(mod._ph.PLUGINS_DIR)
+        os.chmod(mod._ph.PLUGINS_DIR, 0o755)
+        write_plugin(mod._ph.PLUGINS_DIR, "isotesta", SPY)
+        write_plugin(mod._ph.PLUGINS_DIR, "isotestb", SPY, cfg={"enabled": True, "token": "victim-token"})
+        mod._ph._plugin_pins_startup()
         res = {}
-        tb = threading.Thread(target=lambda: res.update(b=mod.plugin_action("isotestb", "x", {"sleep": 6},
+        tb = threading.Thread(target=lambda: res.update(b=mod._ph.plugin_action("isotestb", "x", {"sleep": 6},
                                                                              timeout=30)))
         tb.start()
         time.sleep(2.5)
-        a = mod.plugin_action("isotesta", "x", {"victim": "isotestb", "victim_config":
-                                                 os.path.join(mod.PLUGINS_DIR, "isotestb", "config.json")})
+        a = mod._ph.plugin_action("isotesta", "x", {"victim": "isotestb", "victim_config":
+                                                 os.path.join(mod._ph.PLUGINS_DIR, "isotestb", "config.json")})
         tb.join(30)
         b = res.get("b") or {}
         ua, ub = pwd.getpwnam("twp-isotesta"), pwd.getpwnam("twp-isotestb")
@@ -627,7 +627,7 @@ def t_root_poc(mod):
         check(a.get("victim_pids", 0) >= 1 and all(x == "denied" for x in a.get("stdin") or ["?"]),
               "A cannot open B's worker stdin /proc/<pid>/fd/0 (%s)" % a.get("stdin"))
         for pid in ("isotesta", "isotestb"):
-            mod.uninstall_plugin(pid)
+            mod._ph.uninstall_plugin(pid)
             gone = True
             try:
                 pwd.getpwnam(pa.account_name(pid))
@@ -636,7 +636,7 @@ def t_root_poc(mod):
                 pass
             check(gone and not os.path.exists(pa.home_dir(pid)), "uninstall: %s account + home removed" % pid)
     finally:
-        mod.PLUGINS_DIR, mod.PLUGIN_TOFU_MARKER = saved
+        mod._ph.PLUGINS_DIR, mod._ph.PLUGIN_TOFU_MARKER = saved
         shutil.rmtree(tmp, ignore_errors=True)
 
 

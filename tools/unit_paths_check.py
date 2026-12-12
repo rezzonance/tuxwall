@@ -125,7 +125,7 @@ WRITES = [
     ("api dmz.json", "api:DMZ_PERSIST"),
     ("api vlans.json", "api:VLAN_PERSIST_FILE"),
     ("api VLAN netplan file", "/etc/netplan/99-tuxwall-vlans.yaml"),
-    ("api plugins (install/update/remove/config)", "dir:api:PLUGINS_DIR"),
+    ("api plugins (install/update/remove/config)", "dir:plugin_host.PLUGINS_DIR"),
     ("api incidents.json", "api:INCIDENTS_FILE"),
     ("api alerts.json", "api:ALERT_CONFIG_FILE"),
     ("api _ensure_service_reload (legacy unit rewrite)", "api:TUXWALL_SERVICE_FILE"),

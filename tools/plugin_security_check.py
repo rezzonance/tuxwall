@@ -109,12 +109,12 @@ URL = "https://github.com/rezzonance/tuxwall/tree/main/plugins/demo-plugin"
 
 def setup():
     tmp = tempfile.mkdtemp(prefix="plugin-sec-")
-    mod.PLUGINS_DIR = os.path.join(tmp, "plugins")
-    mod.PLUGIN_TOFU_MARKER = os.path.join(tmp, "plugin-pins-tofu.done")
-    mod._plugin_http_get = fake_get
-    mod._PLUGIN_PIN_CACHE.clear()
-    mod._PLUGIN_INCIDENTS_CACHE.clear()
-    mod._plugin_lease_names = lambda: {}
+    mod._ph.PLUGINS_DIR = os.path.join(tmp, "plugins")
+    mod._ph.PLUGIN_TOFU_MARKER = os.path.join(tmp, "plugin-pins-tofu.done")
+    mod._ph._plugin_http_get = fake_get
+    mod._ph._PLUGIN_PIN_CACHE.clear()
+    mod._ph._PLUGIN_INCIDENTS_CACHE.clear()
+    mod._ph._plugin_lease_names = lambda: {}
     GH.update(head=SHA1, zips={SHA1: make_zip(SHA1, MAIN_V1)}, calls=[])
     return tmp
 
@@ -122,9 +122,9 @@ def setup():
 def t_install_perms_and_pin():
     tmp = setup()
     try:
-        res = mod.install_plugin_from_github({"url": URL}, "admin1")
+        res = mod._ph.install_plugin_from_github({"url": URL}, "admin1")
         check(res.get("ok") and not res.get("updated"), "fresh install ok (%r)" % res)
-        pdir = os.path.join(mod.PLUGINS_DIR, "demo")
+        pdir = os.path.join(mod._ph.PLUGINS_DIR, "demo")
         check(any("/commits/main" in u for u in GH["calls"]), "branch resolved to a commit via the API")
         check(any(u.endswith("/zip/" + SHA1) for u in GH["calls"]), "archive downloaded by commit SHA")
         check(not any("refs/heads" in u for u in GH["calls"]), "never downloads a branch head")
@@ -138,22 +138,22 @@ def t_install_perms_and_pin():
         check(pin.get("content_sha256") == mod._plugin_content_hash(pdir), "pin = content hash of the code")
         check(res["plugin"]["commit"] == SHA1 and res["plugin"]["content_sha256"] == pin["content_sha256"],
               "install answer carries commit + hash")
-        check(not [d for d in os.listdir(mod.PLUGINS_DIR) if d.startswith(".")], "no staging dir left")
+        check(not [d for d in os.listdir(mod._ph.PLUGINS_DIR) if d.startswith(".")], "no staging dir left")
         # config save: 0600, atomic, pin unaffected
-        mod._plugin_save_config("demo", {"config": {"token": "s3cret", "host": "10.0.0.2"}})
+        mod._ph._plugin_save_config("demo", {"config": {"token": "s3cret", "host": "10.0.0.2"}})
         check(mode(pdir + "/config.json") == 0o600, "config.json 0600 after config save")
         check(not [f for f in os.listdir(pdir) if f.endswith(".tmp")], "no temp file left after config save")
-        mod._plugin_save_config("demo", {"enabled": False})
+        mod._ph._plugin_save_config("demo", {"enabled": False})
         check(mode(pdir + "/config.json") == 0o600, "config.json 0600 after enable/disable")
-        mod._plugin_save_config("demo", {"enabled": True})
-        check(mod._plugin_pin_status("demo")["state"] == "ok", "config changes do not break the pin")
+        mod._ph._plugin_save_config("demo", {"enabled": True})
+        check(mod._ph._plugin_pin_status("demo")["state"] == "ok", "config changes do not break the pin")
         # worker gets the config over stdin and runs
-        out = mod.plugin_action("demo", "overview", {})
+        out = mod._ph.plugin_action("demo", "overview", {})
         check(out.get("ok") and out.get("token") == "s3cret" and out.get("action") == "overview",
               "worker runs with config from stdin (%r)" % out)
-        lst = mod.list_plugins()["plugins"][0]
+        lst = mod._ph.list_plugins()["plugins"][0]
         check(lst["pin"]["state"] == "ok" and lst["error"] == "" and lst["enabled"], "list shows pinned ok")
-        check(mod.plugin_asset_path("demo", "plugin.js").endswith("web/plugin.js"), "assets served when pinned")
+        check(mod._ph.plugin_asset_path("demo", "plugin.js").endswith("web/plugin.js"), "assets served when pinned")
     finally:
         shutil.rmtree(tmp)
 
@@ -161,30 +161,30 @@ def t_install_perms_and_pin():
 def t_update_flow():
     tmp = setup()
     try:
-        mod.install_plugin_from_github({"url": URL})
-        pdir = os.path.join(mod.PLUGINS_DIR, "demo")
-        mod._plugin_save_config("demo", {"config": {"token": "keep-me"}})
+        mod._ph.install_plugin_from_github({"url": URL})
+        pdir = os.path.join(mod._ph.PLUGINS_DIR, "demo")
+        mod._ph._plugin_save_config("demo", {"config": {"token": "keep-me"}})
         os.chmod(pdir + "/config.json", 0o644)     # as written by 3.3.2
         before = open(pdir + "/main.py").read()
         old_pin = json.load(open(pdir + "/.provenance.json"))
         GH["head"] = SHA2
         GH["zips"][SHA2] = make_zip(SHA2, MAIN_V2, "1.1.0", {"web/new.css": "a{}"})
-        prev = mod.install_plugin_from_github({"url": URL})
+        prev = mod._ph.install_plugin_from_github({"url": URL})
         check(prev.get("confirm_required") is True, "update without confirmation is a preview")
         check(prev["new"]["commit"] == SHA2 and prev["current"]["commit"] == SHA1, "preview: old/new commit")
         check(prev["current"]["content_sha256"] == old_pin["content_sha256"], "preview: current hash")
         check(prev["changes"]["changed"] == ["main.py", "plugin.json"] and prev["changes"]["added"] == ["web/new.css"],
               "preview: diff summary (%r)" % prev["changes"])
         check(open(pdir + "/main.py").read() == before, "preview changes nothing on disk")
-        check(not [d for d in os.listdir(mod.PLUGINS_DIR) if d.startswith(".")], "preview leaves no staging dir")
+        check(not [d for d in os.listdir(mod._ph.PLUGINS_DIR) if d.startswith(".")], "preview leaves no staging dir")
         try:
-            mod.install_plugin_from_github({"url": URL, "commit": SHA2, "confirm_sha256": "0" * 64})
+            mod._ph.install_plugin_from_github({"url": URL, "commit": SHA2, "confirm_sha256": "0" * 64})
             check(False, "wrong confirmation refused")
         except ValueError:
             check(open(pdir + "/main.py").read() == before, "wrong confirmation refused, nothing changed")
         # upstream moved again between preview and confirm: confirmed commit is installed
         GH["head"] = "3" * 40
-        res = mod.install_plugin_from_github({"url": URL, "commit": prev["new"]["commit"],
+        res = mod._ph.install_plugin_from_github({"url": URL, "commit": prev["new"]["commit"],
                                               "confirm_sha256": prev["new"]["content_sha256"]})
         check(res.get("ok") and res.get("updated"), "confirmed update installed (%r)" % res)
         pin = json.load(open(pdir + "/.provenance.json"))
@@ -194,8 +194,8 @@ def t_update_flow():
         check(json.load(open(pdir + "/config.json")).get("token") == "keep-me", "config kept over the update")
         check(mode(pdir + "/config.json") == 0o600, "config.json 0600 after update (was 0644)")
         check(mode(pdir + "/.provenance.json") == 0o600 and mode(pdir + "/main.py") == 0o644, "perms after update")
-        check(not [d for d in os.listdir(mod.PLUGINS_DIR) if d.startswith(".")], "no .old/.staging dir left")
-        check(mod._plugin_pin_status("demo")["state"] == "ok", "updated plugin verifies")
+        check(not [d for d in os.listdir(mod._ph.PLUGINS_DIR) if d.startswith(".")], "no .old/.staging dir left")
+        check(mod._ph._plugin_pin_status("demo")["state"] == "ok", "updated plugin verifies")
     finally:
         shutil.rmtree(tmp)
 
@@ -203,64 +203,64 @@ def t_update_flow():
 def t_tamper_and_repin():
     tmp = setup()
     try:
-        mod.install_plugin_from_github({"url": URL})
-        pdir = os.path.join(mod.PLUGINS_DIR, "demo")
-        mod.plugin_action("demo", "overview", {})
+        mod._ph.install_plugin_from_github({"url": URL})
+        pdir = os.path.join(mod._ph.PLUGINS_DIR, "demo")
+        mod._ph.plugin_action("demo", "overview", {})
         with open(pdir + "/main.py", "a") as f:
             f.write("\nimport os  # injected\n")
-        out = mod.plugin_action("demo", "overview", {})
+        out = mod._ph.plugin_action("demo", "overview", {})
         check(out.get("ok") is False and out.get("integrity") == "refused" and "changed since it was pinned"
               in out.get("error", ""), "tampered main.py: worker refused (%r)" % out)
-        lst = mod.list_plugins()["plugins"][0]
+        lst = mod._ph.list_plugins()["plugins"][0]
         check(lst["enabled"] is False and "refused" in lst["error"] and lst["pin"]["state"] == "mismatch",
               "tampered: list shows the refusal, plugin not loaded")
         try:
-            mod.plugin_asset_path("demo", "plugin.js")
+            mod._ph.plugin_asset_path("demo", "plugin.js")
             check(False, "tampered: assets refused")
         except ValueError:
             check(True, "tampered: assets refused")
-        inc = mod._plugin_incident_conditions()
+        inc = mod._ph._plugin_incident_conditions()
         check(inc.get("plugin:demo:integrity", ("",))[0] == "critical", "tampered: critical incident (%r)" % inc)
         # tampered web asset too
         with open(pdir + "/main.py", "w") as f:
             f.write(MAIN_V1)
-        check(mod._plugin_pin_status("demo")["state"] == "ok", "restored file verifies again")
+        check(mod._ph._plugin_pin_status("demo")["state"] == "ok", "restored file verifies again")
         with open(pdir + "/web/plugin.js", "a") as f:
             f.write("fetch('/x')")
-        check(mod._plugin_pin_status("demo")["state"] == "mismatch", "tampered web asset detected")
+        check(mod._ph._plugin_pin_status("demo")["state"] == "mismatch", "tampered web asset detected")
         # admin re-pin: preview, stale confirm refused, exact confirm pins
-        q = mod.plugin_repin("demo", {}, "admin1")
+        q = mod._ph.plugin_repin("demo", {}, "admin1")
         check(q.get("confirm_required") and q["content_sha256"] == mod._plugin_content_hash(pdir), "re-pin preview")
         try:
-            mod.plugin_repin("demo", {"confirm_sha256": "f" * 64})
+            mod._ph.plugin_repin("demo", {"confirm_sha256": "f" * 64})
             check(False, "re-pin with a stale hash refused")
         except ValueError:
             check(True, "re-pin with a stale hash refused")
-        r = mod.plugin_repin("demo", {"confirm_sha256": q["content_sha256"]}, "admin1")
+        r = mod._ph.plugin_repin("demo", {"confirm_sha256": q["content_sha256"]}, "admin1")
         pin = json.load(open(pdir + "/.provenance.json"))
         check(r.get("ok") and pin.get("pinned_by") == "admin" and pin.get("local_changes") and pin["commit"] == SHA1,
               "re-pinned (commit kept, marked local changes)")
-        check(mod.plugin_action("demo", "x", {}).get("ok") is True, "re-pinned plugin runs")
+        check(mod._ph.plugin_action("demo", "x", {}).get("ok") is True, "re-pinned plugin runs")
         check(mode(pdir + "/.provenance.json") == 0o600, "re-pin keeps the pin file 0600")
         # group-writable file / symlink: unsafe, never pinned
         os.chmod(pdir + "/main.py", 0o664)
-        check(mod._plugin_pin_status("demo")["state"] == "unsafe", "group-writable file -> unsafe")
-        check(mod.plugin_action("demo", "x", {}).get("ok") is False, "unsafe: worker refused")
+        check(mod._ph._plugin_pin_status("demo")["state"] == "unsafe", "group-writable file -> unsafe")
+        check(mod._ph.plugin_action("demo", "x", {}).get("ok") is False, "unsafe: worker refused")
         try:
-            mod.plugin_repin("demo", {})
+            mod._ph.plugin_repin("demo", {})
             check(False, "unsafe tree cannot be re-pinned")
         except ValueError:
             check(True, "unsafe tree cannot be re-pinned")
         os.chmod(pdir + "/main.py", 0o644)
         os.symlink("/etc/passwd", pdir + "/web/link.js")
-        check(mod._plugin_pin_status("demo")["state"] == "unsafe", "symlink -> unsafe")
+        check(mod._ph._plugin_pin_status("demo")["state"] == "unsafe", "symlink -> unsafe")
         os.unlink(pdir + "/web/link.js")
-        check(mod._plugin_pin_status("demo")["state"] == "ok", "clean again")
+        check(mod._ph._plugin_pin_status("demo")["state"] == "ok", "clean again")
         # removed pin file -> unpinned
         os.unlink(pdir + "/.provenance.json")
-        check(mod._plugin_pin_status("demo")["state"] == "unpinned", "missing pin -> unpinned")
-        check(mod.plugin_action("demo", "x", {}).get("ok") is False, "unpinned: worker refused")
-        check(mod._plugin_incident_conditions().get("plugin:demo:integrity", ("",))[0] == "warning",
+        check(mod._ph._plugin_pin_status("demo")["state"] == "unpinned", "missing pin -> unpinned")
+        check(mod._ph.plugin_action("demo", "x", {}).get("ok") is False, "unpinned: worker refused")
+        check(mod._ph._plugin_incident_conditions().get("plugin:demo:integrity", ("",))[0] == "warning",
               "unpinned: warning incident")
     finally:
         shutil.rmtree(tmp)
@@ -282,40 +282,40 @@ def write_plugin(pdir, main_src=MAIN_V1, cfg=None):
 def t_tofu_and_v1():
     tmp = setup()
     try:
-        pdir = os.path.join(mod.PLUGINS_DIR, "demo")
+        pdir = os.path.join(mod._ph.PLUGINS_DIR, "demo")
         write_plugin(pdir, cfg={"token": "t"})      # pre-3.3.3 install: 0644 config, no pin
         check(mode(pdir + "/config.json") == 0o644, "fixture: legacy 0644 config")
-        mod._plugin_pins_startup()
+        mod._ph._plugin_pins_startup()
         check(mode(pdir + "/config.json") == 0o600, "startup: legacy config.json -> 0600")
         pin = json.load(open(pdir + "/.provenance.json"))
         check(pin.get("pinned_by") == "tofu" and pin["content_sha256"] == mod._plugin_content_hash(pdir),
               "startup: TOFU pin recorded")
-        check(os.path.exists(mod.PLUGIN_TOFU_MARKER) and "demo" in open(mod.PLUGIN_TOFU_MARKER).read(),
+        check(os.path.exists(mod._ph.PLUGIN_TOFU_MARKER) and "demo" in open(mod._ph.PLUGIN_TOFU_MARKER).read(),
               "TOFU marker written with the pinned ids")
-        check(mod.plugin_action("demo", "x", {}).get("ok") is True, "TOFU-pinned plugin runs")
+        check(mod._ph.plugin_action("demo", "x", {}).get("ok") is True, "TOFU-pinned plugin runs")
         # a plugin appearing after the first start is NOT trusted automatically
-        p2 = os.path.join(mod.PLUGINS_DIR, "late")
+        p2 = os.path.join(mod._ph.PLUGINS_DIR, "late")
         write_plugin(p2)
         json.dump(dict(MANIFEST, id="late"), open(p2 + "/plugin.json", "w"))
-        mod._plugin_pins_startup()
+        mod._ph._plugin_pins_startup()
         check(not os.path.exists(p2 + "/.provenance.json"), "after the marker: no TOFU for new plugins")
-        check(mod._plugin_pin_status("late")["state"] == "unpinned", "late plugin refused (unpinned)")
+        check(mod._ph._plugin_pin_status("late")["state"] == "unpinned", "late plugin refused (unpinned)")
         # v1 pin (3.3.0-3.3.2 install) -> re-recorded as v2 when it matches
         os.unlink(pdir + "/.provenance.json")
         v1 = mod._plugin_content_hash(pdir, 1)
-        mod._plugin_write_pin(pdir, {"content_sha256": v1, "source_url": URL, "version": "1.0.0"})
-        check(mod._plugin_pin_status("demo")["state"] == "ok", "v1 pin verifies")
-        mod._plugin_pins_startup()
+        mod._ph._plugin_write_pin(pdir, {"content_sha256": v1, "source_url": URL, "version": "1.0.0"})
+        check(mod._ph._plugin_pin_status("demo")["state"] == "ok", "v1 pin verifies")
+        mod._ph._plugin_pins_startup()
         pin = json.load(open(pdir + "/.provenance.json"))
         check(pin.get("hash_v") == 2 and pin.get("content_sha256_v1") == v1
               and pin["content_sha256"] == mod._plugin_content_hash(pdir), "v1 pin re-recorded in v2")
         # TOFU never pins an unsafe tree
         tmp2 = setup()
         try:
-            p3 = os.path.join(mod.PLUGINS_DIR, "demo")
+            p3 = os.path.join(mod._ph.PLUGINS_DIR, "demo")
             write_plugin(p3)
             os.chmod(p3 + "/main.py", 0o666)
-            mod._plugin_pins_startup()
+            mod._ph._plugin_pins_startup()
             check(not os.path.exists(p3 + "/.provenance.json"), "TOFU skips a world-writable plugin")
         finally:
             shutil.rmtree(tmp2)
@@ -344,12 +344,12 @@ def t_hash_and_worker():
         shutil.rmtree(tmp)
     for name, secret in (("config.json", True), (".provenance.json", True), ("api-secret.txt", True),
                          ("secrets.py", False), ("main.py", False), ("plugin.json", False)):
-        check(mod._plugin_secret_name(name) is secret, "secret file classification: %s" % name)
-    src = inspect.getsource(mod.plugin_action)
+        check(mod._ph._plugin_secret_name(name) is secret, "secret file classification: %s" % name)
+    src = inspect.getsource(mod._ph.plugin_action)
     check("preexec_fn=" not in src, "plugin worker: no preexec_fn")
     check('"extra_groups": []' in src and "umask=0o077" in src and '"user": uid' in src,
           "plugin worker: subprocess user/group/extra_groups/umask")
-    check("RLIMIT_CORE" in mod.PLUGIN_WORKER_CODE, "plugin worker: no core dumps")
+    check("RLIMIT_CORE" in mod._ph.PLUGIN_WORKER_CODE, "plugin worker: no core dumps")
 
 
 STUB_MAIN = '''
@@ -373,7 +373,7 @@ def handle(req):
 
 
 def make_stub(pid, mode, marker, extra=None):
-    pdir = os.path.join(mod.PLUGINS_DIR, pid)
+    pdir = os.path.join(mod._ph.PLUGINS_DIR, pid)
     os.makedirs(pdir, mode=0o755)
     with open(pdir + "/plugin.json", "w") as f:
         json.dump(dict({"id": pid, "name": "Stub " + pid, "version": "1.0.0", "api": 1, "alerts": True,
@@ -383,13 +383,13 @@ def make_stub(pid, mode, marker, extra=None):
     for name in ("plugin.json", "main.py"):
         os.chmod(os.path.join(pdir, name), 0o644)
     set_stub_mode(pid, mode, marker)
-    mod._plugin_write_pin(pdir, {"content_sha256": mod._plugin_content_hash(pdir), "hash_v": 2,
+    mod._ph._plugin_write_pin(pdir, {"content_sha256": mod._plugin_content_hash(pdir), "hash_v": 2,
                                  "commit": "0" * 40, "pinned_by": "test"})
     return pdir
 
 
 def set_stub_mode(pid, mode, marker):
-    path = os.path.join(mod.PLUGINS_DIR, pid, "config.json")
+    path = os.path.join(mod._ph.PLUGINS_DIR, pid, "config.json")
     with open(path, "w") as f:
         json.dump({"mode": mode, "marker": marker}, f)
     os.chmod(path, 0o600)
@@ -408,22 +408,22 @@ def t_plugin_incidents():
     import threading
     import time
     tmp = setup()
-    saved = (mod.INCIDENTS_FILE, mod._notify_async, mod.PLUGIN_INCIDENT_TIMEOUT)
+    saved = (mod.INCIDENTS_FILE, mod._notify_async, mod._ph.PLUGIN_INCIDENT_TIMEOUT)
     pushes = []
     try:
         mod.INCIDENTS_FILE = os.path.join(tmp, "incidents.json")
         mod._notify_async = lambda inc, event, **kw: pushes.append((event, inc["key"]))
-        mod.PLUGIN_INCIDENT_TIMEOUT = 2
-        os.makedirs(mod.PLUGINS_DIR)
+        mod._ph.PLUGIN_INCIDENT_TIMEOUT = 2
+        os.makedirs(mod._ph.PLUGINS_DIR)
         ma, mb = os.path.join(tmp, "alpha.runs"), os.path.join(tmp, "beta.runs")
         make_stub("alpha", "", ma)
         make_stub("beta", "raise", mb)
-        mod._PLUGIN_INCIDENTS_RUNNING.clear()
+        mod._ph._PLUGIN_INCIDENTS_RUNNING.clear()
 
         src = inspect.getsource(mod._incident_conditions)
         check("_plugin_incident_conditions()" in src, "incident monitor calls the plugin checks again")
 
-        inc = mod._plugin_incident_conditions(wait=True)
+        inc = mod._ph._plugin_incident_conditions(wait=True)
         check(inc.get("plugin:alpha:ap-down:ap1") == ("critical", "AP down", "ap1 unreachable"),
               "plugin incident raised with its key/severity/title (%r)" % inc)
         check(inc.get("plugin:alpha:odd", ("",))[0] == "warning", "unknown severity -> warning")
@@ -438,15 +438,15 @@ def t_plugin_incidents():
 
         # cached for the TTL: no second worker run inside it
         n = runs(ma)
-        mod._plugin_incident_conditions(wait=True)
+        mod._ph._plugin_incident_conditions(wait=True)
         check(runs(ma) == n == 1, "result cached between checks (%d runs)" % runs(ma))
 
         # condition clears -> resolved
         set_stub_mode("alpha", "quiet", ma)
         set_stub_mode("beta", "quiet", mb)
         for pid in ("alpha", "beta"):
-            mod._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
-        inc = mod._plugin_incident_conditions(wait=True)
+            mod._ph._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
+        inc = mod._ph._plugin_incident_conditions(wait=True)
         _, resolved = mod._reconcile_incidents(inc)
         check({i["key"] for i in resolved} == {"plugin:alpha:ap-down:ap1", "plugin:alpha:odd",
                                                "plugin:beta:check-error"},
@@ -456,18 +456,18 @@ def t_plugin_incidents():
         set_stub_mode("alpha", "", ma)
         set_stub_mode("beta", "slow", mb)
         for pid in ("alpha", "beta"):
-            mod._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
+            mod._ph._PLUGIN_INCIDENTS_CACHE[pid]["at"] = 0
         t0 = time.time()
-        mod._plugin_incident_conditions()
+        mod._ph._plugin_incident_conditions()
         check(time.time() - t0 < 0.5, "monitor does not wait for plugin workers (%.2f s)" % (time.time() - t0))
         for _ in range(5):
-            mod._plugin_incident_conditions()
+            mod._ph._plugin_incident_conditions()
         live = [t for t in threading.enumerate() if t.name == "plugin-incidents-beta"]
         check(len(live) <= 1, "single in-flight check per plugin (%d threads)" % len(live))
         deadline = time.time() + 15
-        while "beta" in mod._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
+        while "beta" in mod._ph._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
             time.sleep(0.1)
-        inc = mod._plugin_incident_conditions()
+        inc = mod._ph._plugin_incident_conditions()
         check("timed out" in inc.get("plugin:beta:check-error", ("", "", ""))[2],
               "slow plugin times out -> check-error (%r)" % (inc.get("plugin:beta:check-error"),))
         check(inc.get("plugin:alpha:ap-down:ap1", ("",))[0] == "critical", "fast plugin unaffected by the slow one")
@@ -476,36 +476,36 @@ def t_plugin_incidents():
 
         # API restart: no cached result yet -> active plugin incidents are kept
         set_stub_mode("alpha", "slow", ma)
-        mod._PLUGIN_INCIDENTS_CACHE.clear()
-        inc = mod._plugin_incident_conditions()
+        mod._ph._PLUGIN_INCIDENTS_CACHE.clear()
+        inc = mod._ph._plugin_incident_conditions()
         check("plugin:alpha:ap-down:ap1" in inc, "pending first check keeps the active incident (no resolve/reopen)")
         _, resolved = mod._reconcile_incidents(inc)
         check(not [i for i in resolved if i["key"].startswith("plugin:alpha:")], "nothing resolved while pending")
         deadline = time.time() + 15
-        while mod._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
+        while mod._ph._PLUGIN_INCIDENTS_RUNNING and time.time() < deadline:
             time.sleep(0.1)
 
         # blocked plugin: never runs, integrity incident raised
         set_stub_mode("alpha", "", ma)
-        mod._PLUGIN_INCIDENTS_CACHE.clear()
-        with open(os.path.join(mod.PLUGINS_DIR, "alpha", "main.py"), "a") as f:
+        mod._ph._PLUGIN_INCIDENTS_CACHE.clear()
+        with open(os.path.join(mod._ph.PLUGINS_DIR, "alpha", "main.py"), "a") as f:
             f.write("\n# tampered\n")
         n = runs(ma)
-        inc = mod._plugin_incident_conditions(wait=True)
+        inc = mod._ph._plugin_incident_conditions(wait=True)
         check(inc.get("plugin:alpha:integrity", ("",))[0] == "critical", "blocked plugin: integrity incident")
         check(runs(ma) == n, "blocked plugin's worker never runs")
         check(not [k for k in inc if k.startswith("plugin:alpha:") and k != "plugin:alpha:integrity"],
               "blocked plugin contributes nothing else")
         # disabled plugin: nothing
         set_stub_mode("beta", "", mb)
-        with open(os.path.join(mod.PLUGINS_DIR, "beta", "config.json"), "w") as f:
+        with open(os.path.join(mod._ph.PLUGINS_DIR, "beta", "config.json"), "w") as f:
             json.dump({"enabled": False, "marker": mb}, f)
-        inc = mod._plugin_incident_conditions(wait=True)
+        inc = mod._ph._plugin_incident_conditions(wait=True)
         check(not [k for k in inc if k.startswith("plugin:beta:")], "disabled plugin raises nothing")
-        check(mod.plugin_action.__defaults__ == (20,), "interactive plugin actions keep the 20 s timeout")
+        check(mod._ph.plugin_action.__defaults__ == (20,), "interactive plugin actions keep the 20 s timeout")
     finally:
-        mod.INCIDENTS_FILE, mod._notify_async, mod.PLUGIN_INCIDENT_TIMEOUT = saved
-        mod._PLUGIN_INCIDENTS_CACHE.clear()
+        mod.INCIDENTS_FILE, mod._notify_async, mod._ph.PLUGIN_INCIDENT_TIMEOUT = saved
+        mod._ph._PLUGIN_INCIDENTS_CACHE.clear()
         shutil.rmtree(tmp)
 
 
@@ -561,15 +561,15 @@ def t_alert_type_registry():
     saved = (mod.ALERT_CONFIG_FILE,)
     try:
         mod.ALERT_CONFIG_FILE = os.path.join(tmp, "alerts.json")
-        os.makedirs(mod.PLUGINS_DIR)
+        os.makedirs(mod._ph.PLUGINS_DIR)
         decl = {"alert_types": [{"type": "ap-down", "title": "AP down", "severity": "critical"},
                                 {"type": "noisy", "title": "Noisy", "severity": "info", "default": "off"},
                                 {"type": "Bad", "title": "refused"}]}
         for pid in ("alpha", "beta", "gamma"):
             make_stub(pid, "", os.path.join(tmp, pid + ".runs"), extra=decl)
-        with open(os.path.join(mod.PLUGINS_DIR, "beta", "config.json"), "w") as f:
+        with open(os.path.join(mod._ph.PLUGINS_DIR, "beta", "config.json"), "w") as f:
             json.dump({"enabled": False}, f)
-        with open(os.path.join(mod.PLUGINS_DIR, "gamma", "main.py"), "a") as f:
+        with open(os.path.join(mod._ph.PLUGINS_DIR, "gamma", "main.py"), "a") as f:
             f.write("\n# tampered\n")
         reg, idx = mod._alert_registry(fresh=True)
         ids = {t["id"] for t in reg}
@@ -599,7 +599,7 @@ def t_alert_type_registry():
         code, _v = mod.save_alert_types({"modes": {"plugin:alpha:noisy": "push"}}, {"username": "boss"})
         check(code == 200 and mod._alert_mode_fn()("plugin:alpha:noisy") == "push", "requesting an opt-in type")
         # uninstall: types gone, the stored choice kept but inert
-        shutil.rmtree(os.path.join(mod.PLUGINS_DIR, "alpha"))
+        shutil.rmtree(os.path.join(mod._ph.PLUGINS_DIR, "alpha"))
         reg, idx = mod._alert_registry(fresh=True)
         check(not [t for t in reg if t["id"].startswith("plugin:alpha:")], "uninstalled plugin: types hidden")
         check(json.load(open(mod.ALERT_CONFIG_FILE)).get("types") == {"plugin:alpha:noisy": "push"},
