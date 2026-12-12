@@ -13,7 +13,13 @@ golden file, so routes that move into other modules keep being exercised) is
 requested over the real Handler (tools/api_harness.py) as no session, viewer
 and admin (POSTs: same Origin, body {}). Recorded per request: status, content
 type, the JSON shape (keys and value types, never values), the normalised
-"error" text and the commands/writes/connections the request attempted.
+"error" text, for error answers (4xx/5xx up to 400 bytes) the whole normalised
+JSON body, and the commands/writes/connections the request attempted.
+
+Near misses (near_miss_cases, added when recording): trailing slashes, query
+strings, the other method, bare / extended prefixes and gate prefixes, unknown
+paths per /api/<segment> and a few odd shapes - where a changed dispatch order
+(2.7 dispatch tables) would show although every route still answers.
 
 The run is hermetic, so the result is the same on every machine:
 - reads outside the repo, the scratch dir and Python's own files fail with
@@ -425,14 +431,14 @@ _VOLATILE = [
 ]
 
 
-def norm(text, scratch=None):
+def norm(text, scratch=None, limit=160):
     text = str(text)
     if scratch:
         text = text.replace(scratch, "<scratch>")
     text = text.replace(os.path.realpath(ROOT), "<repo>").replace(ROOT, "<repo>")
     for rx, rep in _VOLATILE:
         text = rx.sub(rep, text)
-    return text[:160]
+    return text[:limit]
 
 
 def record(r, scratch):
@@ -443,6 +449,10 @@ def record(r, scratch):
         out["shape"] = shape(r.json)
         if isinstance(r.json, dict) and isinstance(r.json.get("error"), str):
             out["error"] = norm(r.json["error"], scratch)
+        if isinstance(r.status, int) and r.status >= 400:
+            full = json.dumps(r.json, sort_keys=True)
+            if len(full) <= 400:          # error answers: the whole body, not only its shape
+                out["json"] = norm(full, scratch, limit=400)
     elif r.body:
         out["body"] = "%d bytes" % len(r.body) if r.content_type not in ("text/html", "text/plain") else \
             "text"
@@ -510,6 +520,65 @@ def run_child(mode, target, cases_file, out_file):
 
 # ── parent ──────────────────────────────────────────────────────────────────
 
+NEAR_MISS_TAG = "zz-inventory"
+# paths no route generator would produce: odd shapes around the dispatch (recorded with --record)
+NEAR_MISS_FIXED = (
+    ("GET", "/api"), ("GET", "/api/"), ("POST", "/api"), ("POST", "/api/"),
+    ("GET", "/api/status?"), ("GET", "/api/status?x=1&x=2"), ("GET", "//api/status"), ("GET", "/api//status"),
+    ("GET", "/API/status"), ("GET", "/api/status%2F"), ("POST", "/api/status?"), ("GET", "/" + NEAR_MISS_TAG),
+)
+
+
+def near_miss_cases(target):
+    """Requests next to the routes, where a changed dispatch order shows: for
+    every exact route its path with a trailing slash and with a query string,
+    and the same path with the other method (GET <-> POST) when that is no
+    route; for every prefix route / gate prefix the bare prefix, the prefix
+    plus an unknown tail and (prefixes without a trailing slash) the prefix
+    glued to more text; for every regex route its samples with a trailing
+    slash; an unknown path under every /api/<segment>; and NEAR_MISS_FIXED.
+    Generated from route discovery ONLY when recording (--record): afterwards
+    they are golden cases, so a later change of the discovery does not change
+    the set."""
+    sys.path.insert(0, HERE)
+    import route_discovery
+    d = route_discovery.discover(target)
+    routes = list(d.routes.values())
+    exact = {(r.method, r.value) for r in routes if r.kind == "exact"}
+    out = set(NEAR_MISS_FIXED)
+    segs = set()
+    for r in routes:
+        other = "POST" if r.method == "GET" else "GET"
+        if r.kind == "exact":
+            p = r.value
+            if not p.endswith("/"):
+                out.add((r.method, p + "/"))
+            out.add((r.method, p + "?" + NEAR_MISS_TAG + "=1"))
+            if (other, p) not in exact:
+                out.add((other, p))
+        elif r.kind == "prefix":
+            p = r.value
+            out.add((r.method, p.rstrip("/") or "/"))
+            out.add((r.method, p.rstrip("/") + "/" + NEAR_MISS_TAG))
+            if not p.endswith("/"):
+                out.add((r.method, p + "-" + NEAR_MISS_TAG))
+        else:
+            for p in r.paths():
+                if not p.endswith("/"):
+                    out.add((r.method, p + "/"))
+        parts = r.paths()[0].split("/") if r.paths() else []
+        if len(parts) > 2 and parts[1] == "api":
+            segs.add(parts[2])
+    for m, g in d.gates:
+        out.add((m, g.rstrip("/") + "/" + NEAR_MISS_TAG))
+        if not g.endswith("/"):
+            out.add((m, g + "-" + NEAR_MISS_TAG))
+    for seg in segs:
+        for m in ("GET", "POST"):
+            out.add((m, "/api/%s/%s-unknown" % (seg, NEAR_MISS_TAG)))
+    return out
+
+
 def discovered_cases(target):
     sys.path.insert(0, HERE)
     import route_discovery
@@ -563,7 +632,7 @@ def load_golden():
         return None
 
 
-def write_golden(results, cases):
+def write_golden(results, cases, near_miss=()):
     lines = ["{",
              ' "about": "tools/route_inventory_check.py: what every API route answers (hermetic run). A pure '
              'code move must not change this file; re-record with --record only for a reviewed behaviour change.",',
@@ -571,6 +640,10 @@ def write_golden(results, cases):
     sc = sorted(cases)
     for i, c in enumerate(sc):
         lines.append("  %s%s" % (json.dumps(list(c)), "," if i < len(sc) - 1 else ""))
+    lines += [" ],", ' "near_miss": [']
+    nm = sorted(near_miss)
+    for i, c in enumerate(nm):
+        lines.append("  %s%s" % (json.dumps(list(c)), "," if i < len(nm) - 1 else ""))
     lines += [" ],", ' "results": {']
     keys = sorted(results, key=sort_key)
     for i, k in enumerate(keys):
@@ -612,7 +685,7 @@ def describe_diff(old, new):
     if new is None:
         return ["missing from this run"]
     out = []
-    for f in ("status", "ctype", "error", "body"):
+    for f in ("status", "ctype", "error", "json", "body"):
         if old.get(f) != new.get(f):
             out.append("%s %r -> %r" % (f, old.get(f), new.get(f)))
     if old.get("shape") != new.get("shape"):
@@ -646,6 +719,22 @@ MUTANTS = (
     # (name, path prefix to run, file in www/includes, old, new): each must change the inventory.
     # The control (no edit) on the same subset must not.
     ("control: unmodified copy, same subset", "/api/sqm", "api_server.py", "", ""),
+    # near misses (2.7 dispatch table): only the requests next to the routes see these
+    ("near miss: GET ignores a trailing slash", "/api/status", "api_server.py",
+     '    def do_GET(self):\n        path = self.path.split("?")[0]\n',
+     '    def do_GET(self):\n        path = self.path.split("?")[0].rstrip("/") or "/"\n'),
+    ("near miss: an exact route also takes its trailing-slash twin", "/api/status", "api_server.py",
+     '        elif path == "/api/status":', '        elif path.rstrip("/") == "/api/status":'),
+    ("near miss: unknown GET answers 405 instead of 404", "/api/status", "api_server.py",
+     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
+     '            self._send(404, {"ok": False, "error": "Not found"})',
+     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
+     '            self._send(405, {"ok": False, "error": "Not found"})'),
+    ("near miss: the 404 body changes", "/api/status", "api_server.py",
+     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
+     '            self._send(404, {"ok": False, "error": "Not found"})',
+     '        elif path == "/health":\n            self._send(200, {"ok": True})\n        else:\n'
+     '            self._send(404, {"ok": None, "error": "Not found"})'),
     ("a helper a handler calls is gone (NameError after a move)", "/api/sqm", "sqm.py",
      "def sqm_ookla_state(", "def sqm_ookla_state_gone("),
     ("a moved module lacks an import it needs", "/api/sqm", "sqm.py",
@@ -774,6 +863,10 @@ def main():
     cases = set(disc) | set(EXTRA_CASES)
     if golden and not a.record:
         cases |= {tuple(c) for c in golden["cases"]}
+    near = set()
+    if a.record:
+        near = near_miss_cases(a.target) - set(disc) - set(EXTRA_CASES)
+        cases |= near
     results, slow, errors = run_modes(a.target, cases)
     for e in errors:
         print("ERROR", e)
@@ -788,7 +881,7 @@ def main():
             len(diffs), len(results), time.time() - t0))
         sys.exit(1 if diffs or errors2 else 0)
     if a.record:
-        write_golden(results, cases)
+        write_golden(results, cases, near)
         print("recorded %d requests (%d cases x %d roles x %d modes) to %s (%.1f s)" % (
             len(results), len(cases), len(ROLES), len(MODES), os.path.relpath(GOLDEN, ROOT), time.time() - t0))
         return
@@ -801,7 +894,7 @@ def main():
     for m, p in new_routes:
         print("NEW ROUTE %s %s: not in the golden file - check it, then --record" % (m, p))
     ok &= not new_routes
-    lost = sorted(gcases - disc - set(EXTRA_CASES))
+    lost = sorted(gcases - disc - set(EXTRA_CASES) - {tuple(c) for c in golden.get("near_miss", ())})
     if lost:
         print("info: %d recorded cases are no longer found by route discovery (moved out of api_server.py?); "
               "they are still requested: %s" % (len(lost), ", ".join("%s %s" % c for c in lost[:8])))
