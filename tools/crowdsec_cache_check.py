@@ -239,7 +239,10 @@ def t_panel_background_and_invalidation():
     FAKE.n = 320
     FAKE.gate.set()
     check(wait_for(lambda: not A._CROWDSEC_DEC_CACHE.refreshing), "decisions refresh finished")
-    check(A._CROWDSEC_PANEL_CACHE.read()[1], "new decisions mark the panel stale")
+    # on_update (which marks the panel stale) runs after `refreshing` is cleared, outside the lock: wait for it
+    # (checking right away failed ~1 in 3 runs on a loaded runner)
+    check(wait_for(lambda: A._CROWDSEC_PANEL_CACHE.peek()[1] == 0.0) and A._CROWDSEC_PANEL_CACHE.read()[1],
+          "new decisions mark the panel stale")
     check(wait_for(lambda: A.build_crowdsec()["active_count"] == 320), "panel picks up the new decisions")
 
     # interactive ban: hard - the next read waits for fresh data
