@@ -261,9 +261,18 @@ def install_sandbox():
         pass
 
 
+# Modules split out of api_server.py (3.6.0). Every loaded copy of api_server gets
+# its own fresh instance of them, as it had of the code when it lived in
+# api_server.py: state and test patches never leak from one copy to the next.
+# tools/api_server_usage.py --check: every module with a bind() is listed here.
+SPLIT_MODULES = ("sqm",)
+
+
 def load_module(target=TARGET, name="api_server_harness", quiet=True):
     spec = importlib.util.spec_from_file_location(name, target)
     mod = importlib.util.module_from_spec(spec)
+    for m in SPLIT_MODULES:
+        sys.modules.pop(m, None)
     if quiet:
         out = sys.stdout
         sys.stdout = io.StringIO()
@@ -272,8 +281,9 @@ def load_module(target=TARGET, name="api_server_harness", quiet=True):
         finally:
             sys.stdout = out
         mod.print = lambda *a, **k: None   # handler log lines (module globals only)
-        if getattr(mod, "_sqm", None) is not None:
-            mod._sqm.print = mod.print     # ... and of the code moved out of api_server.py
+        for m in SPLIT_MODULES:            # ... and of the code moved out of api_server.py
+            if sys.modules.get(m) is not None:
+                sys.modules[m].print = mod.print
     else:
         spec.loader.exec_module(mod)
     return mod

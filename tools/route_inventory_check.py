@@ -44,6 +44,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 GOLDEN = os.path.join(HERE, "fixtures", "route_inventory.json")
+# PLUGINS_DIR of the run: two fixture plugins (demo pinned, tampered refused); read-only
+FIXTURE_PLUGINS = os.path.join(HERE, "fixtures", "inventory-plugins")
 MODES = ("absent", "ok")
 ROLES = ("anon", "viewer", "admin")
 EPOCH = 1924992000.0            # 2031-01-01 00:00:00 UTC
@@ -57,6 +59,18 @@ EXTRA_CASES = (
     ("PUT", "/api/status"),
     ("DELETE", "/api/status"),
     ("GET", "/route-inventory-unknown"),
+    # the fixture plugins (route discovery samples ids as "probe")
+    ("GET", "/api/plugins/demo/config"),
+    ("GET", "/api/plugins/demo/asset/app.js"),
+    ("GET", "/api/plugins/demo/asset/..%2Fconfig.json"),
+    ("GET", "/api/plugins/tampered/asset/app.js"),
+    ("GET", "/api/plugins/tampered/config"),
+    ("POST", "/api/plugins/demo/action"),
+    ("POST", "/api/plugins/tampered/action"),
+    ("POST", "/api/plugins/demo/config"),
+    ("POST", "/api/plugins/demo/enable"),
+    ("POST", "/api/plugins/demo/pin"),
+    ("POST", "/api/plugins/demo/uninstall"),
 )
 
 
@@ -193,13 +207,29 @@ def install_hermetic(api_harness, mode, target):
             return False
         return any(d == p or d.startswith(p.rstrip("/") + "/") for d in allowed + list(api_harness._allowed_dirs))
 
+    import stat as _stat
+    fixture = os.path.realpath(FIXTURE_PLUGINS)
+
+    def fixed(st, path):
+        """The fixture plugins look root-owned, 0755/0644, timeless, whatever the checkout has."""
+        try:
+            p = os.path.normpath(os.fsdecode(path))
+        except Exception:
+            return st
+        if p != fixture and not p.startswith(fixture + "/"):
+            return st
+        kind = _stat.S_IFMT(st.st_mode)
+        perm = 0o755 if kind == _stat.S_IFDIR else 0o644
+        return os.stat_result((kind | perm, 0, 0, 1, 0, 0, st.st_size if kind == _stat.S_IFREG else 4096, 0, 0, 0))
+
     def guard(name):
         real = getattr(os, name)
 
         def g(path=".", *a, **k):
             if not ok_path(path, k.get("dir_fd")) and not (name in ("stat", "lstat") and ancestor(path)):
                 raise missing(path)
-            return real(path, *a, **k)
+            out = real(path, *a, **k)
+            return fixed(out, path) if name in ("stat", "lstat") and not isinstance(path, int) else out
         setattr(os, name, g)
     for name in ("stat", "lstat", "listdir", "scandir", "readlink", "statvfs", "getxattr", "listxattr"):
         if hasattr(os, name):
@@ -389,6 +419,7 @@ _VOLATILE = [
     (re.compile(r"/tmp/[^\s'\"]*tw-harness-[^\s'\"/]*"), "<scratch>"),
     (re.compile(r"tw-harness-[A-Za-z0-9_]+"), "<scratch>"),
     (re.compile(r"\btmp[A-Za-z0-9_]{6,}"), "<tmp>"),
+    (re.compile(r"\.[A-Za-z0-9_]{8}\.tmp\b"), ".<rand>.tmp"),      # mkstemp(prefix=".x.", suffix=".tmp")
     (re.compile(r"127\.0\.0\.1:\d+"), "127.0.0.1:<port>"),
     (re.compile(r"0x[0-9a-f]{6,}"), "0x<addr>"),
 ]
@@ -398,6 +429,7 @@ def norm(text, scratch=None):
     text = str(text)
     if scratch:
         text = text.replace(scratch, "<scratch>")
+    text = text.replace(os.path.realpath(ROOT), "<repo>").replace(ROOT, "<repo>")
     for rx, rep in _VOLATILE:
         text = rx.sub(rep, text)
     return text[:160]
@@ -450,6 +482,8 @@ def run_child(mode, target, cases_file, out_file):
         clock.at(0)
         h = api_harness.Harness(target=target, name="api_server_inventory_%s" % mode)
         scratch = os.path.realpath(h.scratch)
+        owner = getattr(h.mod, "_ph", None) or h.mod          # plugin_host.py since 3.6.0
+        owner.PLUGINS_DIR = FIXTURE_PLUGINS
         for n, (method, path) in enumerate(cases, start=1):
             for role in ROLES:
                 clock.at(n * len(ROLES) + ROLES.index(role))
@@ -661,8 +695,31 @@ def self_test(golden, base_cases):
     return ok
 
 
+def pin_fixtures():
+    """Write the fixture plugins' pins with api_server.py's own hash (the
+    function the cloudflared helper also uses): demo correct, tampered wrong."""
+    import ast
+    import hashlib
+    src = os.path.join(ROOT, "www", "includes", "api_server.py")
+    tree = ast.parse(open(src).read())
+    want = {"_plugin_hash_skip", "_plugin_content_hash", "PLUGIN_CONFIG_FILE", "PLUGIN_PIN_FILE", "PLUGIN_HASH_V"}
+    body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in want) or
+            (isinstance(n, ast.Assign) and any(getattr(t, "id", "") in want for t in n.targets))]
+    g = {"os": os, "hashlib": hashlib}
+    exec(compile(ast.Module(body=body, type_ignores=[]), src, "exec"), g)
+    for pid in ("demo", "tampered"):
+        pdir = os.path.join(FIXTURE_PLUGINS, pid)
+        digest = g["_plugin_content_hash"](pdir, 2) if pid == "demo" else hashlib.sha256(b"tampered").hexdigest()
+        with open(os.path.join(pdir, ".provenance.json"), "w") as f:
+            json.dump({"commit": "0" * 40, "content_sha256": digest, "hash_v": 2, "pinned_by": "install",
+                       "source": "tools/fixtures/inventory-plugins"}, f, indent=2)
+            f.write("\n")
+        print("pinned %s: %s" % (pid, digest))
+
+
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--pin-fixtures", action="store_true")
     ap.add_argument("--record", action="store_true")
     ap.add_argument("--stability", action="store_true")
     ap.add_argument("--self-test", action="store_true")
@@ -673,6 +730,9 @@ def main():
     a = ap.parse_args()
     if a.child:
         run_child(a.child, a.target, a.cases, a.out)
+        return
+    if a.pin_fixtures:
+        pin_fixtures()
         return
     t0 = time.time()
     golden = load_golden()

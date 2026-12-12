@@ -9,7 +9,9 @@ Python users are found in every .py file and Python script of the repo:
 `import api_server` / `from api_server import x` / importlib.import_module,
 loads by file path (spec_from_file_location + module_from_spec, load helpers
 called with the path), and the loopback harness (tools/api_harness.py:
-`<harness>.mod.x`, `self.mod`). For each user the module attributes it reads
+`<harness>.mod.x`, `self.mod`), also through the file's own helpers (a
+function returning the module, a function it is passed to). For each user
+the module attributes it reads
 and the ones it replaces (`mod.x = ...`, setattr) are listed; replaced names
 are monkeypatch points of the tests. Files that read api_server.py as text
 (string checks) and non-Python files naming it (deploy lists, package
@@ -18,6 +20,8 @@ scripts, docs) are listed too.
 --check (kept in CI while api_server.py is split into modules):
 - every name a user reads or replaces is still a module-level name of
   api_server.py (defined there or re-exported with an import);
+- every module split out of api_server.py (it has a bind()) is in
+  tools/api_harness.py SPLIT_MODULES;
 - a replaced name must be DEFINED in api_server.py: replacing a name that
   api_server.py only re-exports (`from sqm import x`) changes api_server's
   copy, not the one the moved code uses, so the test would silently stop
@@ -145,6 +149,8 @@ class FileUsage:
                 return "import"
             if ("load" in fname.lower() or "import" in fname.lower()) and self._mentions(value):
                 return "path-load"      # a load helper called with the path / an api_server_* module name
+            if isinstance(f, ast.Name) and f.id in getattr(self, "returns_module", ()):
+                return "path-load"      # a helper of this file that returns the module
         if isinstance(value, ast.Attribute) and value.attr == "mod" and isinstance(value.value, ast.Name):
             return "harness"
         return None
@@ -152,12 +158,37 @@ class FileUsage:
     def _scan(self):
         scopes = [self.tree] + [n for n in ast.walk(self.tree)
                                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-        module_bound = self._bindings(self.tree, set())
+        funcs = {n.name: n for n in self.tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        # the module also travels through helpers: `def load_api(): ... return mod` makes
+        # `m = load_api()` the module, and `t_x(m)` makes t_x's parameter the module
+        self.returns_module = set()
+        params = {}                      # function node -> parameter names holding the module
+        bound_in = {}
+        for _ in range(5):
+            before = (len(self.returns_module), sum(len(v) for v in params.values()))
+            module_bound = self._bindings(self.tree, set())
+            for scope in scopes:
+                bound = set(module_bound[0]) if scope is not self.tree else set()
+                own, other = self._bindings(scope, set())
+                bound = ((bound - other) | own | params.get(scope, set()))
+                bound_in[scope] = bound
+                for n in self._own_nodes(scope):
+                    if isinstance(n, ast.Return) and isinstance(n.value, ast.Name) and n.value.id in bound \
+                            and scope is not self.tree:
+                        self.returns_module.add(scope.name)
+                    elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in funcs:
+                        callee = funcs[n.func.id]
+                        names = [a.arg for a in callee.args.args]
+                        for i, a in enumerate(n.args):
+                            if isinstance(a, ast.Name) and a.id in bound and i < len(names):
+                                params.setdefault(callee, set()).add(names[i])
+                        for kw in n.keywords:
+                            if isinstance(kw.value, ast.Name) and kw.value.id in bound and kw.arg in names:
+                                params.setdefault(callee, set()).add(kw.arg)
+            if before == (len(self.returns_module), sum(len(v) for v in params.values())):
+                break
         for scope in scopes:
-            bound = set(module_bound[0]) if scope is not self.tree else set()
-            own, other = self._bindings(scope, set())
-            bound = (bound - other) | own
-            self._attrs(scope, bound)
+            self._attrs(scope, bound_in[scope])
         # names holding the file's path (TARGET = os.path.join(..., "api_server.py"))
         path_names = set()
         for n in ast.walk(self.tree):
@@ -233,6 +264,11 @@ class FileUsage:
                     self.how.add("harness")
                 target = self.patches if isinstance(n.ctx, (ast.Store, ast.Del)) else self.reads
                 target.setdefault(n.attr, []).append(n.lineno)
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "object" \
+                    and ast.unparse(n.func.value).endswith("patch") and len(n.args) >= 2 \
+                    and isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str) \
+                    and isinstance(n.args[0], ast.Name) and n.args[0].id in bound:
+                self.patches.setdefault(n.args[1].value, []).append(n.lineno)      # mock.patch.object(mod, "x")
             elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("setattr", "getattr",
                                                                                           "hasattr") \
                     and len(n.args) >= 2 and isinstance(n.args[1], ast.Constant) \
@@ -240,7 +276,8 @@ class FileUsage:
                 base = n.args[0]
                 is_mod = (isinstance(base, ast.Name) and base.id in bound) or (
                     isinstance(base, ast.Attribute) and base.attr == "mod")
-                if is_mod:
+                probe = n.func.id == "hasattr" or (n.func.id == "getattr" and len(n.args) >= 3)
+                if is_mod and not probe:      # getattr(mod, "x", default) / hasattr: may be missing
                     target = self.patches if n.func.id == "setattr" else self.reads
                     target.setdefault(n.args[1].value, []).append(n.lineno)
 
@@ -303,8 +340,27 @@ def contract_problems():
     return out
 
 
+def split_module_problems():
+    """Every module api_server.py hands names to with bind() (split out of it)
+    is in api_harness.SPLIT_MODULES, so each loaded copy gets a fresh one."""
+    harness = ast.parse(open(os.path.join(ROOT, "tools", "api_harness.py"), encoding="utf-8").read())
+    listed = set()
+    for n in harness.body:
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "SPLIT_MODULES" for t in n.targets):
+            listed = {e.value for e in n.value.elts}
+    out = []
+    for fn in sorted(os.listdir(INC)):
+        if not fn.endswith(".py") or fn == "api_server.py":
+            continue
+        tree = ast.parse(open(os.path.join(INC, fn), encoding="utf-8").read())
+        if any(isinstance(n, ast.FunctionDef) and n.name == "bind" for n in tree.body) and fn[:-3] not in listed:
+            out.append("www/includes/%s has a bind() (split out of api_server.py): add it to "
+                       "tools/api_harness.py SPLIT_MODULES" % fn)
+    return out
+
+
 def problems(defined, users):
-    out = contract_problems()
+    out = contract_problems() + split_module_problems()
     for u in users:
         for name, lines in sorted(u.reads.items()):
             if name not in defined and name not in MODULE_ATTRS:

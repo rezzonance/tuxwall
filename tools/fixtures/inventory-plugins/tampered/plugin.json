@@ -1,0 +1,17 @@
+{
+  "id": "tampered",
+  "name": "Inventory tampered",
+  "version": "0.0.1",
+  "api": 1,
+  "description": "Fixture plugin for the route inventory (never installed).",
+  "help": {"summary": "Fixture.", "points": ["One point."], "ask": "What is this?"},
+  "enabled": true,
+  "alerts": true,
+  "alert_types": [{"type": "probe", "title": "Probe failed", "description": "Fixture alert type.", "severity": "warning"}],
+  "nav": {"label": "Inventory tampered"},
+  "settings": [
+    {"key": "host", "label": "Host", "type": "text", "default": "192.0.2.10"},
+    {"key": "token", "label": "Token", "type": "text", "secret": true},
+    {"key": "verbose", "label": "Verbose", "type": "bool", "default": false}
+  ]
+}

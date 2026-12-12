@@ -216,7 +216,10 @@ FileNotFoundError (an empty host); users/groups, uid, hostname, uname, CPU
 count and load are fixed; DNS fails; the clock is virtual (request n runs at
 2031-01-01 00:00 UTC + n hours, so TTL caches are cold and dates never drift;
 sleeps advance it); writes, signals, network connections and binds are blocked
-by the harness sandbox. Commands are faked twice, each mode in its own child
+by the harness sandbox. The plugin host reads two fixture plugins
+(`tools/fixtures/inventory-plugins`: `demo` correctly pinned, `tampered`
+refused; reported root-owned 0644/0755 whatever the checkout has; re-pin
+after an edit with `--pin-fixtures`). Commands are faked twice, each mode in its own child
 process: `absent` (every command missing) and `ok` (every command succeeds
 with empty output). The self-test applies a removed helper (NameError after a
 move), a moved module missing an import, a renamed response key and a dropped

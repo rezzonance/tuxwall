@@ -1,0 +1,7 @@
+{
+  "commit": "0000000000000000000000000000000000000000",
+  "content_sha256": "e76ce48ad00565c0cf640faa2449f0a66e7f865370804f8b0192139d38544015",
+  "hash_v": 2,
+  "pinned_by": "install",
+  "source": "tools/fixtures/inventory-plugins"
+}
