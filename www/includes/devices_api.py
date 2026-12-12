@@ -22,6 +22,8 @@ import time
 from datetime import datetime
 from datetime import timezone
 
+import wan as _wan          # WAN lookups (3.6.0 step 3a)
+
 _host = None
 
 
@@ -430,7 +432,7 @@ def _devices_local_context():
     """(router addresses, networks of every non-WAN interface) - a local
     indicator there could never match (only device <-> outside traffic is
     checked), so adding one is refused with an explanation."""
-    wan = _host._detect_wan_iface()
+    wan = _wan.detect_wan_iface()
     ips, nets = set(), []
     try:
         data = json.loads(subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True,
@@ -1145,7 +1147,7 @@ def _quar_map():
 
 
 def _quar_wan():
-    w = _host._detect_wan_iface()
+    w = _wan.detect_wan_iface()
     return [w] if w else []
 
 

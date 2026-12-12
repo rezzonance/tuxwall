@@ -349,7 +349,7 @@ def t_api():
                     run=net, sys_net=os.path.join(qd, "sysnet"))
         env.nft, env.ip = "/usr/sbin/nft", "/usr/sbin/ip"
         A._devm._QUAR["env"] = env
-        A._detect_wan_iface = lambda: "wan0"
+        A._wan.detect_wan_iface = lambda: "wan0"     # wan.py since 3.6.0 (step 3a)
         sent = []
         A._alg._notify_async = lambda inc, tr, force=False, priority=None, gate=None: sent.append((inc, tr, force, priority))
         now = time.time()

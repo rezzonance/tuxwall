@@ -25,6 +25,8 @@ import urllib.parse
 import urllib.request
 from uuid import uuid4
 
+import wan as _wan          # WAN lookups (3.6.0 step 3a)
+
 _host = None
 
 
@@ -601,21 +603,6 @@ def _iface_operstate(name):
         return "missing"
 
 
-def _default_route_iface():
-    try:
-        proc = subprocess.run(["ip", "route", "show", "default"], capture_output=True,
-                              text=True, timeout=4)
-        for line in proc.stdout.splitlines():
-            parts = line.split()
-            if "dev" in parts:
-                i = parts.index("dev")
-                if i + 1 < len(parts):
-                    return parts[i + 1]
-    except Exception:
-        pass
-    return ""
-
-
 def _incident_bytes(n):
     try:
         return "%.1f GB" % (n / (1024 ** 3))
@@ -791,7 +778,7 @@ def _wan_watch_conditions(now, route_dev):
     global _WAN_WATCH
     if _WAN_WATCH is None:
         _WAN_WATCH = _host._ww.WanWatch()
-    wan = _host._topo("wan_device") or route_dev or ""
+    wan = _wan.role_device() or route_dev or ""
     return _WAN_WATCH.step(now, wan, bool(route_dev),
                            _iface_operstate(route_dev) if route_dev else None,
                            _host._ww.read_carrier_down(wan) if wan else None, _host._ww.read_boot_id())
@@ -870,7 +857,7 @@ def _incident_conditions():
     def add(key, severity, title, detail):
         desired[key] = (severity, title, detail)
 
-    wan = _default_route_iface()
+    wan = _wan.default_route_iface()
     if _host._ww is not None:
         # 3.4.1: two failed checks (~30-60 s) before wan:route / wan:link
         # open, plus wan:unstable from the WAN's carrier drops per hour
@@ -891,7 +878,7 @@ def _incident_conditions():
     if not lan_ifaces:
         # derive: every UP non-WAN physical interface (skip VLAN subs,
         # the tarpit handles those separately)
-        wan = _host._detect_wan_iface()
+        wan = _wan.detect_wan_iface()
         try:
             out = subprocess.run(["ip", "-o", "link", "show"],
                                  capture_output=True, text=True, timeout=5).stdout
@@ -1201,7 +1188,7 @@ def _incident_conditions():
                 pass
         proc = subprocess.run(["ufw", "status"], capture_output=True,
                               text=True, timeout=10)
-        wan_if = _host._wan_iface()
+        wan_if = _wan.wan_iface_or_enp5s0()
         for line in proc.stdout.splitlines():
             m = re.match(r"^(\d+)/(tcp|udp)(?: on (\S+))?\s+ALLOW IN\s", line)
             if not m:
@@ -1306,7 +1293,7 @@ def _incident_conditions():
     # copies on every ufw reload (observed in the field). tuxwall-nat owns
     # the masquerade; duplicates are dead weight that grows over time.
     try:
-        wan_if = _host._wan_iface()
+        wan_if = _wan.wan_iface_or_enp5s0()
         if wan_if:
             proc = subprocess.run(["iptables-save", "-t", "nat"],
                                   capture_output=True, text=True, timeout=10)

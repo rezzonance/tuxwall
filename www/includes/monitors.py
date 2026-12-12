@@ -18,6 +18,8 @@ import threading
 import time
 from collections import deque
 
+import wan as _wan          # WAN lookups (3.6.0 step 3a)
+
 _host = None
 
 
@@ -482,7 +484,7 @@ class InsightsHistory:
             except Exception:
                 r[name] = None
         try:
-            wan = _host._detect_wan_iface()
+            wan = _wan.detect_wan_iface()
             r["wan"] = wan
             r["net"] = self._iface_bytes(wan) if wan else None
         except Exception:

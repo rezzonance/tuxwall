@@ -6,9 +6,9 @@ api_server.py serves the /api/wireguard routes.
 Names that still live in api_server.py are read as _host.<name>: api_server's
 globals, looked up at call time like before the move (bind() hands them in;
 importing api_server from here would load a second copy of the API, it runs
-as __main__). The WAN lookups get_wan_ip / get_wan_interface stay there (step
-3 moves every WAN lookup into wan.py), and WG_STATE_FILE (BLOCKLIST_DIR at
-import time).
+as __main__). WG_STATE_FILE stays there (BLOCKLIST_DIR at import time). The
+WAN lookups come from wan.py (3.6.0 step 3a): detect_wan_iface,
+wan_interface_no_config, wan_ipv4_cached.
 """
 import base64
 import ipaddress
@@ -17,6 +17,8 @@ import os
 import re
 import subprocess
 import time
+
+import wan as _wan          # WAN lookups (3.6.0 step 3a)
 
 _host = None
 
@@ -49,7 +51,7 @@ def _wg_default_dns():
         except ValueError:
             pass
     # dynamic: first private v4 on the first non-WAN interface
-    wan = _host._detect_wan_iface()
+    wan = _wan.detect_wan_iface()
     try:
         out = subprocess.run(["ip", "-o", "-4", "addr", "show"],
                              capture_output=True, text=True, timeout=5).stdout
@@ -146,7 +148,7 @@ def ensure_wg_routing():
     Enables IPv4 forwarding and installs NAT masquerade + FORWARD accept rules
     for the WireGuard interface. Idempotent, so it is safe to call on every
     peer write without duplicating rules."""
-    wan = _host.get_wan_interface()
+    wan = _wan.wan_interface_no_config()
     if not wan:
         return
     try:
@@ -324,7 +326,7 @@ def write_wg_conf(state):
     if not is_wg_key(priv):
         priv = ""
     subnet = wg_client_subnet(state)
-    wan = _host.get_wan_interface()
+    wan = _wan.wan_interface_no_config()
     lines = [
         "# Managed by the tuxwall WireGuard page - DO NOT EDIT",
         "[Interface]",
@@ -490,7 +492,7 @@ def _wg_server_pub():
 
 
 def _wg_endpoint(listen_port):
-    wan = _host.get_wan_ip()
+    wan = _wan.wan_ipv4_cached()
     return "{}:{}".format(wan or "YOUR_WAN_IP", listen_port)
 
 
@@ -554,7 +556,7 @@ def setup_wireguard(body):
         keepalive = WG_DEFAULT_KEEPALIVE
     endpoint = (body.get("endpoint") or "").strip()
     if not endpoint:
-        endpoint = _host.get_wan_ip()
+        endpoint = _wan.wan_ipv4_cached()
     if not endpoint:
         raise RuntimeError("Could not detect the WAN IP - provide an endpoint")
 
@@ -574,7 +576,7 @@ def setup_wireguard(body):
     save_wg_state(state)
     write_wg_conf(state)
     client_subnet = wg_client_subnet(state)
-    for rule in wg_ufw_open_rules(listen_port, _host.get_wan_interface(), client_subnet, _sshd_ports()):
+    for rule in wg_ufw_open_rules(listen_port, _wan.wan_interface_no_config(), client_subnet, _sshd_ports()):
         _host._ufw(rule)
     wg_systemctl(["enable", "wg-quick@{}".format(WG_IFACE)])
     wg_systemctl(["restart", "wg-quick@{}".format(WG_IFACE)])
@@ -614,9 +616,9 @@ def add_wg_peer(name=""):
     dns = server.get("dns") or _wg_default_dns()
     keepalive = server.get("keepalive") or WG_DEFAULT_KEEPALIVE
     port = server.get("listen_port") or WG_DEFAULT_PORT
-    endpoint_host = server.get("endpoint") or _host.get_wan_ip()
+    endpoint_host = server.get("endpoint") or _wan.wan_ipv4_cached()
     if not endpoint_host or endpoint_host.startswith("YOUR_WAN_IP"):
-        endpoint_host = _host.get_wan_ip()
+        endpoint_host = _wan.wan_ipv4_cached()
     endpoint = "{}:{}".format(endpoint_host, port)
     conf = build_client_conf(
         client_priv, server_pub, client_ip, endpoint,
@@ -645,9 +647,9 @@ def peer_config(public_key):
     server_pub = wg_pubkey(server_priv)
     client_ip = peer["address"].split("/")[0]
     port = server.get("listen_port") or WG_DEFAULT_PORT
-    endpoint_host = server.get("endpoint") or _host.get_wan_ip()
+    endpoint_host = server.get("endpoint") or _wan.wan_ipv4_cached()
     if not endpoint_host or endpoint_host.startswith("YOUR_WAN_IP"):
-        endpoint_host = _host.get_wan_ip()
+        endpoint_host = _wan.wan_ipv4_cached()
     endpoint = "{}:{}".format(endpoint_host, port)
     conf = build_client_conf(
         peer["private_key"], server_pub, client_ip, endpoint,
@@ -749,7 +751,7 @@ def build_wireguard():
     return {
         "ok": True,
         "configured": configured,
-        "wan_ip": _host.get_wan_ip(),
+        "wan_ip": _wan.wan_ipv4_cached(),
         "endpoint": _wg_endpoint(listen_port) if configured else "",
         "interface": {
             "name": WG_IFACE,

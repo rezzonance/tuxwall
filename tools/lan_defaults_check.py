@@ -84,25 +84,26 @@ def check_dashboard():
 
 
 def check_backend():
-    # api_server.py + the WireGuard code split out of it (3.6.0)
-    src = read(API) + "\n" + read(os.path.join(os.path.dirname(API), "wireguard.py"))
+    # api_server.py + the WireGuard code split out of it (3.6.0) + the WAN lookups (wan.py, step 3a)
+    src = read(API) + "\n" + read(os.path.join(os.path.dirname(API), "wireguard.py")) + "\n" + \
+        read(os.path.join(os.path.dirname(API), "wan.py"))
     check(re.search(r"\bor WG_DEFAULT_DNS\b", src) is None, "api_server: WireGuard DNS default is _wg_default_dns(), "
           "not the empty WG_DEFAULT_DNS cache")
     check(src.count("or _wg_default_dns()") >= 4, "api_server: setup, client configs and status use _wg_default_dns()")
     wgd = func(src, "_wg_default_dns")
     check('_topo("lan_address")' in wgd, "_wg_default_dns: the interfaces.json LAN address first")
     for name, need in (("_lan_iface", '_topo("lan_device")'), ("_lan_subnet", '_topo("lan_address")'),
-                       ("_gateway_ip", '_topo("lan_address")'), ("_wan_iface", '_topo("wan_device")')):
+                       ("_gateway_ip", '_topo("lan_address")'), ("wan_iface_or_enp5s0", '_topo("wan_device")')):
         body = func(src, name)
         check(need in body and body.index(need) < body.find("subprocess.run("),
               "%s: interfaces.json first, legacy 192.168.1 detection only as a fallback" % name)
     for name in ("_apply_pf_rule", "_remove_pf_rule"):
         body = func(src, name)
-        check("_wan_iface()" in body and "_lan_iface()" in body and "192.168" not in body,
+        check("_wan.wan_iface_or_enp5s0()" in body and "_lan_iface()" in body and "192.168" not in body,
               "%s: WAN/LAN interfaces from the topology, no LAN literal" % name)
     for name in ("_apply_dmz_isolation", "_remove_dmz_isolation"):
         body = func(src, name)
-        check(all(f in body for f in ("_lan_subnet()", "_gateway_ip()", "_lan_iface()", "_wan_iface()"))
+        check(all(f in body for f in ("_lan_subnet()", "_gateway_ip()", "_lan_iface()", "_wan.wan_iface_or_enp5s0()"))
               and "192.168" not in body, "%s: subnet/gateway/interfaces from the topology" % name)
     for name in ("build_portforward", "add_portforward", "build_dmz", "enable_dmz", "disable_dmz"):
         check("192.168" not in func(src, name), "%s: no LAN literal" % name)

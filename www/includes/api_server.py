@@ -40,6 +40,7 @@ try:
 except Exception as _exc:  # the API must still start without it
     print("tuxwall: topology module unavailable: %r" % _exc, flush=True)
     _topology = None
+import wan as _wan  # noqa: E402  WAN lookups (3.6.0 step 3a); stdlib + topology only
 try:
     import fw_guard as _fw_guard
     import fw_snap as _fw_snap
@@ -1744,22 +1745,8 @@ def _net_conf():
         return {}
 
 
-def _detect_wan_iface():
-    """The interface holding the default route, or the config's answer."""
-    conf = _net_conf()
-    if conf.get("wan_iface"):
-        return str(conf["wan_iface"])
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        out = subprocess.run(["ip", "route", "show", "default"],
-                             capture_output=True, text=True, timeout=5).stdout
-        if " dev " in out:
-            return out.split(" dev ")[1].split()[0]
-    except Exception:
-        pass
-    return ""
+# The WAN lookups that were here (_detect_wan_iface, get_wan_ip, get_wan_interface, and _wan_info,
+# _wan_ifname, _wan_iface further down): www/includes/wan.py (3.6.0 step 3a), unchanged.
 
 
 def _lan_subnets():
@@ -1771,7 +1758,7 @@ def _lan_subnets():
         return [ipaddress.ip_network(str(n))
                 for n in conf["lan_subnets"] if n]
     # dynamic: every private subnet on every non-WAN interface
-    wan = _detect_wan_iface()
+    wan = _wan.detect_wan_iface()
     nets = []
     try:
         out = subprocess.run(["ip", "-o", "addr", "show"],
@@ -1798,7 +1785,7 @@ def _lan_subnets():
     return nets
 
 
-# (deception.py) evaluated at import, after bind(): it asks _detect_wan_iface
+# (deception.py) evaluated at import, after bind(): it asks wan.detect_wan_iface()
 HONEY_WAN_IFACE = _dec._honey_wan_iface()  # legacy references during migration
 
 
@@ -1809,58 +1796,6 @@ _wgm.bind(_Globals(globals()))
 
 # WireGuard (wireguard.py): its state file stays here (BLOCKLIST_DIR at import time)
 WG_STATE_FILE = os.path.join(BLOCKLIST_DIR, "wireguard.json")
-
-
-# WAN address lookups (they sat in the WireGuard section; WAN seam later): stay here
-WG_WAN_IP = {"ip": ""}
-
-
-def get_wan_ip():
-    if WG_WAN_IP["ip"]:
-        return WG_WAN_IP["ip"]
-    try:
-        route = subprocess.run(
-            ["ip", "route", "show", "default"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        m = re.search(r"dev\s+(\S+)", route)
-        dev = m.group(1) if m else ""
-        addr = subprocess.run(
-            ["ip", "-4", "-o", "addr", "show"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        for line in addr.splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and parts[2] == "inet":
-                iface = parts[1].rstrip(":")
-                if dev and iface == dev:
-                    WG_WAN_IP["ip"] = parts[3].split("/")[0]
-                    return WG_WAN_IP["ip"]
-        for line in addr.splitlines():
-            parts = line.split()
-            if (len(parts) >= 5 and parts[2] == "inet"
-                    and parts[4] == "global"):
-                WG_WAN_IP["ip"] = parts[3].split("/")[0]
-                return WG_WAN_IP["ip"]
-    except Exception:
-        pass
-    return ""
-
-
-def get_wan_interface():
-    """The WAN interface: interfaces.json, else the default route's device."""
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        route = subprocess.run(
-            ["ip", "route", "show", "default"],
-            capture_output=True, text=True, timeout=5,
-        ).stdout
-        m = re.search(r"dev\s+(\S+)", route)
-        return m.group(1) if m else ""
-    except Exception:
-        return ""
 
 
 # --- DNS filtering (blocklists + catalog, whitelist, client bans, RPZ entries/feeds/activity/import): www/includes/dnsfilter.py 
@@ -3134,43 +3069,6 @@ def _dpkg_version(pkg):
     return ""
 
 
-def _wan_info():
-    """Current WAN state: default-route interface, its addresses, gateways."""
-    wan = {"ifname": "", "state": "", "ipv4": "", "ipv6": [],
-           "gateway4": "", "gateway6": ""}
-    try:
-        proc = subprocess.run(["ip", "-j", "route", "show", "default"],
-                               capture_output=True, text=True, timeout=5)
-        routes = json.loads(proc.stdout or "[]")
-        if routes:
-            wan["ifname"] = routes[0].get("dev", "")
-            wan["gateway4"] = routes[0].get("gateway", "")
-            wan["ipv4"] = routes[0].get("prefsrc", "")
-    except Exception:
-        pass
-    try:
-        proc = subprocess.run(["ip", "-j", "-6", "route", "show", "default"],
-                               capture_output=True, text=True, timeout=5)
-        routes = json.loads(proc.stdout or "[]")
-        if routes:
-            wan["gateway6"] = routes[0].get("gateway", "")
-    except Exception:
-        pass
-    if wan["ifname"]:
-        try:
-            proc = subprocess.run(["ip", "-j", "addr", "show", "dev", wan["ifname"]],
-                                  capture_output=True, text=True, timeout=5)
-            ifaces = json.loads(proc.stdout or "[]")
-            if ifaces:
-                wan["state"] = ifaces[0].get("operstate", "")
-                for a in ifaces[0].get("addr_info", []):
-                    if a.get("family") == "inet6" and a.get("scope") == "global":
-                        wan["ipv6"].append(a.get("local", ""))
-        except Exception:
-            pass
-    return wan
-
-
 _FASTFETCH_CACHE = {"ts": 0, "output": "", "html": ""}
 
 FASTFETCH_BIN = shutil.which("fastfetch") or "/usr/bin/fastfetch"
@@ -3552,7 +3450,7 @@ def build_system():
         "swap": swap,
         "disk": disk,
         "interfaces": interfaces,
-        "wan": _wan_info(),
+        "wan": _wan.wan_info(),
         "dhcp": dhcp,
         "dns": dns,
         "latency": latency,
@@ -3849,7 +3747,7 @@ def delete_system_backup(filename, who="", client=""):
 # --- SQM / traffic shaping (CAKE on WAN + IFB): www/includes/sqm.py ----------
 import sqm as _sqm  # noqa: E402
 # late-bound like the module globals the code used before the move (tests replace _LATENCY)
-_sqm.bind(TUXWALL_VERSION, _mon.LATENCY_TARGET, lambda: _mon._LATENCY, lambda: _detect_wan_iface(), _bwm.BandwidthMonitor,
+_sqm.bind(TUXWALL_VERSION, _mon.LATENCY_TARGET, lambda: _mon._LATENCY, lambda: _wan.detect_wan_iface(), _bwm.BandwidthMonitor,
           _bwm._bw_kib, _bwm._bw_uint)
 from sqm import (sqm_apply, sqm_history, sqm_ookla_accept, sqm_ookla_options, sqm_speedtest_start,  # noqa: E402
                  sqm_speedtest_status, sqm_status, sqm_test_options, sqm_tests_view, start_sqm_stats)
@@ -4229,27 +4127,12 @@ def _iface_ipv4_addrs():
     return out
 
 
-def _wan_ifname():
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        proc = subprocess.run(["ip", "-j", "route", "show", "default"],
-                              capture_output=True, text=True, timeout=5)
-        routes = json.loads(proc.stdout or "[]")
-        if routes:
-            return routes[0].get("dev", "")
-    except Exception:
-        pass
-    return ""
-
-
 def list_dhcp_subnets():
     """All Kea subnet4 entries with pool/option summary + live interface match."""
     kea = _read_kea()
     d4 = kea.get("Dhcp4", {})
     ifaces = _iface_ipv4_addrs()
-    wan = _wan_ifname()
+    wan = _wan.wan_ifname()
     subnets = []
     for idx, subnet in enumerate(d4.get("subnet4", [])):
         try:
@@ -7895,24 +7778,6 @@ PF_PERSIST   = "/etc/tuxwall/portforward.json"
 DMZ_PERSIST  = "/etc/tuxwall/dmz.json"
 
 
-def _wan_iface():
-    """Return the WAN interface name: interfaces.json, else the default route."""
-    topo = _topo("wan_device")
-    if topo:
-        return topo
-    try:
-        r = subprocess.run(
-            ["ip", "-j", "route", "show", "default"],
-            capture_output=True, text=True, timeout=5
-        )
-        routes = json.loads(r.stdout or "[]")
-        if routes:
-            return routes[0].get("dev", "enp5s0")
-    except Exception:
-        pass
-    return "enp5s0"
-
-
 def _lan_iface():
     """LAN interface: interfaces.json, else the one carrying 192.168.1.0/24."""
     topo = _topo("lan_device")
@@ -8036,7 +7901,7 @@ def _save_pf(rules):
 
 def _apply_pf_rule(rule):
     """Insert a single port forward into iptables (idempotent)."""
-    wan  = _wan_iface()
+    wan  = _wan.wan_iface_or_enp5s0()
     lan  = _lan_iface()
     ext  = str(rule["ext_port"])
     dst  = rule["int_ip"]
@@ -8061,7 +7926,7 @@ def _apply_pf_rule(rule):
 
 def _remove_pf_rule(rule):
     """Remove a single port forward from iptables."""
-    wan  = _wan_iface()
+    wan  = _wan.wan_iface_or_enp5s0()
     lan  = _lan_iface()
     ext  = str(rule["ext_port"])
     dst  = rule["int_ip"]
@@ -8086,7 +7951,7 @@ def build_portforward():
     rules = _load_pf()
     # Enrich with live iptables state
     for rule in rules:
-        wan = _wan_iface()
+        wan = _wan.wan_iface_or_enp5s0()
         ext = str(rule["ext_port"])
         dst = rule["int_ip"]
         dpt = str(rule["int_port"])
@@ -8200,7 +8065,7 @@ def _apply_dmz_isolation(ip):
     """
     lan_subnet = _lan_subnet()
     gw         = _gateway_ip()
-    wan        = _wan_iface()
+    wan        = _wan.wan_iface_or_enp5s0()
     lan        = _lan_iface()
 
     # 1. Allow DMZ client to reach the gateway (DNS port 53, DHCP is broadcast, any)
@@ -8230,7 +8095,7 @@ def _remove_dmz_isolation(ip):
     """Remove DMZ isolation rules for a client."""
     lan_subnet = _lan_subnet()
     gw         = _gateway_ip()
-    wan        = _wan_iface()
+    wan        = _wan.wan_iface_or_enp5s0()
     lan        = _lan_iface()
 
     rules_to_remove = [
@@ -9588,7 +9453,7 @@ def _af_section_firewall():
 
 
 def _af_section_nat():
-    wan = (_topo("wan_device") if "_topo" in globals() else "") or get_wan_interface()
+    wan = _wan.wan_interface_no_config()
     rules = [l.strip() for l in _af_run(["iptables", "-t", "nat", "-S", "POSTROUTING"]).splitlines()
              if "MASQUERADE" in l or "SNAT" in l]
     want = "-A POSTROUTING -o %s -j MASQUERADE" % wan

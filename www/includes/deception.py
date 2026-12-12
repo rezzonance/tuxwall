@@ -25,6 +25,8 @@ import threading
 import time
 from collections import OrderedDict
 
+import wan as _wan          # WAN lookups (3.6.0 step 3a)
+
 _host = None
 
 
@@ -1428,7 +1430,7 @@ def _honey_wan_iface():
     route, re-read on every use (an import-time constant would freeze the
     answer from whenever the API happened to start - including a moment
     when the route was briefly down). enp5s0 is a last resort only."""
-    return _host._detect_wan_iface() or "enp5s0"
+    return _wan.detect_wan_iface() or "enp5s0"
 
 
 HONEY_DEFAULT_PORTS = [23, 2323, 3389, 445, 5555]

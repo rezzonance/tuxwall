@@ -892,6 +892,10 @@ MUTANTS = (
      "def get_llm_conf(", "def get_llm_conf_gone("),
     ("monitors: the insights series is gone", "/api/insights/history", "monitors.py",
      "    def series(self, rng):", "    def series_gone(self, rng):"),
+    ("wan: a WAN lookup the routes call is gone", "/api/security/honeypot", "wan.py",
+     "def detect_wan_iface(", "def detect_wan_iface_gone("),
+    ("wan: the system view's WAN info is gone", "/api/system", "wan.py",
+     "def wan_info(", "def wan_info_gone("),
     ("agent proxy: a Handler method from AgentProxy is gone", "/api/security/tripwire/recovery", "agent_proxy.py",
      "    def _tripwire_recovery_preview(self, identity):", "    def _tripwire_recovery_preview_gone(self, identity):"),
 )
