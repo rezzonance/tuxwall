@@ -5749,6 +5749,1328 @@ def _route_match(match, path):
 
 
 
+# ── POST routes (2.7: the former if/elif chain of Handler.do_POST, same order) ──
+# Each route_post_* is that branch's body, unchanged: `self` is the Handler, `path` the request
+# path without the query, `identity` the session, `body`/`raw` the parsed / raw request body. POST_ROUTES is matched in order, first match
+# wins (like elif): a str is `path ==`, a tuple `path in`, a function is called with the path.
+
+
+def route_post_blocklists_add(self, path, identity, body, raw):
+    url = (body.get("url") or "").strip()
+    if not _dnsf.valid_blocklist_url(url):
+        self._send(400, {"ok": False, "error": "Invalid URL"})
+        return
+    sources = _dnsf.ensure_blocklist_config()
+    if any(s.get("url") == url for s in sources):
+        self._send(409, {"ok": False, "error": "List already added"})
+        return
+    sources.append({
+        "url": url,
+        "enabled": True,
+        "added_at": time.time(),
+        "last_status": None,
+        "last_error": None,
+        "last_updated": None,
+        "domains": 0,
+    })
+    _dnsf.save_blocklists(sources)
+    self._send(200, _dnsf.build_blocklists())
+
+
+def route_post_blocklists_remove(self, path, identity, body, raw):
+    url = (body.get("url") or "").strip()
+    sources = _dnsf.ensure_blocklist_config()
+    sources = [s for s in sources if s.get("url") != url]
+    _dnsf.save_blocklists(sources)
+    self._send(200, _dnsf.build_blocklists())
+
+
+def route_post_blocklists_toggle(self, path, identity, body, raw):
+    url = (body.get("url") or "").strip()
+    sources = _dnsf.ensure_blocklist_config()
+    for src in sources:
+        if src.get("url") == url:
+            src["enabled"] = not src.get("enabled", True)
+    _dnsf.save_blocklists(sources)
+    self._send(200, _dnsf.build_blocklists())
+
+
+def route_post_leases_ban(self, path, identity, body, raw):
+    ip = (body.get("ip") or "").strip()
+    if not IPV4_RE.match(ip):
+        self._send(400, {"ok": False, "error": "Invalid IP address"})
+        return
+    try:
+        if _fw_edit is not None and _fw_guard is not None:
+            _fw._fw_guard_run(lambda cur: _fw_edit.propose_insert(
+                cur, None, "deny from %s to any" % ip, before=1)[0], _client_key(self), "ban %s" % ip)
+            _fw._fw_autosnap("ban %s" % ip, identity)
+        changed = _dnsf.ban_client(ip, body.get("hostname") or "", body.get("mac") or "")
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+        return
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+        return
+    self._send(200, {"ok": True, "banned": True, "changed": changed})
+
+
+def route_post_leases_unban(self, path, identity, body, raw):
+    ip = (body.get("ip") or "").strip()
+    if not IPV4_RE.match(ip):
+        self._send(400, {"ok": False, "error": "Invalid IP address"})
+        return
+    try:
+        changed = _dnsf.unban_client(ip)
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+        return
+    self._send(200, {"ok": True, "banned": False, "changed": changed})
+
+
+def route_post_blocklists_whitelist_add(self, path, identity, body, raw):
+    dom = _dnsf.valid_whitelist_domain(body.get("domain") or "")
+    if not dom:
+        self._send(400, {"ok": False, "error": "Invalid domain"})
+        return
+    whitelist = set(_dnsf.load_whitelist())
+    whitelist = {w for w in whitelist if not w.endswith("." + dom)}
+    if dom not in whitelist and not any(dom.endswith("." + w) for w in whitelist):
+        whitelist.add(dom)
+    _dnsf.save_whitelist(whitelist)
+    self._send(200, _dnsf.build_blocklists())
+
+
+def route_post_blocklists_whitelist_remove(self, path, identity, body, raw):
+    dom = _dnsf.normalize_domain(body.get("domain") or "")
+    if not dom:
+        self._send(400, {"ok": False, "error": "Invalid domain"})
+        return
+    whitelist = set(_dnsf.load_whitelist())
+    whitelist.discard(dom)
+    _dnsf.save_whitelist(whitelist)
+    self._send(200, _dnsf.build_blocklists())
+
+
+def route_post_rpz_add(self, path, identity, body, raw):
+    result = _dnsf.add_rpz_entry(
+        body.get("domain") or "",
+        (body.get("action") or "").strip(),
+        body.get("target") or "",
+        body.get("note") or "",
+        (body.get("match") or "").strip() or None,
+    )
+    self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_rpz_import(self, path, identity, body, raw):
+    self._send(200, _dnsf.rpz_import(body.get("text") or ""))
+
+
+def route_post_rpz_remove(self, path, identity, body, raw):
+    result = _dnsf.remove_rpz_entry(body.get("domain") or "")
+    self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_rpz_apply(self, path, identity, body, raw):
+    try:
+        _dnsf.apply_rpz()
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+        return
+    self._send(200, {"ok": True, "message": "RPZ zone applied and Unbound reloaded"})
+
+
+def route_post_rpz_feed_add(self, path, identity, body, raw):
+    result = _dnsf.add_rpz_feed(body.get("url") or "", body.get("name") or "")
+    self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_rpz_feed_refresh(self, path, identity, body, raw):
+    try:
+        result = _dnsf.refresh_rpz_feeds()
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+        return
+    self._send(200, result)
+
+
+def route_post_rpz_feed_remove(self, path, identity, body, raw):
+    result = _dnsf.remove_rpz_feed(body.get("url") or "")
+    self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_rpz_feed_toggle(self, path, identity, body, raw):
+    result = _dnsf.toggle_rpz_feed(body.get("url") or "")
+    self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_diagnose(self, path, identity, body, raw):
+    self._send(200, build_diagnose(body.get("target", "")))
+
+
+def route_post_blocklists_update(self, path, identity, body, raw):
+    if _dnsf.BLOCKLIST_STATE["status"] == "updating":
+        self._send(200, _dnsf.build_blocklists())
+        return
+    threading.Thread(target=_dnsf.run_blocklist_update, daemon=True).start()
+    self._send(202, _dnsf.build_blocklists())
+
+
+def route_post_wireguard_setup(self, path, identity, body, raw):
+    try:
+        self._send(200, _wgm.setup_wireguard(body))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_wireguard_peer_add(self, path, identity, body, raw):
+    try:
+        self._send(200, _wgm.add_wg_peer(body.get("name") or ""))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_wireguard_peer_remove(self, path, identity, body, raw):
+    pk = (body.get("public_key") or "").strip()
+    if not pk:
+        self._send(400, {"ok": False, "error": "Missing public key"})
+        return
+    try:
+        self._send(200, _wgm.remove_wg_peer(pk))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_wireguard_peer_rename(self, path, identity, body, raw):
+    pk = (body.get("public_key") or "").strip()
+    if not pk:
+        self._send(400, {"ok": False, "error": "Missing public key"})
+        return
+    try:
+        self._send(200, _wgm.rename_wg_peer(pk, body.get("name") or ""))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_wireguard_peer_config(self, path, identity, body, raw):
+    pk = (body.get("public_key") or "").strip()
+    if not pk:
+        self._send(400, {"ok": False, "error": "Missing public key"})
+        return
+    try:
+        self._send(200, _wgm.peer_config(pk))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_wireguard_start(self, path, identity, body, raw):
+    try:
+        _wgm.wg_interface_start()
+        self._send(200, {"ok": True})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_services_action(self, path, identity, body, raw):
+    try:
+        self._send(200, service_action(body.get("unit") or "", body.get("action") or ""))
+    except Exception as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_wireguard_stop(self, path, identity, body, raw):
+    try:
+        _wgm.wg_interface_stop()
+        self._send(200, {"ok": True})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_firewall_allow(self, path, identity, body, raw):
+    cip = _client_key(self)
+    _fw._fw_autosnap(path.rsplit("/", 1)[-1], identity)
+    try:
+        if path == "/api/firewall/allow":
+            res = _fw.add_firewall_rule(body.get("rule") or "", client_ip=cip)
+        elif path == "/api/firewall/delete":
+            res = _fw.delete_firewall_rule(body, client_ip=cip)
+        elif path == "/api/firewall/move":
+            spec = body if body.get("to") and body.get("action") and body.get("from") else None
+            res = _fw.move_firewall_rule(body.get("number"), body.get("direction"),
+                                     expected_spec=spec, client_ip=cip)
+        elif path == "/api/firewall/enable":
+            res = _fw.set_firewall_enabled(bool(body.get("enabled")))
+        elif path == "/api/firewall/default":
+            res = _fw.set_firewall_default(body.get("direction"), body.get("policy"), client_ip=cip)
+        else:
+            res = _fw.set_firewall_logging(body.get("level"))
+        self._send(200, res)
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_firewall_apply(self, path, identity, body, raw):
+    code, res = _fw.fw_apply(body, identity, _client_key(self))
+    self._send(code, res)
+
+
+def route_post_firewall_confirm(self, path, identity, body, raw):
+    cid = str(body.get("id") or "")
+    if _fw_snap is not None:
+        _fw_snap.confirmed(cid)
+    try:
+        self._send(200, _fw.confirm_fw_change(cid))
+    except Exception as exc:
+        self._send(409, {"ok": False, "error": str(exc)})
+
+
+def route_post_firewall_reset(self, path, identity, body, raw):
+    # Legacy Save/Restore baseline buttons: "save" now records a manual
+    # snapshot (the Sep 1 /etc/tuxwall/fw-baseline is kept untouched);
+    # "restore" goes through the guarded snapshot flow.
+    action = (body.get("action") or "").lower()
+    if action == "save":
+        code, res = _fw.fw_snapshot_post("/api/firewall/snapshots",
+                                     {"note": "Saved with the Rules tab button"},
+                                     identity, _client_key(self))
+        self._send(code, res)
+    elif action == "restore":
+        _fw._fw_autosnap("legacy restore", identity)
+        code, res = _fw.fw_legacy_restore(identity, _client_key(self))
+        self._send(code, res)
+    else:
+        self._send(400, {
+            "ok": False,
+            "error": "unknown action; use 'save' or 'restore'",
+        })
+
+
+def route_post_firewall_snapshots_prefix(self, path, identity, body, raw):
+    code, res = _fw.fw_snapshot_post(path, body, identity, _client_key(self))
+    self._send(code, res)
+
+
+def route_post_crowdsec_ban(self, path, identity, body, raw):
+    try:
+        self._send(200, _crowd.ban_crowdsec_ip(body.get("ip"), body.get("duration")))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_community_settings(self, path, identity, body, raw):
+    # same-origin was checked above when Origin/Referer is present;
+    # this switch also refuses a POST that carries neither
+    if not (self.headers.get("Origin") or self.headers.get("Referer")):
+        self._send(403, {"ok": False, "error": "Origin header required"})
+        return
+    try:
+        self._send(200, _com.community_settings_update(body, identity, _client_key(self)))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)[:200]})
+
+
+def route_post_crowdsec_reporting_register(self, path, identity, body, raw):
+    try:
+        self._send(200, _com.community_reporting_register())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_crowdsec_community_bans_auto(self, path, identity, body, raw):
+    try:
+        self._send(200, _com.set_community_auto(bool(body.get("enabled"))))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_crowdsec_unban(self, path, identity, body, raw):
+    try:
+        self._send(200, _crowd.unban_crowdsec_ip(body.get("ip")))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_crowdsec_allowlists_add(self, path, identity, body, raw):
+    fn = {"add": _crowd.allowlist_add, "remove": _crowd.allowlist_remove,
+          "create": _crowd.allowlist_create}[path.rsplit("/", 1)[1]]
+    try:
+        code, res = fn(body, identity, _client_key(self))
+    except Exception as exc:
+        print("[allowlist] %s failed: %r" % (path, exc), flush=True)
+        code, res = 500, {"ok": False, "error": str(exc)[:200]}
+    self._send(code, res)
+
+
+def route_post_plugins_install(self, path, identity, body, raw):
+    try:
+        self._send(200, _ph.install_plugin_from_github(body, identity.get("username", "")))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_plugins_available(self, path, identity, body, raw):
+    try:
+        catalog = _ph.build_plugin_catalog()
+        installed = {}
+        for p in ((_ph.list_plugins() or {}).get("plugins") or []):
+            if p.get("id"):
+                installed[p["id"]] = str(p.get("version") or "")
+        for entry in (catalog.get("plugins") or []):
+            pid = entry.get("id")
+            entry["installed"] = pid in installed
+            if entry["installed"] and installed[pid]:
+                # semver-ish: "Update" when the catalog version
+                # is newer than what's on the box
+                try:
+                    def vt(v):
+                        return [int(x) for x in str(v).split(".")]
+                    entry["update"] = vt(entry.get("version") or "0") > vt(installed[pid])
+                except (ValueError, TypeError):
+                    entry["update"] = str(entry.get("version") or "") != installed[pid]
+            else:
+                entry["update"] = False
+        self._send(200, catalog)
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_plugins_prefix(self, path, identity, body, raw):
+    m = re.match(r"^/api/plugins/([a-z][a-z0-9-]{1,31})/(enable|config|action|uninstall|pin)$", path)
+    if not m:
+        self._send(404, {"ok": False, "error": "plugin route not found"})
+        return
+    pid, action = m.group(1), m.group(2)
+    try:
+        if action == "enable":
+            res = _ph._plugin_save_config(pid, {"enabled": bool(body.get("enabled"))})
+            if body.get("enabled") and os.geteuid() == 0:
+                try:
+                    _ph._plugin_account(pid)       # its own account now, not at the first run
+                except ValueError as exc:
+                    res["warning"] = str(exc)
+            self._send(200, res)
+        elif action == "config":
+            self._send(200, _ph._plugin_save_config(pid, body))
+        elif action == "uninstall":
+            self._send(200, _ph.uninstall_plugin(pid))
+        elif action == "pin":
+            self._send(200, _ph.plugin_repin(pid, body, identity.get("username", "")))
+        else:
+            result = _ph.plugin_action(pid, body.get("action") or "", body.get("payload") or {})
+            self._send(200, result)
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_incidents_ack(self, path, identity, body, raw):
+    try:
+        self._send(200, _alg._ack_incident(body.get("id"), identity.get("username", "")))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_incidents_ack_all(self, path, identity, body, raw):
+    self._send(200, _alg._ack_incidents(all_active=True, user=identity.get("username", "")))
+
+
+def route_post_incidents_dismiss(self, path, identity, body, raw):
+    try:
+        self._send(200, _alg._dismiss_incident(body.get("id")))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_incidents_silence(self, path, identity, body, raw):
+    try:
+        self._send(*_alg.silence_incident(body, identity))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_alerts_config(self, path, identity, body, raw):
+    try:
+        self._send(200, _alg.save_alert_config(body))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_alerts_test(self, path, identity, body, raw):
+    self._send(200, _alg.test_alert_config())
+
+
+def route_post_ddns_save(self, path, identity, body, raw):
+    self._send(*ddns_save(body, identity))
+
+
+def route_post_ddns_delete(self, path, identity, body, raw):
+    self._send(*ddns_delete(body, identity))
+
+
+def route_post_ddns_update(self, path, identity, body, raw):
+    self._send(*ddns_update_now(body, identity))
+
+
+def route_post_alerts_types(self, path, identity, body, raw):
+    try:
+        self._send(*_alg.save_alert_types(body, identity))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_crowdsec_blocklist_add(self, path, identity, body, raw):
+    try:
+        self._send(200, _crowd.add_custom_blocklist_entry(body.get("entry")))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_crowdsec_blocklist_remove(self, path, identity, body, raw):
+    try:
+        self._send(200, _crowd.remove_custom_blocklist_entry(body.get("entry")))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_security_canary_config(self, path, identity, body, raw):
+    result = _dec.set_canary_enabled(bool(body.get("enabled")))
+    self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_security_canary_libs_check(self, path, identity, body, raw):
+    who = (identity or {}).get("username") or "?"
+    try:
+        if path.endswith("/check"):
+            code, result = _dec.canary_libs_check_post(who)
+        else:
+            code, result = _dec.canary_libs_update_post(body, who)
+    except Exception as exc:
+        code, result = 500, {"ok": False, "error": str(exc)}
+    self._send(code, result)
+
+
+def route_post_security_tripwire_config(self, path, identity, body, raw):
+    # errors used to escape the handler (dropped connection, so the
+    # dashboard never showed "Password is incorrect")
+    try:
+        if path.endswith("/recovery/start"):
+            self._send(200, self._tripwire_recovery_start(body, identity,
+                                                          _client_key(self)))
+        elif path.endswith("/recovery/extend"):
+            self._send(200, _tw.tripwire_recovery_extend(body, identity, _client_key(self)))
+        elif path.endswith("/recovery/end"):
+            self._send(200, _tw.tripwire_recovery_end(identity, _client_key(self)))
+        elif path.endswith("/recovery/brief"):
+            self._send(200, dict(self._tripwire_brief(identity), ok=True))
+        elif path.endswith("/config") and "mode" in body:
+            self._send(200, _tw.tripwire_set_mode(body, identity, _client_key(self)))
+        elif path.endswith("/config"):
+            self._send(200, _tw.tripwire_configure(body, identity, _client_key(self)))
+        elif path.endswith("/checks"):
+            self._send(200, _tw.tripwire_configure(body, identity, _client_key(self),
+                                               keys=("checks",)))
+        elif path.endswith("/test"):
+            self._send(200, _tw.tripwire_test(body))
+        else:
+            self._send(200, _tw.tripwire_resolve(body, identity, _client_key(self)))
+    except _tw.TripwireConfirmRequired as exc:
+        self._send(409, {"ok": False, "confirm_required": True, "error": str(exc)})
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except PermissionError as exc:
+        self._send(403, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)[:200]})
+
+
+def route_post_security_honeypot_config(self, path, identity, body, raw):
+    self._send(200, _dec.set_honeypot_conf(body))
+
+
+def route_post_security_suricata_suppress(self, path, identity, body, raw):
+    self._send(*_ids.suricata_suppress_post(body, identity))
+
+
+def route_post_security_aide_check(self, path, identity, body, raw):
+    self._send(200, _aide.start_aide_run("check"))
+
+
+def route_post_security_aide_update(self, path, identity, body, raw):
+    self._send(200, _aide.start_aide_run("update"))
+
+
+def route_post_domains_add(self, path, identity, body, raw):
+    try:
+        self._send(200, add_domain(body))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_domains_update(self, path, identity, body, raw):
+    try:
+        self._send(200, update_domain(body))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_domains_delete(self, path, identity, body, raw):
+    try:
+        self._send(200, delete_domain(body))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_domains_import(self, path, identity, body, raw):
+    try:
+        self._send(200, import_domain(body))
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_domains_import_all(self, path, identity, body, raw):
+    try:
+        self._send(200, import_all_domains())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_legacy_backup_paths(self, path, identity, body, raw):
+    self._send(410, LEGACY_BACKUP_GONE)
+
+
+def route_post_backups_system_prefix(self, path, identity, body, raw):
+    self._backup_post(path, body, raw, identity)
+
+
+def route_post_system_kea_config(self, path, identity, body, raw):
+    kind = "kea" if path.endswith("kea-config") else "unbound"
+    try:
+        self._send(200, {"ok": True, **write_config(kind, body.get("content") or "")})
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_dhcp_form(self, path, identity, body, raw):
+    try:
+        self._send(200, save_dhcp_form(body or {}))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_unbound_form(self, path, identity, body, raw):
+    try:
+        self._send(200, save_unbound_form(body or {}))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_agent_status(self, path, identity, body, raw):
+    try:
+        health = self._agent_call("GET", "/global/health", timeout=5)
+        self._send(200, {"ok": True, "installed": True, "server": health})
+    except Exception as exc:
+        self._send(200, self._agent_error(exc))
+
+
+def route_post_agent_session(self, path, identity, body, raw):
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+    session_id = (qs.get("id") or [None])[0]
+    try:
+        if session_id:
+            data = self._agent_call("GET", "/session/" + urllib.parse.quote(session_id))
+        else:
+            data = self._agent_call("GET", "/session")
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_models(self, path, identity, body, raw):
+    try:
+        data = self._agent_call("GET", "/config/providers", timeout=10)
+        models = []
+        for p in (data.get("providers") or []):
+            pid = p.get("id")
+            for mid in (p.get("models") or {}):
+                models.append({
+                    "id": pid + "/" + mid,
+                    "provider": pid,
+                    "model": mid,
+                    "name": ((p.get("models") or {}).get(mid) or {}).get("name") or mid,
+                })
+        configured = ""
+        try:
+            conf = self._agent_call("GET", "/config", timeout=10)
+            configured = conf.get("model") or ""
+        except Exception:
+            pass
+        self._send(200, {"ok": True, "models": models,
+                         "default": _agp._agent_redact(data.get("default") or {}),
+                         "configured": configured})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_providers_prefix(self, path, identity, body, raw):
+    # key/provider management: admin-only via the default-deny gate
+    # above (same rule as every /api/agent route); never logs bodies
+    try:
+        if not self._agent_is_v2():
+            self._send(501, {"ok": False, "error": "Provider management needs the opencode 2.x agent"})
+            return
+        code, res = self._agent_providers_post(path, body)
+        self._send(code, res)
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)[:400]})
+    except _agp.AgentError as exc:
+        self._send(502, {"ok": False, "error": self._agent_err_text(exc)})
+    except Exception as exc:
+        self._agent_log("provider admin {} failed: {}".format(path, type(exc).__name__))
+        self._send(500, {"ok": False, "error": "Internal error ({})".format(type(exc).__name__)})
+    finally:
+        body = None
+
+
+def route_post_agent_permission(self, path, identity, body, raw):
+    try:
+        data = self._agent_call("GET", "/permission")
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_question(self, path, identity, body, raw):
+    try:
+        data = self._agent_call("GET", "/question")
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_question_reply(self, path, identity, body, raw):
+    request_id = (body.get("requestID") or "").strip()
+    answers = body.get("answers")
+    if not request_id or not isinstance(answers, list) or not answers:
+        self._send(400, {"ok": False, "error": "requestID and answers required"})
+        return
+    try:
+        data = self._agent_call(
+            "POST",
+            "/question/" + urllib.parse.quote(request_id) + "/reply",
+            {"answers": answers},
+        )
+        self._send(200, data if isinstance(data, dict) else {"ok": True})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_question_reject(self, path, identity, body, raw):
+    request_id = (body.get("requestID") or "").strip()
+    if not request_id:
+        self._send(400, {"ok": False, "error": "requestID required"})
+        return
+    try:
+        data = self._agent_call(
+            "POST",
+            "/question/" + urllib.parse.quote(request_id) + "/reject",
+        )
+        self._send(200, data if isinstance(data, dict) else {"ok": True})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_new(self, path, identity, body, raw):
+    try:
+        data = self._agent_call("POST", "/session", {})
+        if isinstance(data, dict):
+            data = dict(data)
+            data.setdefault("ok", True)
+        self._send(200, data)
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_permission_reply(self, path, identity, body, raw):
+    request_id = (body.get("requestID") or "").strip()
+    reply = (body.get("reply") or body.get("response") or "").strip()
+    if not request_id or reply not in ("once", "always", "reject"):
+        self._send(400, {"ok": False, "error": "requestID and reply (once/always/reject) required"})
+        return
+    try:
+        data = self._agent_call(
+            "POST",
+            "/permission/" + urllib.parse.quote(request_id) + "/reply",
+            {"reply": reply},
+        )
+        self._send(200, data if isinstance(data, dict) else {"ok": True})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_message(self, path, identity, body, raw):
+    session_id = (body.get("sessionID") or "").strip()
+    text = (body.get("text") or "").strip()
+    if not session_id or not text:
+        self._send(400, {"ok": False, "error": "sessionID and text required"})
+        return
+    payload = {"parts": [{"type": "text", "text": text}]}
+    model = (body.get("model") or "").strip()
+    if model and "/" in model:
+        provider_id, model_id = model.split("/", 1)
+        payload["model"] = {"providerID": provider_id, "modelID": model_id}
+    try:
+        if model and self._agent_is_v2():
+            try:
+                self._agent_v2_apply_model(session_id, model)
+            except _agp.AgentError as exc:
+                self._send(400, {"ok": False,
+                                 "error": "Could not switch to model {}: {}".format(
+                                     model, self._agent_err_text(exc))})
+                return
+        # async fire-and-forget: the browser follows progress via
+        # /api/agent/events (SSE) instead of waiting for this call
+        self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/prompt_async",
+            payload,
+            timeout=30,
+        )
+        self._send(200, {"ok": True, "async": True})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_shell(self, path, identity, body, raw):
+    # "!command" passthrough: run a shell command inside the session
+    session_id = (body.get("sessionID") or "").strip()
+    command = (body.get("command") or "").strip()
+    if not session_id or not command:
+        self._send(400, {"ok": False, "error": "sessionID and command required"})
+        return
+    payload = {"agent": "build", "command": command}
+    try:
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/shell",
+            payload, timeout=300)
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_command(self, path, identity, body, raw):
+    # execute an opencode slash command inside the session
+    session_id = (body.get("sessionID") or "").strip()
+    command = (body.get("command") or "").strip()
+    if not session_id or not command:
+        self._send(400, {"ok": False, "error": "sessionID and command required"})
+        return
+    payload = {"command": command}
+    for key in ("arguments", "messageID", "agent"):
+        if body.get(key):
+            payload[key] = body[key]
+    model = (body.get("model") or "").strip()
+    if model and "/" in model:
+        provider_id, model_id = model.split("/", 1)
+        payload["model"] = {"providerID": provider_id, "modelID": model_id}
+    try:
+        if model and self._agent_is_v2():
+            self._agent_v2_apply_model(session_id, model)
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/command",
+            payload, timeout=300)
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_abort(self, path, identity, body, raw):
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    try:
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/abort")
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_revert(self, path, identity, body, raw):
+    # /undo — revert the last (or given) message
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    payload = {}
+    if body.get("messageID"):
+        payload["messageID"] = body["messageID"]
+    try:
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/revert", payload)
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_unrevert(self, path, identity, body, raw):
+    # /redo — restore reverted messages
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    try:
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/unrevert")
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_summarize(self, path, identity, body, raw):
+    # /compact
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    payload = {}
+    model = (body.get("model") or "").strip()
+    if model and "/" in model:
+        provider_id, model_id = model.split("/", 1)
+        payload = {"providerID": provider_id, "modelID": model_id}
+    try:
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/summarize", payload,
+            timeout=300)
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_share(self, path, identity, body, raw):
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    try:
+        data = self._agent_call(
+            "POST", "/session/" + urllib.parse.quote(session_id) + "/share")
+        self._send(200, {"ok": True, "session": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_unshare(self, path, identity, body, raw):
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    try:
+        data = self._agent_call(
+            "DELETE", "/session/" + urllib.parse.quote(session_id) + "/share")
+        self._send(200, {"ok": True, "session": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_init(self, path, identity, body, raw):
+    # /init — analyze the project and write AGENTS.md
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    payload = {}
+    model = (body.get("model") or "").strip()
+    if model and "/" in model:
+        provider_id, model_id = model.split("/", 1)
+        payload = {"providerID": provider_id, "modelID": model_id}
+    try:
+        data = self._agent_call(
+            "POST",
+            "/session/" + urllib.parse.quote(session_id) + "/init", payload,
+            timeout=300)
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_delete(self, path, identity, body, raw):
+    session_id = (body.get("sessionID") or "").strip()
+    if not session_id:
+        self._send(400, {"ok": False, "error": "sessionID required"})
+        return
+    try:
+        data = self._agent_call(
+            "DELETE", "/session/" + urllib.parse.quote(session_id))
+        self._send(200, {"ok": True, "result": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_agent_session_rename(self, path, identity, body, raw):
+    session_id = (body.get("sessionID") or "").strip()
+    title = (body.get("title") or "").strip()
+    if not session_id or not title:
+        self._send(400, {"ok": False, "error": "sessionID and title required"})
+        return
+    try:
+        data = self._agent_call(
+            "PATCH", "/session/" + urllib.parse.quote(session_id),
+            {"title": title[:200]})
+        self._send(200, {"ok": True, "session": data})
+    except Exception as exc:
+        self._send(500, self._agent_error(exc))
+
+
+def route_post_ai_chat(self, path, identity, body, raw):
+    try:
+        messages = body.get("messages") or []
+        model = body.get("model") or None
+        if not isinstance(messages, list):
+            raise ValueError("messages must be a list")
+        self._send(200, _ai.ai_chat(messages, model))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_security_ai_config(self, path, identity, body, raw):
+    try:
+        self._send(200, _ai.save_llm_conf(body))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_updates_check(self, path, identity, body, raw):
+    op = "check" if path.endswith("check") else "apply"
+    try:
+        self._send(200, start_update(op))
+    except Exception as exc:
+        self._send(409 if "already" in str(exc) else 500, {"ok": False, "error": str(exc)})
+
+
+def route_post_themes_active(self, path, identity, body, raw):
+    try:
+        self._send(200, set_active_theme(body.get("id")))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_themes_upload(self, path, identity, body, raw):
+    try:
+        payload = validate_theme_payload(body)
+        theme = save_custom_theme(payload)
+        self._send(200, {"ok": True, "theme": theme})
+    except FileExistsError as exc:
+        self._send(409, {"ok": False, "error": str(exc)})
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_themes_delete(self, path, identity, body, raw):
+    try:
+        self._send(200, delete_custom_theme(body.get("id")))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_ui_router_location(self, path, identity, body, raw):
+    try:
+        self._send(200, set_router_location(body.get("lat"), body.get("lon")))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_self_restart(self, path, identity, body, raw):
+    # Internal-use restart: writes unbound conf and restarts tuxwall service
+    try:
+        _ensure_unbound_local_actions()
+        subprocess.Popen(["systemctl", "restart", "tuxwall.service", "--no-block"])
+        self._send(200, {"ok": True})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_reboot(self, path, identity, body, raw):
+    try:
+        self._send(200, system_reboot())
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_system_hostname(self, path, identity, body, raw):
+    try:
+        new_name = set_hostname((body.get("hostname") or "").strip())
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+        return
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+        return
+    self._send(200, {"ok": True, "hostname": new_name})
+
+
+def route_post_reservations_add(self, path, identity, body, raw):
+    try:
+        self._send(200, add_reservation(body))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_reservations_edit(self, path, identity, body, raw):
+    try:
+        self._send(200, edit_reservation(body))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_reservations_delete(self, path, identity, body, raw):
+    try:
+        self._send(200, delete_reservation(body))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_portforward_add(self, path, identity, body, raw):
+    try:
+        _fw._fw_nat_guard("portforward/add", body, identity)
+        self._send(200, add_portforward(body))
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_portforward_delete(self, path, identity, body, raw):
+    try:
+        _fw._fw_nat_guard("portforward/delete", body, identity)
+        self._send(200, delete_portforward(body))
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_portforward_toggle(self, path, identity, body, raw):
+    try:
+        _fw._fw_nat_guard("portforward/toggle", body, identity)
+        self._send(200, toggle_portforward(body))
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_dmz_enable(self, path, identity, body, raw):
+    try:
+        _fw._fw_nat_guard("dmz/enable", body, identity)
+        self._send(200, enable_dmz(body))
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_dmz_disable(self, path, identity, body, raw):
+    try:
+        _fw._fw_nat_guard("dmz/disable", body, identity)
+        self._send(200, disable_dmz(body))
+    except _fw._FwRefused as exc:
+        self._send(exc.status, exc.payload)
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+def route_post_interfaces_plan(self, path, identity, body, raw):
+    self._send(*interfaces_plan(body, _client_key(self)))
+
+
+def route_post_devices_feeds_update(self, path, identity, body, raw):
+    self._send(*_devm.devices_post(path, body, identity, _client_key(self)))
+
+
+def route_post_https_settings(self, path, identity, body, raw):
+    self._send(*https_post(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
+
+
+def route_post_interfaces_apply(self, path, identity, body, raw):
+    self._send(*interfaces_apply(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
+
+
+def route_post_interfaces_ipv6_takeover_preview(self, path, identity, body, raw):
+    self._send(*ipv6_takeover_api(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
+
+
+def route_post_vlans_policy_delete(self, path, identity, body, raw):
+    try:
+        self._send(200, delete_vlan_policy(body))
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except Exception as exc:
+        self._send(500, {"ok": False, "error": str(exc)})
+
+
+POST_ROUTES = (
+    ("/api/blocklists/add", route_post_blocklists_add),
+    ("/api/blocklists/remove", route_post_blocklists_remove),
+    ("/api/blocklists/toggle", route_post_blocklists_toggle),
+    ("/api/leases/ban", route_post_leases_ban),
+    ("/api/leases/unban", route_post_leases_unban),
+    ("/api/blocklists/whitelist/add", route_post_blocklists_whitelist_add),
+    ("/api/blocklists/whitelist/remove", route_post_blocklists_whitelist_remove),
+    ("/api/rpz/add", route_post_rpz_add),
+    ("/api/rpz/import", route_post_rpz_import),
+    ("/api/rpz/remove", route_post_rpz_remove),
+    ("/api/rpz/apply", route_post_rpz_apply),
+    ("/api/rpz/feed/add", route_post_rpz_feed_add),
+    ("/api/rpz/feed/refresh", route_post_rpz_feed_refresh),
+    ("/api/rpz/feed/remove", route_post_rpz_feed_remove),
+    ("/api/rpz/feed/toggle", route_post_rpz_feed_toggle),
+    ("/api/diagnose", route_post_diagnose),
+    ("/api/blocklists/update", route_post_blocklists_update),
+    ("/api/wireguard/setup", route_post_wireguard_setup),
+    ("/api/wireguard/peer/add", route_post_wireguard_peer_add),
+    ("/api/wireguard/peer/remove", route_post_wireguard_peer_remove),
+    ("/api/wireguard/peer/rename", route_post_wireguard_peer_rename),
+    ("/api/wireguard/peer/config", route_post_wireguard_peer_config),
+    ("/api/wireguard/start", route_post_wireguard_start),
+    ("/api/system/services/action", route_post_system_services_action),
+    ("/api/wireguard/stop", route_post_wireguard_stop),
+    (("/api/firewall/allow", "/api/firewall/delete", "/api/firewall/move", "/api/firewall/enable", "/api/firewall/default", "/api/firewall/logging"), route_post_firewall_allow),
+    ("/api/firewall/apply", route_post_firewall_apply),
+    ("/api/firewall/confirm", route_post_firewall_confirm),
+    ("/api/firewall/reset", route_post_firewall_reset),
+    (lambda path: path.startswith("/api/firewall/snapshots"), route_post_firewall_snapshots_prefix),
+    ("/api/crowdsec/ban", route_post_crowdsec_ban),
+    ("/api/community/settings", route_post_community_settings),
+    ("/api/crowdsec/reporting/register", route_post_crowdsec_reporting_register),
+    ("/api/crowdsec/community-bans/auto", route_post_crowdsec_community_bans_auto),
+    ("/api/crowdsec/unban", route_post_crowdsec_unban),
+    (("/api/crowdsec/allowlists/add", "/api/crowdsec/allowlists/remove", "/api/crowdsec/allowlists/create"), route_post_crowdsec_allowlists_add),
+    ("/api/plugins/install", route_post_plugins_install),
+    ("/api/plugins/available", route_post_plugins_available),
+    (lambda path: path.startswith("/api/plugins/"), route_post_plugins_prefix),
+    ("/api/incidents/ack", route_post_incidents_ack),
+    ("/api/incidents/ack-all", route_post_incidents_ack_all),
+    ("/api/incidents/dismiss", route_post_incidents_dismiss),
+    ("/api/incidents/silence", route_post_incidents_silence),
+    ("/api/alerts/config", route_post_alerts_config),
+    ("/api/alerts/test", route_post_alerts_test),
+    ("/api/ddns/save", route_post_ddns_save),
+    ("/api/ddns/delete", route_post_ddns_delete),
+    ("/api/ddns/update", route_post_ddns_update),
+    ("/api/alerts/types", route_post_alerts_types),
+    ("/api/crowdsec/blocklist/add", route_post_crowdsec_blocklist_add),
+    ("/api/crowdsec/blocklist/remove", route_post_crowdsec_blocklist_remove),
+    ("/api/security/canary/config", route_post_security_canary_config),
+    (("/api/security/canary/libs/check", "/api/security/canary/libs/update"), route_post_security_canary_libs_check),
+    (("/api/security/tripwire/config", "/api/security/tripwire/resolve", "/api/security/tripwire/checks", "/api/security/tripwire/test", "/api/security/tripwire/recovery/start", "/api/security/tripwire/recovery/extend", "/api/security/tripwire/recovery/end", "/api/security/tripwire/recovery/brief"), route_post_security_tripwire_config),
+    ("/api/security/honeypot/config", route_post_security_honeypot_config),
+    ("/api/security/suricata/suppress", route_post_security_suricata_suppress),
+    ("/api/security/aide/check", route_post_security_aide_check),
+    ("/api/security/aide/update", route_post_security_aide_update),
+    ("/api/domains/add", route_post_domains_add),
+    ("/api/domains/update", route_post_domains_update),
+    ("/api/domains/delete", route_post_domains_delete),
+    ("/api/domains/import", route_post_domains_import),
+    ("/api/domains/import-all", route_post_domains_import_all),
+    (lambda path: path in LEGACY_BACKUP_PATHS, route_post_legacy_backup_paths),
+    (lambda path: path.startswith("/api/backups/system/"), route_post_backups_system_prefix),
+    (("/api/system/kea-config", "/api/system/unbound-config"), route_post_system_kea_config),
+    ("/api/system/dhcp-form", route_post_system_dhcp_form),
+    ("/api/system/unbound-form", route_post_system_unbound_form),
+    ("/api/agent/status", route_post_agent_status),
+    ("/api/agent/session", route_post_agent_session),
+    ("/api/agent/models", route_post_agent_models),
+    (lambda path: path.startswith("/api/agent/providers") or path == "/api/agent/models/default", route_post_agent_providers_prefix),
+    ("/api/agent/permission", route_post_agent_permission),
+    ("/api/agent/question", route_post_agent_question),
+    ("/api/agent/question/reply", route_post_agent_question_reply),
+    ("/api/agent/question/reject", route_post_agent_question_reject),
+    ("/api/agent/session/new", route_post_agent_session_new),
+    ("/api/agent/permission/reply", route_post_agent_permission_reply),
+    ("/api/agent/message", route_post_agent_message),
+    ("/api/agent/shell", route_post_agent_shell),
+    ("/api/agent/command", route_post_agent_command),
+    ("/api/agent/session/abort", route_post_agent_session_abort),
+    ("/api/agent/session/revert", route_post_agent_session_revert),
+    ("/api/agent/session/unrevert", route_post_agent_session_unrevert),
+    ("/api/agent/session/summarize", route_post_agent_session_summarize),
+    ("/api/agent/session/share", route_post_agent_session_share),
+    ("/api/agent/session/unshare", route_post_agent_session_unshare),
+    ("/api/agent/session/init", route_post_agent_session_init),
+    ("/api/agent/session/delete", route_post_agent_session_delete),
+    ("/api/agent/session/rename", route_post_agent_session_rename),
+    ("/api/ai/chat", route_post_ai_chat),
+    ("/api/security/ai-config", route_post_security_ai_config),
+    (("/api/system/updates/check", "/api/system/updates/apply"), route_post_system_updates_check),
+    ("/api/themes/active", route_post_themes_active),
+    ("/api/themes/upload", route_post_themes_upload),
+    ("/api/themes/delete", route_post_themes_delete),
+    ("/api/ui/router-location", route_post_ui_router_location),
+    ("/api/system/self-restart", route_post_system_self_restart),
+    ("/api/system/reboot", route_post_system_reboot),
+    ("/api/system/hostname", route_post_system_hostname),
+    ("/api/reservations/add", route_post_reservations_add),
+    ("/api/reservations/edit", route_post_reservations_edit),
+    ("/api/reservations/delete", route_post_reservations_delete),
+    ("/api/portforward/add", route_post_portforward_add),
+    ("/api/portforward/delete", route_post_portforward_delete),
+    ("/api/portforward/toggle", route_post_portforward_toggle),
+    ("/api/dmz/enable", route_post_dmz_enable),
+    ("/api/dmz/disable", route_post_dmz_disable),
+    ("/api/interfaces/plan", route_post_interfaces_plan),
+    (lambda path: path in ("/api/devices/feeds/update", "/api/devices/feeds/key", "/api/devices/indicators",
+             "/api/devices/alerts", "/api/devices/silence", "/api/devices/zeek-checksums",
+             "/api/devices/detectors")
+             or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine|forget)$", path), route_post_devices_feeds_update),
+    (("/api/https/settings", "/api/https/regenerate", "/api/https/custom-cert", "/api/https/dismiss-announce"), route_post_https_settings),
+    (("/api/interfaces/apply", "/api/interfaces/confirm", "/api/interfaces/rollback"), route_post_interfaces_apply),
+    (("/api/interfaces/ipv6-takeover/preview", "/api/interfaces/ipv6-takeover/apply", "/api/interfaces/ipv6-takeover/confirm", "/api/interfaces/ipv6-takeover/rollback", "/api/interfaces/ipv6-takeover/undo"), route_post_interfaces_ipv6_takeover_preview),
+    ("/api/vlans/policy/delete", route_post_vlans_policy_delete),
+)
+
+
+
 class Handler(_agp.AgentProxy, BaseHTTPRequestHandler):
 
     def handle_one_request(self):
@@ -6217,1095 +7539,11 @@ class Handler(_agp.AgentProxy, BaseHTTPRequestHandler):
                 return
             return
 
-        if path == "/api/blocklists/add":
-            url = (body.get("url") or "").strip()
-            if not _dnsf.valid_blocklist_url(url):
-                self._send(400, {"ok": False, "error": "Invalid URL"})
+        for match, route in POST_ROUTES:
+            if _route_match(match, path):
+                route(self, path, identity, body, raw)
                 return
-            sources = _dnsf.ensure_blocklist_config()
-            if any(s.get("url") == url for s in sources):
-                self._send(409, {"ok": False, "error": "List already added"})
-                return
-            sources.append({
-                "url": url,
-                "enabled": True,
-                "added_at": time.time(),
-                "last_status": None,
-                "last_error": None,
-                "last_updated": None,
-                "domains": 0,
-            })
-            _dnsf.save_blocklists(sources)
-            self._send(200, _dnsf.build_blocklists())
-
-        elif path == "/api/blocklists/remove":
-            url = (body.get("url") or "").strip()
-            sources = _dnsf.ensure_blocklist_config()
-            sources = [s for s in sources if s.get("url") != url]
-            _dnsf.save_blocklists(sources)
-            self._send(200, _dnsf.build_blocklists())
-
-        elif path == "/api/blocklists/toggle":
-            url = (body.get("url") or "").strip()
-            sources = _dnsf.ensure_blocklist_config()
-            for src in sources:
-                if src.get("url") == url:
-                    src["enabled"] = not src.get("enabled", True)
-            _dnsf.save_blocklists(sources)
-            self._send(200, _dnsf.build_blocklists())
-
-        elif path == "/api/leases/ban":
-            ip = (body.get("ip") or "").strip()
-            if not IPV4_RE.match(ip):
-                self._send(400, {"ok": False, "error": "Invalid IP address"})
-                return
-            try:
-                if _fw_edit is not None and _fw_guard is not None:
-                    _fw._fw_guard_run(lambda cur: _fw_edit.propose_insert(
-                        cur, None, "deny from %s to any" % ip, before=1)[0], _client_key(self), "ban %s" % ip)
-                    _fw._fw_autosnap("ban %s" % ip, identity)
-                changed = _dnsf.ban_client(ip, body.get("hostname") or "", body.get("mac") or "")
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-                return
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-                return
-            self._send(200, {"ok": True, "banned": True, "changed": changed})
-
-        elif path == "/api/leases/unban":
-            ip = (body.get("ip") or "").strip()
-            if not IPV4_RE.match(ip):
-                self._send(400, {"ok": False, "error": "Invalid IP address"})
-                return
-            try:
-                changed = _dnsf.unban_client(ip)
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-                return
-            self._send(200, {"ok": True, "banned": False, "changed": changed})
-
-        elif path == "/api/blocklists/whitelist/add":
-            dom = _dnsf.valid_whitelist_domain(body.get("domain") or "")
-            if not dom:
-                self._send(400, {"ok": False, "error": "Invalid domain"})
-                return
-            whitelist = set(_dnsf.load_whitelist())
-            whitelist = {w for w in whitelist if not w.endswith("." + dom)}
-            if dom not in whitelist and not any(dom.endswith("." + w) for w in whitelist):
-                whitelist.add(dom)
-            _dnsf.save_whitelist(whitelist)
-            self._send(200, _dnsf.build_blocklists())
-
-        elif path == "/api/blocklists/whitelist/remove":
-            dom = _dnsf.normalize_domain(body.get("domain") or "")
-            if not dom:
-                self._send(400, {"ok": False, "error": "Invalid domain"})
-                return
-            whitelist = set(_dnsf.load_whitelist())
-            whitelist.discard(dom)
-            _dnsf.save_whitelist(whitelist)
-            self._send(200, _dnsf.build_blocklists())
-
-        elif path == "/api/rpz/add":
-            result = _dnsf.add_rpz_entry(
-                body.get("domain") or "",
-                (body.get("action") or "").strip(),
-                body.get("target") or "",
-                body.get("note") or "",
-                (body.get("match") or "").strip() or None,
-            )
-            self._send(200 if result.get("ok") else 400, result)
-
-        elif path == "/api/rpz/import":
-            self._send(200, _dnsf.rpz_import(body.get("text") or ""))
-
-        elif path == "/api/rpz/remove":
-            result = _dnsf.remove_rpz_entry(body.get("domain") or "")
-            self._send(200 if result.get("ok") else 400, result)
-
-        elif path == "/api/rpz/apply":
-            try:
-                _dnsf.apply_rpz()
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-                return
-            self._send(200, {"ok": True, "message": "RPZ zone applied and Unbound reloaded"})
-
-        elif path == "/api/rpz/feed/add":
-            result = _dnsf.add_rpz_feed(body.get("url") or "", body.get("name") or "")
-            self._send(200 if result.get("ok") else 400, result)
-
-        elif path == "/api/rpz/feed/refresh":
-            try:
-                result = _dnsf.refresh_rpz_feeds()
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-                return
-            self._send(200, result)
-
-        elif path == "/api/rpz/feed/remove":
-            result = _dnsf.remove_rpz_feed(body.get("url") or "")
-            self._send(200 if result.get("ok") else 400, result)
-
-        elif path == "/api/rpz/feed/toggle":
-            result = _dnsf.toggle_rpz_feed(body.get("url") or "")
-            self._send(200 if result.get("ok") else 400, result)
-
-        elif path == "/api/diagnose":
-            self._send(200, build_diagnose(body.get("target", "")))
-
-        elif path == "/api/blocklists/update":
-            if _dnsf.BLOCKLIST_STATE["status"] == "updating":
-                self._send(200, _dnsf.build_blocklists())
-                return
-            threading.Thread(target=_dnsf.run_blocklist_update, daemon=True).start()
-            self._send(202, _dnsf.build_blocklists())
-
-        elif path == "/api/wireguard/setup":
-            try:
-                self._send(200, _wgm.setup_wireguard(body))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/wireguard/peer/add":
-            try:
-                self._send(200, _wgm.add_wg_peer(body.get("name") or ""))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/wireguard/peer/remove":
-            pk = (body.get("public_key") or "").strip()
-            if not pk:
-                self._send(400, {"ok": False, "error": "Missing public key"})
-                return
-            try:
-                self._send(200, _wgm.remove_wg_peer(pk))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/wireguard/peer/rename":
-            pk = (body.get("public_key") or "").strip()
-            if not pk:
-                self._send(400, {"ok": False, "error": "Missing public key"})
-                return
-            try:
-                self._send(200, _wgm.rename_wg_peer(pk, body.get("name") or ""))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/wireguard/peer/config":
-            pk = (body.get("public_key") or "").strip()
-            if not pk:
-                self._send(400, {"ok": False, "error": "Missing public key"})
-                return
-            try:
-                self._send(200, _wgm.peer_config(pk))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/wireguard/start":
-            try:
-                _wgm.wg_interface_start()
-                self._send(200, {"ok": True})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/services/action":
-            try:
-                self._send(200, service_action(body.get("unit") or "", body.get("action") or ""))
-            except Exception as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/wireguard/stop":
-            try:
-                _wgm.wg_interface_stop()
-                self._send(200, {"ok": True})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path in ("/api/firewall/allow", "/api/firewall/delete", "/api/firewall/move",
-                      "/api/firewall/enable", "/api/firewall/default", "/api/firewall/logging"):
-            cip = _client_key(self)
-            _fw._fw_autosnap(path.rsplit("/", 1)[-1], identity)
-            try:
-                if path == "/api/firewall/allow":
-                    res = _fw.add_firewall_rule(body.get("rule") or "", client_ip=cip)
-                elif path == "/api/firewall/delete":
-                    res = _fw.delete_firewall_rule(body, client_ip=cip)
-                elif path == "/api/firewall/move":
-                    spec = body if body.get("to") and body.get("action") and body.get("from") else None
-                    res = _fw.move_firewall_rule(body.get("number"), body.get("direction"),
-                                             expected_spec=spec, client_ip=cip)
-                elif path == "/api/firewall/enable":
-                    res = _fw.set_firewall_enabled(bool(body.get("enabled")))
-                elif path == "/api/firewall/default":
-                    res = _fw.set_firewall_default(body.get("direction"), body.get("policy"), client_ip=cip)
-                else:
-                    res = _fw.set_firewall_logging(body.get("level"))
-                self._send(200, res)
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/firewall/apply":
-            code, res = _fw.fw_apply(body, identity, _client_key(self))
-            self._send(code, res)
-
-        elif path == "/api/firewall/confirm":
-            cid = str(body.get("id") or "")
-            if _fw_snap is not None:
-                _fw_snap.confirmed(cid)
-            try:
-                self._send(200, _fw.confirm_fw_change(cid))
-            except Exception as exc:
-                self._send(409, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/firewall/reset":
-            # Legacy Save/Restore baseline buttons: "save" now records a manual
-            # snapshot (the Sep 1 /etc/tuxwall/fw-baseline is kept untouched);
-            # "restore" goes through the guarded snapshot flow.
-            action = (body.get("action") or "").lower()
-            if action == "save":
-                code, res = _fw.fw_snapshot_post("/api/firewall/snapshots",
-                                             {"note": "Saved with the Rules tab button"},
-                                             identity, _client_key(self))
-                self._send(code, res)
-            elif action == "restore":
-                _fw._fw_autosnap("legacy restore", identity)
-                code, res = _fw.fw_legacy_restore(identity, _client_key(self))
-                self._send(code, res)
-            else:
-                self._send(400, {
-                    "ok": False,
-                    "error": "unknown action; use 'save' or 'restore'",
-                })
-
-        elif path.startswith("/api/firewall/snapshots"):
-            code, res = _fw.fw_snapshot_post(path, body, identity, _client_key(self))
-            self._send(code, res)
-
-        elif path == "/api/crowdsec/ban":
-            try:
-                self._send(200, _crowd.ban_crowdsec_ip(body.get("ip"), body.get("duration")))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/community/settings":
-            # same-origin was checked above when Origin/Referer is present;
-            # this switch also refuses a POST that carries neither
-            if not (self.headers.get("Origin") or self.headers.get("Referer")):
-                self._send(403, {"ok": False, "error": "Origin header required"})
-                return
-            try:
-                self._send(200, _com.community_settings_update(body, identity, _client_key(self)))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)[:200]})
-        elif path == "/api/crowdsec/reporting/register":
-            try:
-                self._send(200, _com.community_reporting_register())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/crowdsec/community-bans/auto":
-            try:
-                self._send(200, _com.set_community_auto(bool(body.get("enabled"))))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/crowdsec/unban":
-            try:
-                self._send(200, _crowd.unban_crowdsec_ip(body.get("ip")))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path in ("/api/crowdsec/allowlists/add", "/api/crowdsec/allowlists/remove",
-                      "/api/crowdsec/allowlists/create"):
-            fn = {"add": _crowd.allowlist_add, "remove": _crowd.allowlist_remove,
-                  "create": _crowd.allowlist_create}[path.rsplit("/", 1)[1]]
-            try:
-                code, res = fn(body, identity, _client_key(self))
-            except Exception as exc:
-                print("[allowlist] %s failed: %r" % (path, exc), flush=True)
-                code, res = 500, {"ok": False, "error": str(exc)[:200]}
-            self._send(code, res)
-
-        elif path == "/api/plugins/install":
-            try:
-                self._send(200, _ph.install_plugin_from_github(body, identity.get("username", "")))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-        elif path == "/api/plugins/available":
-            try:
-                catalog = _ph.build_plugin_catalog()
-                installed = {}
-                for p in ((_ph.list_plugins() or {}).get("plugins") or []):
-                    if p.get("id"):
-                        installed[p["id"]] = str(p.get("version") or "")
-                for entry in (catalog.get("plugins") or []):
-                    pid = entry.get("id")
-                    entry["installed"] = pid in installed
-                    if entry["installed"] and installed[pid]:
-                        # semver-ish: "Update" when the catalog version
-                        # is newer than what's on the box
-                        try:
-                            def vt(v):
-                                return [int(x) for x in str(v).split(".")]
-                            entry["update"] = vt(entry.get("version") or "0") > vt(installed[pid])
-                        except (ValueError, TypeError):
-                            entry["update"] = str(entry.get("version") or "") != installed[pid]
-                    else:
-                        entry["update"] = False
-                self._send(200, catalog)
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path.startswith("/api/plugins/"):
-            m = re.match(r"^/api/plugins/([a-z][a-z0-9-]{1,31})/(enable|config|action|uninstall|pin)$", path)
-            if not m:
-                self._send(404, {"ok": False, "error": "plugin route not found"})
-                return
-            pid, action = m.group(1), m.group(2)
-            try:
-                if action == "enable":
-                    res = _ph._plugin_save_config(pid, {"enabled": bool(body.get("enabled"))})
-                    if body.get("enabled") and os.geteuid() == 0:
-                        try:
-                            _ph._plugin_account(pid)       # its own account now, not at the first run
-                        except ValueError as exc:
-                            res["warning"] = str(exc)
-                    self._send(200, res)
-                elif action == "config":
-                    self._send(200, _ph._plugin_save_config(pid, body))
-                elif action == "uninstall":
-                    self._send(200, _ph.uninstall_plugin(pid))
-                elif action == "pin":
-                    self._send(200, _ph.plugin_repin(pid, body, identity.get("username", "")))
-                else:
-                    result = _ph.plugin_action(pid, body.get("action") or "", body.get("payload") or {})
-                    self._send(200, result)
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/incidents/ack":
-            try:
-                self._send(200, _alg._ack_incident(body.get("id"), identity.get("username", "")))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/incidents/ack-all":
-            self._send(200, _alg._ack_incidents(all_active=True, user=identity.get("username", "")))
-
-        elif path == "/api/incidents/dismiss":
-            try:
-                self._send(200, _alg._dismiss_incident(body.get("id")))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/incidents/silence":
-            try:
-                self._send(*_alg.silence_incident(body, identity))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/alerts/config":
-            try:
-                self._send(200, _alg.save_alert_config(body))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/alerts/test":
-            self._send(200, _alg.test_alert_config())
-
-        elif path == "/api/ddns/save":
-            self._send(*ddns_save(body, identity))
-
-        elif path == "/api/ddns/delete":
-            self._send(*ddns_delete(body, identity))
-
-        elif path == "/api/ddns/update":
-            self._send(*ddns_update_now(body, identity))
-
-        elif path == "/api/alerts/types":
-            try:
-                self._send(*_alg.save_alert_types(body, identity))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/crowdsec/blocklist/add":
-            try:
-                self._send(200, _crowd.add_custom_blocklist_entry(body.get("entry")))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/crowdsec/blocklist/remove":
-            try:
-                self._send(200, _crowd.remove_custom_blocklist_entry(body.get("entry")))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/security/canary/config":
-            result = _dec.set_canary_enabled(bool(body.get("enabled")))
-            self._send(200 if result.get("ok") else 400, result)
-
-        elif path in ("/api/security/canary/libs/check", "/api/security/canary/libs/update"):
-            who = (identity or {}).get("username") or "?"
-            try:
-                if path.endswith("/check"):
-                    code, result = _dec.canary_libs_check_post(who)
-                else:
-                    code, result = _dec.canary_libs_update_post(body, who)
-            except Exception as exc:
-                code, result = 500, {"ok": False, "error": str(exc)}
-            self._send(code, result)
-
-        elif path in ("/api/security/tripwire/config", "/api/security/tripwire/resolve",
-                      "/api/security/tripwire/checks", "/api/security/tripwire/test",
-                      "/api/security/tripwire/recovery/start",
-                      "/api/security/tripwire/recovery/extend",
-                      "/api/security/tripwire/recovery/end",
-                      "/api/security/tripwire/recovery/brief"):
-            # errors used to escape the handler (dropped connection, so the
-            # dashboard never showed "Password is incorrect")
-            try:
-                if path.endswith("/recovery/start"):
-                    self._send(200, self._tripwire_recovery_start(body, identity,
-                                                                  _client_key(self)))
-                elif path.endswith("/recovery/extend"):
-                    self._send(200, _tw.tripwire_recovery_extend(body, identity, _client_key(self)))
-                elif path.endswith("/recovery/end"):
-                    self._send(200, _tw.tripwire_recovery_end(identity, _client_key(self)))
-                elif path.endswith("/recovery/brief"):
-                    self._send(200, dict(self._tripwire_brief(identity), ok=True))
-                elif path.endswith("/config") and "mode" in body:
-                    self._send(200, _tw.tripwire_set_mode(body, identity, _client_key(self)))
-                elif path.endswith("/config"):
-                    self._send(200, _tw.tripwire_configure(body, identity, _client_key(self)))
-                elif path.endswith("/checks"):
-                    self._send(200, _tw.tripwire_configure(body, identity, _client_key(self),
-                                                       keys=("checks",)))
-                elif path.endswith("/test"):
-                    self._send(200, _tw.tripwire_test(body))
-                else:
-                    self._send(200, _tw.tripwire_resolve(body, identity, _client_key(self)))
-            except _tw.TripwireConfirmRequired as exc:
-                self._send(409, {"ok": False, "confirm_required": True, "error": str(exc)})
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except PermissionError as exc:
-                self._send(403, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)[:200]})
-
-        elif path == "/api/security/honeypot/config":
-            self._send(200, _dec.set_honeypot_conf(body))
-
-        elif path == "/api/security/suricata/suppress":
-            self._send(*_ids.suricata_suppress_post(body, identity))
-
-        elif path == "/api/security/aide/check":
-            self._send(200, _aide.start_aide_run("check"))
-
-        elif path == "/api/security/aide/update":
-            self._send(200, _aide.start_aide_run("update"))
-
-
-        elif path == "/api/domains/add":
-            try:
-                self._send(200, add_domain(body))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/domains/update":
-            try:
-                self._send(200, update_domain(body))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/domains/delete":
-            try:
-                self._send(200, delete_domain(body))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/domains/import":
-            try:
-                self._send(200, import_domain(body))
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/domains/import-all":
-            try:
-                self._send(200, import_all_domains())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path in LEGACY_BACKUP_PATHS:
-            self._send(410, LEGACY_BACKUP_GONE)
-
-        elif path.startswith("/api/backups/system/"):
-            self._backup_post(path, body, raw, identity)
-
-        elif path in ("/api/system/kea-config", "/api/system/unbound-config"):
-            kind = "kea" if path.endswith("kea-config") else "unbound"
-            try:
-                self._send(200, {"ok": True, **write_config(kind, body.get("content") or "")})
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/dhcp-form":
-            try:
-                self._send(200, save_dhcp_form(body or {}))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/unbound-form":
-            try:
-                self._send(200, save_unbound_form(body or {}))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/agent/status":
-            try:
-                health = self._agent_call("GET", "/global/health", timeout=5)
-                self._send(200, {"ok": True, "installed": True, "server": health})
-            except Exception as exc:
-                self._send(200, self._agent_error(exc))
-
-        elif path == "/api/agent/session":
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            session_id = (qs.get("id") or [None])[0]
-            try:
-                if session_id:
-                    data = self._agent_call("GET", "/session/" + urllib.parse.quote(session_id))
-                else:
-                    data = self._agent_call("GET", "/session")
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/models":
-            try:
-                data = self._agent_call("GET", "/config/providers", timeout=10)
-                models = []
-                for p in (data.get("providers") or []):
-                    pid = p.get("id")
-                    for mid in (p.get("models") or {}):
-                        models.append({
-                            "id": pid + "/" + mid,
-                            "provider": pid,
-                            "model": mid,
-                            "name": ((p.get("models") or {}).get(mid) or {}).get("name") or mid,
-                        })
-                configured = ""
-                try:
-                    conf = self._agent_call("GET", "/config", timeout=10)
-                    configured = conf.get("model") or ""
-                except Exception:
-                    pass
-                self._send(200, {"ok": True, "models": models,
-                                 "default": _agp._agent_redact(data.get("default") or {}),
-                                 "configured": configured})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path.startswith("/api/agent/providers") or path == "/api/agent/models/default":
-            # key/provider management: admin-only via the default-deny gate
-            # above (same rule as every /api/agent route); never logs bodies
-            try:
-                if not self._agent_is_v2():
-                    self._send(501, {"ok": False, "error": "Provider management needs the opencode 2.x agent"})
-                    return
-                code, res = self._agent_providers_post(path, body)
-                self._send(code, res)
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)[:400]})
-            except _agp.AgentError as exc:
-                self._send(502, {"ok": False, "error": self._agent_err_text(exc)})
-            except Exception as exc:
-                self._agent_log("provider admin {} failed: {}".format(path, type(exc).__name__))
-                self._send(500, {"ok": False, "error": "Internal error ({})".format(type(exc).__name__)})
-            finally:
-                body = None
-
-        elif path == "/api/agent/permission":
-            try:
-                data = self._agent_call("GET", "/permission")
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/question":
-            try:
-                data = self._agent_call("GET", "/question")
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/question/reply":
-            request_id = (body.get("requestID") or "").strip()
-            answers = body.get("answers")
-            if not request_id or not isinstance(answers, list) or not answers:
-                self._send(400, {"ok": False, "error": "requestID and answers required"})
-                return
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/question/" + urllib.parse.quote(request_id) + "/reply",
-                    {"answers": answers},
-                )
-                self._send(200, data if isinstance(data, dict) else {"ok": True})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/question/reject":
-            request_id = (body.get("requestID") or "").strip()
-            if not request_id:
-                self._send(400, {"ok": False, "error": "requestID required"})
-                return
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/question/" + urllib.parse.quote(request_id) + "/reject",
-                )
-                self._send(200, data if isinstance(data, dict) else {"ok": True})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/new":
-            try:
-                data = self._agent_call("POST", "/session", {})
-                if isinstance(data, dict):
-                    data = dict(data)
-                    data.setdefault("ok", True)
-                self._send(200, data)
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/permission/reply":
-            request_id = (body.get("requestID") or "").strip()
-            reply = (body.get("reply") or body.get("response") or "").strip()
-            if not request_id or reply not in ("once", "always", "reject"):
-                self._send(400, {"ok": False, "error": "requestID and reply (once/always/reject) required"})
-                return
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/permission/" + urllib.parse.quote(request_id) + "/reply",
-                    {"reply": reply},
-                )
-                self._send(200, data if isinstance(data, dict) else {"ok": True})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/message":
-            session_id = (body.get("sessionID") or "").strip()
-            text = (body.get("text") or "").strip()
-            if not session_id or not text:
-                self._send(400, {"ok": False, "error": "sessionID and text required"})
-                return
-            payload = {"parts": [{"type": "text", "text": text}]}
-            model = (body.get("model") or "").strip()
-            if model and "/" in model:
-                provider_id, model_id = model.split("/", 1)
-                payload["model"] = {"providerID": provider_id, "modelID": model_id}
-            try:
-                if model and self._agent_is_v2():
-                    try:
-                        self._agent_v2_apply_model(session_id, model)
-                    except _agp.AgentError as exc:
-                        self._send(400, {"ok": False,
-                                         "error": "Could not switch to model {}: {}".format(
-                                             model, self._agent_err_text(exc))})
-                        return
-                # async fire-and-forget: the browser follows progress via
-                # /api/agent/events (SSE) instead of waiting for this call
-                self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/prompt_async",
-                    payload,
-                    timeout=30,
-                )
-                self._send(200, {"ok": True, "async": True})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/shell":
-            # "!command" passthrough: run a shell command inside the session
-            session_id = (body.get("sessionID") or "").strip()
-            command = (body.get("command") or "").strip()
-            if not session_id or not command:
-                self._send(400, {"ok": False, "error": "sessionID and command required"})
-                return
-            payload = {"agent": "build", "command": command}
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/shell",
-                    payload, timeout=300)
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/command":
-            # execute an opencode slash command inside the session
-            session_id = (body.get("sessionID") or "").strip()
-            command = (body.get("command") or "").strip()
-            if not session_id or not command:
-                self._send(400, {"ok": False, "error": "sessionID and command required"})
-                return
-            payload = {"command": command}
-            for key in ("arguments", "messageID", "agent"):
-                if body.get(key):
-                    payload[key] = body[key]
-            model = (body.get("model") or "").strip()
-            if model and "/" in model:
-                provider_id, model_id = model.split("/", 1)
-                payload["model"] = {"providerID": provider_id, "modelID": model_id}
-            try:
-                if model and self._agent_is_v2():
-                    self._agent_v2_apply_model(session_id, model)
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/command",
-                    payload, timeout=300)
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/abort":
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/abort")
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/revert":
-            # /undo — revert the last (or given) message
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            payload = {}
-            if body.get("messageID"):
-                payload["messageID"] = body["messageID"]
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/revert", payload)
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/unrevert":
-            # /redo — restore reverted messages
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/unrevert")
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/summarize":
-            # /compact
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            payload = {}
-            model = (body.get("model") or "").strip()
-            if model and "/" in model:
-                provider_id, model_id = model.split("/", 1)
-                payload = {"providerID": provider_id, "modelID": model_id}
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/summarize", payload,
-                    timeout=300)
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/share":
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            try:
-                data = self._agent_call(
-                    "POST", "/session/" + urllib.parse.quote(session_id) + "/share")
-                self._send(200, {"ok": True, "session": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/unshare":
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            try:
-                data = self._agent_call(
-                    "DELETE", "/session/" + urllib.parse.quote(session_id) + "/share")
-                self._send(200, {"ok": True, "session": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/init":
-            # /init — analyze the project and write AGENTS.md
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            payload = {}
-            model = (body.get("model") or "").strip()
-            if model and "/" in model:
-                provider_id, model_id = model.split("/", 1)
-                payload = {"providerID": provider_id, "modelID": model_id}
-            try:
-                data = self._agent_call(
-                    "POST",
-                    "/session/" + urllib.parse.quote(session_id) + "/init", payload,
-                    timeout=300)
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/delete":
-            session_id = (body.get("sessionID") or "").strip()
-            if not session_id:
-                self._send(400, {"ok": False, "error": "sessionID required"})
-                return
-            try:
-                data = self._agent_call(
-                    "DELETE", "/session/" + urllib.parse.quote(session_id))
-                self._send(200, {"ok": True, "result": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/agent/session/rename":
-            session_id = (body.get("sessionID") or "").strip()
-            title = (body.get("title") or "").strip()
-            if not session_id or not title:
-                self._send(400, {"ok": False, "error": "sessionID and title required"})
-                return
-            try:
-                data = self._agent_call(
-                    "PATCH", "/session/" + urllib.parse.quote(session_id),
-                    {"title": title[:200]})
-                self._send(200, {"ok": True, "session": data})
-            except Exception as exc:
-                self._send(500, self._agent_error(exc))
-
-        elif path == "/api/ai/chat":
-            try:
-                messages = body.get("messages") or []
-                model = body.get("model") or None
-                if not isinstance(messages, list):
-                    raise ValueError("messages must be a list")
-                self._send(200, _ai.ai_chat(messages, model))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/security/ai-config":
-            try:
-                self._send(200, _ai.save_llm_conf(body))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path in ("/api/system/updates/check", "/api/system/updates/apply"):
-            op = "check" if path.endswith("check") else "apply"
-            try:
-                self._send(200, start_update(op))
-            except Exception as exc:
-                self._send(409 if "already" in str(exc) else 500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/themes/active":
-            try:
-                self._send(200, set_active_theme(body.get("id")))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/themes/upload":
-            try:
-                payload = validate_theme_payload(body)
-                theme = save_custom_theme(payload)
-                self._send(200, {"ok": True, "theme": theme})
-            except FileExistsError as exc:
-                self._send(409, {"ok": False, "error": str(exc)})
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/themes/delete":
-            try:
-                self._send(200, delete_custom_theme(body.get("id")))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/ui/router-location":
-            try:
-                self._send(200, set_router_location(body.get("lat"), body.get("lon")))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/self-restart":
-            # Internal-use restart: writes unbound conf and restarts tuxwall service
-            try:
-                _ensure_unbound_local_actions()
-                subprocess.Popen(["systemctl", "restart", "tuxwall.service", "--no-block"])
-                self._send(200, {"ok": True})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/reboot":
-            try:
-                self._send(200, system_reboot())
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/system/hostname":
-            try:
-                new_name = set_hostname((body.get("hostname") or "").strip())
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-                return
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-                return
-            self._send(200, {"ok": True, "hostname": new_name})
-
-        elif path == "/api/reservations/add":
-            try:
-                self._send(200, add_reservation(body))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/reservations/edit":
-            try:
-                self._send(200, edit_reservation(body))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/reservations/delete":
-            try:
-                self._send(200, delete_reservation(body))
-            except ValueError as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/portforward/add":
-            try:
-                _fw._fw_nat_guard("portforward/add", body, identity)
-                self._send(200, add_portforward(body))
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/portforward/delete":
-            try:
-                _fw._fw_nat_guard("portforward/delete", body, identity)
-                self._send(200, delete_portforward(body))
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/portforward/toggle":
-            try:
-                _fw._fw_nat_guard("portforward/toggle", body, identity)
-                self._send(200, toggle_portforward(body))
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/dmz/enable":
-            try:
-                _fw._fw_nat_guard("dmz/enable", body, identity)
-                self._send(200, enable_dmz(body))
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/dmz/disable":
-            try:
-                _fw._fw_nat_guard("dmz/disable", body, identity)
-                self._send(200, disable_dmz(body))
-            except _fw._FwRefused as exc:
-                self._send(exc.status, exc.payload)
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        elif path == "/api/interfaces/plan":
-            self._send(*interfaces_plan(body, _client_key(self)))
-
-        elif path in ("/api/devices/feeds/update", "/api/devices/feeds/key", "/api/devices/indicators",
-                      "/api/devices/alerts", "/api/devices/silence", "/api/devices/zeek-checksums",
-                      "/api/devices/detectors") \
-                or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine|forget)$", path):
-            self._send(*_devm.devices_post(path, body, identity, _client_key(self)))
-        elif path in ("/api/https/settings", "/api/https/regenerate", "/api/https/custom-cert",
-                      "/api/https/dismiss-announce"):
-            self._send(*https_post(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
-        elif path in ("/api/interfaces/apply", "/api/interfaces/confirm", "/api/interfaces/rollback"):
-            self._send(*interfaces_apply(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
-        elif path in ("/api/interfaces/ipv6-takeover/preview", "/api/interfaces/ipv6-takeover/apply",
-                      "/api/interfaces/ipv6-takeover/confirm", "/api/interfaces/ipv6-takeover/rollback",
-                      "/api/interfaces/ipv6-takeover/undo"):
-            self._send(*ipv6_takeover_api(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
-
-        elif path == "/api/vlans/policy/delete":
-            try:
-                self._send(200, delete_vlan_policy(body))
-            except (ValueError, subprocess.CalledProcessError) as exc:
-                self._send(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self._send(500, {"ok": False, "error": str(exc)})
-
-        else:
-            self._send(404, {"ok": False, "error": "Not found"})
+        self._send(404, {"ok": False, "error": "Not found"})
 
     def log_message(self, fmt, *args):
         pass

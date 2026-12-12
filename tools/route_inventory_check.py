@@ -849,6 +849,13 @@ MUTANTS = (
     ("POST: the agent read token is no longer refused", "/api/plugins", "api_server.py",
      '            self._send(403, {"ok": False, "error": "The agent read token is GET-only"})\n            return\n',
      '            pass\n'),
+    ("POST route table: first match does not win (the loop goes on)", "/api/plugins", "api_server.py",
+     '                route(self, path, identity, body, raw)\n                return\n',
+     '                route(self, path, identity, body, raw)\n'),
+    ("POST route table: the plugins prefix moved in front of /api/plugins/install", "/api/plugins", "api_server.py",
+     '    ("/api/plugins/install", route_post_plugins_install),\n',
+     '    (lambda path: path.startswith("/api/plugins/"), route_post_plugins_prefix),\n'
+     '    ("/api/plugins/install", route_post_plugins_install),\n'),
     ("route table: a prefix entry moved in front of an exact route it covers", "/api/plugins", "api_server.py",
      '    ("/api/plugins/available", route_get_plugins_available),\n',
      '    (lambda path: path.startswith("/api/plugins/"), route_get_plugins_prefix),\n'
