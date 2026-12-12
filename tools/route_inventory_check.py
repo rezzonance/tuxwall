@@ -668,6 +668,8 @@ MUTANTS = (
      "import ipaddress\n", "\n"),
     ("tripwire: the status view is gone", "/api/security/tripwire", "tripwire_api.py",
      "def tripwire_status(", "def tripwire_status_gone("),
+    ("integrity: the AIDE view lacks an import", "/api/security/aide", "integrity.py",
+     "import os\n", "\n"),
 )
 
 
