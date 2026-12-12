@@ -161,6 +161,8 @@ class FakeRun:
             return Proc(0, self.ss)
         if cmd[:2] == ["systemctl", "is-active"]:
             return Proc(0 if self.active == "active" else 3, self.active + "\n")
+        if cmd[:2] == ["systemctl", "restart"] and getattr(self, "allow_restart", False):
+            return Proc(0, "")          # recorded in calls only (the address-change test)
         if exe == "ufw":
             return Proc(0, "Rule updated\n")
         if cmd[:2] == ["ip", "-j"]:
@@ -1137,6 +1139,47 @@ def t_canary_wan():
     finally:
         A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard, A._dec._honey_wan_ip = real
         RUN.ip4, RUN.ss = "[]", ""
+
+    # 3.6.0 review: a WAN IPv4 change - the canary still renders/binds the old address, which is
+    # gone from the WAN: the watchdog restarts it once (ExecStartPre re-renders the config with the
+    # new address), then at most every CANARY_RESTART_MIN_GAP s while it stays wrong
+    OLD, NEW = "203.0.113.43", "203.0.113.77"
+    with open(A._dec.CANARY_CONF, "w") as f:
+        json.dump({"device.listen_addr": OLD, "ssh.enabled": True, "ssh.port": 22}, f)
+    real = (A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard, A._dec._honey_wan_ip, A._dec.time.time)
+    A._dec._canary_fw_rules = lambda wan: {("v4", 22, "tcp")}
+    A._dec._canary_can_manage = lambda: True
+    A._fw_guard = A._fw_guard or object()
+    A._dec._honey_wan_ip = lambda: NEW
+    clock = [50000.0]
+    A._dec.time.time = lambda: clock[0]
+    RUN.ss = "LISTEN 0 50 %s:22 0.0.0.0:* users:((\"twistd\",pid=9,fd=6))\n" % OLD
+    RUN.active = "active"
+    RUN.allow_restart = True
+    A._dec.CANARY_FW_STATE.update(pending=None, restart_at=0.0)
+    try:
+        with doc_global():
+            RUN.ip4 = ip4_json(NEW)
+            restarts = lambda: [c for c in RUN.calls if c[:2] == ["systemctl", "restart"]]
+            RUN.calls.clear()
+            r1 = A._dec._canary_fw_reconcile()
+            check(r1.get("restarted") and len(restarts()) == 1,
+                  "WAN IPv4 change: the canary (bound to the old address) is restarted once to rebind (%r)" % (r1,))
+            clock[0] += A._dec.CANARY_RESTART_MIN_GAP - 1
+            A._dec._canary_fw_reconcile()
+            check(len(restarts()) == 1, "WAN IPv4 change: no second restart within CANARY_RESTART_MIN_GAP")
+            clock[0] += 2
+            A._dec._canary_fw_reconcile()
+            check(len(restarts()) == 2, "still on the old address after CANARY_RESTART_MIN_GAP: restarted again")
+            with open(A._dec.CANARY_CONF, "w") as f:          # re-rendered with the new address
+                json.dump({"device.listen_addr": NEW, "ssh.enabled": True, "ssh.port": 22}, f)
+            clock[0] += A._dec.CANARY_RESTART_MIN_GAP + 1
+            A._dec._canary_fw_reconcile()
+            check(len(restarts()) == 2, "rendered with the new address: no further restart")
+    finally:
+        (A._dec._canary_fw_rules, A._dec._canary_can_manage, A._fw_guard, A._dec._honey_wan_ip,
+         A._dec.time.time) = real
+        RUN.ip4, RUN.ss, RUN.allow_restart = "[]", "", False
 
 
 def t_canary_fw():
