@@ -1,19 +1,31 @@
 {
   "ok": true,
-  "generated": 1796518404,
+  "generated": 1797034344,
   "plugins": [
     {
       "id": "cert-watch",
       "name": "Certificate Watch",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "TLS certificate expiry monitoring: scans the certificates your services actually present, raises incidents as they age, and includes renewal guidance.",
       "nav": {},
       "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/cert-watch-plugin"
     },
     {
+      "id": "cloudflared",
+      "name": "Cloudflare Tunnel",
+      "version": "0.1.5",
+      "description": "Cloudflare Tunnel (cloudflared): detects an existing tunnel and shows it read-only (connections, edge locations, version, uptime, reconnects), security checks (token on the command line, readable or stray token files, dashboard/SSH published without Access), alerts, and opt-in install / adopt / restart / update through a root helper.",
+      "nav": {
+        "label": "Tunnel",
+        "icon": "globe",
+        "order": 85
+      },
+      "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/cloudflared-plugin"
+    },
+    {
       "id": "perimeter-watch",
       "name": "Perimeter Watch",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "External security audit of your WAN: what Shodan observes open on your IP (compared against what you intend, including honeypot and canary traps), plus CrowdSec CTI reputation. Keyless.",
       "nav": {},
       "url": "https://github.com/rezzonance/tuxwall/tree/main/plugins/perimeter-watch-plugin"
@@ -21,7 +33,7 @@
     {
       "id": "openwrt",
       "name": "OpenWrt Access Points",
-      "version": "0.5.4",
+      "version": "0.5.7",
       "description": "OpenWrt AP view and management: AP health, channel airtime, per-client link quality, 24 h history, problem highlights with per-band failed-transmission limits (IoT-aware, per-device mute), roaming events, RF channel advisor, SSH host-key pinning, and opt-in management (SSIDs/VLANs, reboot, disconnect client, restart radio, locate LED, firmware check).",
       "nav": {
         "label": "WiFi",
@@ -33,7 +45,7 @@
     {
       "id": "unifi",
       "name": "UniFi Access Points",
-      "version": "0.11.3",
+      "version": "0.11.4",
       "description": "Read-only UniFi controller view: access points, clients, signal and roaming context.",
       "nav": {
         "label": "WiFi",
