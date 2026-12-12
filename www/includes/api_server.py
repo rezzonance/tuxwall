@@ -8191,14 +8191,19 @@ def disable_dmz(body):
     return {"ok": True}
 
 
-def _restore_nat_on_boot():
-    """Re-apply all stored port forward and DMZ rules on API startup."""
+NAT_RESTORE_RETRY = 15      # s between restore attempts while no WAN is found (3.6.0)
+
+
+def _restore_nat_once():
+    """Re-apply the stored port forwards and DMZ rules; True when one waited for a WAN."""
+    no_wan = False
     # Port forwards
     for rule in _load_pf():
         if rule.get("enabled", True):
             try:
                 _apply_pf_rule(rule)
             except Exception as exc:
+                no_wan |= isinstance(exc, ValueError) and "No WAN" in str(exc)
                 print(f"[boot] PF restore failed for {rule.get('id')}: {exc}", flush=True)
 
     # DMZ isolation
@@ -8207,7 +8212,32 @@ def _restore_nat_on_boot():
         try:
             _apply_dmz_isolation(ip)
         except Exception as exc:
+            no_wan |= isinstance(exc, ValueError) and "No WAN" in str(exc)
             print(f"[boot] DMZ restore failed for {ip}: {exc}", flush=True)
+    return no_wan
+
+
+def _restore_nat_wait(sleep=time.sleep):
+    """No WAN at boot (no setting, no role, no default route yet): retry every NAT_RESTORE_RETRY s,
+    at once after the networkd-dispatcher hook touched the WAN stamp, until a WAN is found."""
+    last = _wan._stamp()
+    while True:
+        for _ in range(NAT_RESTORE_RETRY):
+            sleep(1)
+            if _wan._stamp() > last:
+                break
+        last = _wan._stamp()
+        if _wan.primary_wan():
+            print("[boot] WAN found - restoring the port forwards / DMZ rules", flush=True)
+            if not _restore_nat_once():
+                return
+
+
+def _restore_nat_on_boot():
+    """Re-apply all stored port forward and DMZ rules on API startup; without a WAN yet, keep
+    retrying in the background (before 3.6.0 they went onto a guessed "enp5s0")."""
+    if _restore_nat_once():
+        threading.Thread(target=_restore_nat_wait, name="nat-restore-wait", daemon=True).start()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

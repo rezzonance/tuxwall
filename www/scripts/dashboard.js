@@ -3883,6 +3883,7 @@
     const conf = d.conf || {};
     const st = d.state || {};
     if (st.listening) return "on";
+    if (conf.enabled && st.waiting_for_wan) return "waiting";   // 3.6.0: retrying until the WAN has an address
     return conf.enabled ? "down" : "off";
   }
 
@@ -3943,6 +3944,8 @@
       const fam = st.wan_ip6 ? "v4 + v6" : "v4";
       const ab = conf.auto_ban ? "auto-ban on" : "auto-ban off";
       if (hstate === "on") decStat("honey", "Listening", `${n} port${n === 1 ? "" : "s"} · ${fam} · ${ab}`, "green");
+      else if (hstate === "waiting") decStat("honey", "Waiting", "for a WAN address", "amber",
+        "Waiting for the WAN address - the honeypot starts by itself once the WAN has one");
       else if (hstate === "down") decStat("honey", "Down", st.error ? "error — see the honeypot card" : "enabled but not listening", "red",
         st.error ? `Honeypot not listening: ${st.error}` : "");
       else decStat("honey", "Off", "no decoy ports open", "amber");
@@ -4048,6 +4051,8 @@
     const hstate = decHoneyState();
     if (hstate === "on") {
       els.secHoneyHint.textContent = `Listening on ${st.wan_ip}${st.wan_ip6 ? " and " + st.wan_ip6 : ""}`;
+    } else if (hstate === "waiting") {
+      els.secHoneyHint.textContent = "Waiting for the WAN address — starts by itself once the WAN has one";
     } else if (hstate === "down") {
       els.secHoneyHint.textContent = st.error ? `Not listening — ${st.error}` : "Enabled but not listening (waiting for the WAN address)";
     } else {
@@ -4058,7 +4063,7 @@
     els.secHoneyToggle.className = "btn btn-sm btn-act " + (on ? "btn-danger" : "btn-primary");
     els.secHoneyToggle.setAttribute("aria-label", on ? "Disable the honeypot" : "Enable the honeypot");
     const dot = document.getElementById("honey-status-dot");
-    if (dot) dot.dataset.status = hstate === "on" ? "active" : "inactive";
+    if (dot) dot.dataset.status = hstate === "on" ? "active" : hstate === "waiting" ? "unknown" : "inactive";   // waiting: neutral, not a fault
 
     const ports = (st.ports && st.ports.length) ? st.ports : (conf.ports || []);
     if (els.secHoneyChips) {

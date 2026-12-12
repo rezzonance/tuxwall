@@ -1468,7 +1468,14 @@ HONEY_STATE = {
     "error": None,
     "sockets": {},      # port -> live bound trap socket
     "watchdog": None,
+    "waiting_since": None,  # enabled, but the start found no WAN IPv4 yet: retrying (3.6.0)
+    "waiter": None,
 }
+# Enabled but no WAN IPv4 at start (boot before the WAN lease, a WAN address change): retry
+# every HONEY_WAIT_RETRY s, at once when the networkd-dispatcher hook touched the WAN stamp
+# (routable.d/50-tuxwall-wan-changed), until it listens or is disabled. Before 3.6.0 the boot
+# start was the only attempt: a WAN lease later than the API start left the traps dark.
+HONEY_WAIT_RETRY = 15
 HONEY_STOP = threading.Event()
 HONEY_APPLY_LOCK = threading.RLock()
 HONEY_SLOT_IDS = itertools.count(1)
@@ -1966,10 +1973,15 @@ def _honey_watchdog():
                     "watchdog: WAN address change ({} -> {} | {} -> {}) - "
                     "rebinding traps".format(cur4, new4, cur6, new6))
                 try:
-                    apply_honeypot(_honey_load_conf(), touch_ufw=True)
+                    r = apply_honeypot(_honey_load_conf(), touch_ufw=True)
                 except Exception as exc:
                     HONEY_STATE["error"] = "rebind failed: %r" % (exc,)
                     _honey_log(HONEY_STATE["error"])
+                    r = {"ok": False}
+                # the rebind stopped the old traps; no WAN IPv4 right now (a lease in
+                # flux): wait for it instead of staying dark (3.6.0)
+                if not r.get("ok") and _honey_load_conf().get("enabled"):
+                    _honey_wait_for_wan()
 
 def _honey_rule_present(port):
     """True if a WAN allow for this port exists already (tagged or not).
@@ -2111,9 +2123,57 @@ def start_honeypot_at_boot():
     conf = _honey_load_conf()
     if conf.get("enabled"):
         try:
-            apply_honeypot(conf, touch_ufw=False)
+            r = apply_honeypot(conf, touch_ufw=False)
         except Exception as exc:
             _honey_log("boot start failed: {}".format(exc))
+            r = {"ok": False}
+        if not r.get("ok"):
+            _honey_wait_for_wan()
+
+
+def _honey_wait_for_wan():
+    """Start the waiting loop (once): the honeypot is enabled but did not start."""
+    with HONEY_APPLY_LOCK:
+        t = HONEY_STATE.get("waiter")
+        if t is not None and t.is_alive():
+            return t
+        HONEY_STATE["waiting_since"] = HONEY_STATE["waiting_since"] or time.time()
+        HONEY_STATE["error"] = None          # a notice while waiting, not an error
+        t = threading.Thread(target=_honey_wait_loop, name="honeypot-wait-wan", daemon=True)
+        HONEY_STATE["waiter"] = t
+    _honey_log("waiting for the WAN address - retrying every {} s".format(HONEY_WAIT_RETRY))
+    t.start()
+    return t
+
+
+def _honey_wait_loop(sleep=time.sleep):
+    last = _wan._stamp()
+    while True:
+        for _ in range(HONEY_WAIT_RETRY):
+            sleep(1)
+            if _wan._stamp() > last:          # an interface became routable: try now
+                break
+        last = _wan._stamp()
+        conf = _honey_load_conf()
+        with HONEY_APPLY_LOCK:
+            started = HONEY_STATE["listening"]
+        if not conf.get("enabled") or started:
+            break
+        try:
+            r = apply_honeypot(conf, touch_ufw=False)
+        except Exception as exc:
+            r = {"ok": False, "error": repr(exc)}
+        if r.get("ok"):
+            with HONEY_APPLY_LOCK:
+                since = HONEY_STATE["waiting_since"] or time.time()
+            _honey_log("started after waiting {:.0f} s for the WAN address".format(time.time() - since))
+            break
+        with HONEY_APPLY_LOCK:
+            if (HONEY_STATE["error"] or "").startswith("could not resolve"):
+                HONEY_STATE["error"] = None  # still waiting: a notice, not an error
+    with HONEY_APPLY_LOCK:
+        HONEY_STATE["waiting_since"] = None
+        HONEY_STATE["waiter"] = None
 
 
 def build_honeypot():
@@ -2134,6 +2194,8 @@ def build_honeypot():
             "ports": HONEY_STATE["ports"],
             "started_at": HONEY_STATE["started_at"],
             "error": HONEY_STATE["error"],
+            # waiting for a WAN IPv4 (a notice); a retry that fails otherwise shows its error instead
+            "waiting_for_wan": HONEY_STATE["waiting_since"] if not HONEY_STATE["error"] else None,
             "stats": dict(HONEY_STATE["stats"]),
             "active_count": len(HONEY_STATE["active"]),
             "limits": {"total": HONEY_MAX_TOTAL, "per_ip": HONEY_MAX_PER_IP,

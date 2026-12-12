@@ -167,6 +167,12 @@ CORE_TYPES = (
        "Sent as a push only: the dashboard is unreachable while nginx is down.", "services", ("critical",),
        fixed="notify_web_down"),
     # honeypot
+    # 3.6.0: a push, since the deception layer is a safety feature - but not for an outage that
+    # the WAN alerts already report (alerts_glue._honeypot_down)
+    _t("honeypot-down", ("honeypot:down",), "Honeypot is not listening",
+       "The honeypot is enabled, the WAN has an IPv4 address, but nothing has listened for 5 minutes "
+       "(no trap port could be bound, all traps died). Without a WAN address: only after 30 minutes, "
+       "and not while a WAN outage alert is open.", "honeypot", ("warning",)),
     _t("canary-libs", ("canary:libs",), "Honeypot libraries with known vulnerabilities",
        "The weekly check found advisories for the canary's Python libraries.", "honeypot",
        ("warning", "critical")),

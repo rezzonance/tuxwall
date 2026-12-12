@@ -849,6 +849,39 @@ def _collector_conditions(now=None):
     return []
 
 
+HONEY_DOWN_ALERT = 300          # s not listening although the WAN has an IPv4: a real fault (3.6.0)
+HONEY_DOWN_NO_WAN_ALERT = 1800  # s not listening for lack of a WAN IPv4, only while no WAN outage alert is open
+WAN_OUTAGE_KEYS = ("wan:route", "wan:link")
+_HONEY_DOWN = {"since": None, "cause": None}
+
+
+def _honeypot_down(now, wan_outage=False):
+    """The honeypot:down detail, else None (3.6.0). Enabled but not listening:
+    - no WAN IPv4 for it (boot before the lease, an ISP outage): the dashboard shows "Waiting for
+      WAN"; a push only after HONEY_DOWN_NO_WAN_ALERT s, and never while a WAN outage alert
+      (WAN_OUTAGE_KEYS) is open - that outage is already reported;
+    - the WAN has an IPv4 but nothing listens (all binds failed, all traps died): after
+      HONEY_DOWN_ALERT s.
+    The timer restarts when the cause changes (WAN back, bind fails: 5 min from then)."""
+    D = _host._dec
+    if not (D._honey_load_conf().get("enabled") and not D.HONEY_STATE["listening"]):
+        _HONEY_DOWN.update(since=None, cause=None)
+        return None
+    cause = "fault" if D._honey_wan_ip() else "no-wan"
+    if cause != _HONEY_DOWN["cause"]:
+        _HONEY_DOWN.update(since=now, cause=cause)
+    held = now - _HONEY_DOWN["since"]
+    if cause == "no-wan":
+        if wan_outage or held < HONEY_DOWN_NO_WAN_ALERT:
+            return None
+        return ("Enabled, but the WAN has had no IPv4 address for it for %d min (no WAN outage alert is open); "
+                "it starts by itself once the WAN has one." % (held / 60.0))
+    if held < HONEY_DOWN_ALERT:
+        return None
+    return ("Enabled and the WAN has an IPv4 address, but nothing has been listening for %d min: %s"
+            % (held / 60.0, D.HONEY_STATE.get("error") or "no trap port bound"))
+
+
 def _sqm_wan_mismatch():
     """The sqm:wan-mismatch detail when WAN= in sqm.conf (tuxwall-sqm.sh takes it first) names
     another interface than primary_wan(), else None (3.6.0). sqm.conf mirrors the role (the
@@ -898,6 +931,14 @@ def _incident_conditions():
     elif _iface_operstate(wan) != "up":
         add("wan:link", "critical", "WAN link is down",
             "%s reports %s." % (wan, _iface_operstate(wan)))
+    # after the WAN checks: an open WAN outage alert silences the honeypot's "no WAN IPv4" case
+    try:
+        hd = _honeypot_down(now, wan_outage=any(k in desired for k in WAN_OUTAGE_KEYS))
+        if hd:
+            add("honeypot:down", "warning", "Honeypot is not listening", hd)
+    except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("honeypot:down")
+        print("[incidents] honeypot check: %r" % (exc,), flush=True)
 
     conf = _host._net_conf()
     lan_ifaces = conf.get("lan_ifaces") or []
