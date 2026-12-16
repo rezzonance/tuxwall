@@ -49,6 +49,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -514,6 +515,23 @@ CREATE TABLE IF NOT EXISTS reporter_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_report_events_reporter ON report_events(reporter);
 CREATE INDEX IF NOT EXISTS idx_report_events_ts ON report_events(ts);
+
+-- Privacy-conscious public-site telemetry. Raw IP addresses and user agents
+-- are never stored: visitor_hash is an HMAC of those values under a random
+-- database-local salt. It supports unique-visitor counts without exposing
+-- visitor identities to the admin UI, API responses or database readers.
+CREATE TABLE IF NOT EXISTS site_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    ts REAL NOT NULL,
+    day TEXT NOT NULL,
+    visitor_hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_site_events_day_kind ON site_events(day, kind);
+CREATE TABLE IF NOT EXISTS analytics_meta (
+    k TEXT PRIMARY KEY,
+    v TEXT NOT NULL
+);
 """
 
 
@@ -698,6 +716,73 @@ class Store:
             self._conn.commit()
         return "ok"
 
+    def _analytics_salt_locked(self):
+        row = self._conn.execute(
+            "SELECT v FROM analytics_meta WHERE k='visitor_salt'").fetchone()
+        if row is not None:
+            return bytes.fromhex(row[0])
+        salt = secrets.token_bytes(32)
+        self._conn.execute(
+            "INSERT INTO analytics_meta (k, v) VALUES ('visitor_salt', ?)",
+            (salt.hex(),))
+        return salt
+
+    def record_site_event(self, kind, visitor, user_agent, now=None):
+        """Record a public pageview or download click without storing the
+        visitor's IP address or user agent. The random salt never leaves the
+        database; only its HMAC digest is used for unique-visitor counts."""
+        if kind not in ("pageview", "download_iso", "download_vm"):
+            raise ValueError("unsupported site event")
+        now = now or time.time()
+        day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+        with self.lock:
+            salt = self._analytics_salt_locked()
+            digest = hmac.new(
+                salt, (str(visitor) + "|" + str(user_agent)).encode("utf-8"),
+                hashlib.sha256).hexdigest()
+            self._conn.execute(
+                "INSERT INTO site_events (kind, ts, day, visitor_hash)"
+                " VALUES (?,?,?,?)", (kind, now, day, digest))
+            self._conn.commit()
+
+    def site_analytics(self, now=None):
+        """Admin traffic summary: visitors/pageviews and ISO/VM clicks for
+        today, the last 30 days and all retained history (90 days)."""
+        now = now or time.time()
+        today = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+        start_dt = datetime.strptime(today, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        start_ts = start_dt.timestamp() - 29 * 86400
+        start_day = datetime.fromtimestamp(start_ts, timezone.utc).strftime("%Y-%m-%d")
+        with self.lock:
+            def totals(where='', args=()):
+                row = self._conn.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT visitor_hash),"
+                    " COALESCE(SUM(kind='download_iso'), 0),"
+                    " COALESCE(SUM(kind='download_vm'), 0)"
+                    " FROM site_events" + where, args).fetchone()
+                return {"pageviews": row[0], "visitors": row[1],
+                        "iso_downloads": row[2], "vm_downloads": row[3]}
+
+            rows = self._conn.execute(
+                "SELECT day, COUNT(*), COUNT(DISTINCT visitor_hash),"
+                " COALESCE(SUM(kind='download_iso'), 0),"
+                " COALESCE(SUM(kind='download_vm'), 0)"
+                " FROM site_events WHERE day >= ? GROUP BY day", (start_day,)).fetchall()
+            by_day = {r[0]: r[1:] for r in rows}
+            days = []
+            for i in range(30):
+                date = datetime.fromtimestamp(start_ts + i * 86400, timezone.utc).strftime("%Y-%m-%d")
+                r = by_day.get(date, (0, 0, 0, 0))
+                days.append({"date": date, "pageviews": r[0], "visitors": r[1],
+                             "iso_downloads": r[2], "vm_downloads": r[3]})
+            return {
+                "generated": datetime.now(timezone.utc).isoformat(),
+                "today": totals(" WHERE day = ?", (today,)),
+                "last_30_days": totals(" WHERE day >= ?", (start_day,)),
+                "all_time": totals(),
+                "days": days,
+            }
+
     def prune(self, now):
         """Retention: reports/report_reports/suricata_evidence after
         RETENTION_DAYS of silence; report_events of pruned IPs, and events
@@ -725,6 +810,8 @@ class Store:
             out["whitelist_hits"] = self._conn.execute(
                 "DELETE FROM whitelist_hits WHERE ts < ?",
                 (now - WHITELIST_HITS_RETENTION_DAYS * 86400,)).rowcount
+            out["site_events"] = self._conn.execute(
+                "DELETE FROM site_events WHERE ts < ?", (cutoff,)).rowcount
             self._conn.commit()
             # Long-running service: checkpoint the WAL so it never grows
             # unbounded between restarts.
@@ -1261,6 +1348,7 @@ RATE = RateLimiter(RATE_LIMIT_PER_HOUR)           # per reporter key (/report)
 REPORT_IP_RATE = RateLimiter(REPORT_IP_PER_HOUR)  # per client IP (/report)
 REGISTER_IP_RATE = RateLimiter(REGISTER_IP_PER_HOUR)
 STATUS_IP_RATE = RateLimiter(STATUS_IP_PER_HOUR)
+ANALYTICS_IP_RATE = RateLimiter(120)  # pageview/download events per client IP / hour
 
 
 # --- Public response cache --------------------------------------------------
@@ -1630,6 +1718,12 @@ class Handler(BaseHTTPRequestHandler):
                              "new_keys_24h": _store().new_keys_24h(),
                              "new_keys_cap": NEW_KEYS_PER_DAY})
             return
+        if path == "/api/admin/analytics":
+            if not self._admin_authorized("bans"):
+                self._json(401, {"ok": False, "error": "Admin key required"})
+                return
+            self._json(200, dict(_store().site_analytics(), ok=True))
+            return
         if path == "/api/admin/bans":
             if not self._admin_authorized("bans"):
                 self._json(401, {"ok": False, "error": "Admin key required"})
@@ -1796,6 +1890,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = _strip_query(self.path)
+        if path == "/api/public/site-event":
+            if not ANALYTICS_IP_RATE.allow(self._rate_client(), time.time()):
+                self._json(429, {"ok": False, "error": "Too many requests"})
+                return
+            body = self._read_json_body()
+            if body is None:
+                return
+            kind = str(body.get("kind") or "").strip()
+            if kind not in ("pageview", "download_iso", "download_vm"):
+                self._json(400, {"ok": False, "error": "Unsupported site event"})
+                return
+            _store().record_site_event(
+                kind, self._rate_client(), self.headers.get("User-Agent", "")[:200])
+            self._json(202, {"ok": True, "accepted": True})
+            return
         if path == "/register":
             self._post_register()
             return
