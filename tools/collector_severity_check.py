@@ -344,6 +344,120 @@ check(all(e[0] != "203.0.113.61" for e in ev), "events of retention-pruned IPs r
 check(sev_of("203.0.113.60", pr) == sev_before == MED, "still listed with the same severity")
 check(wh == 1 and out["whitelist_hits"] == 1, "old whitelist_hits pruned: %s" % out)
 
+print("Site analytics: daily salt rotation (no cross-day linking)")
+
+
+def site_rows(st):
+    with st.lock:
+        return st._conn.execute(
+            "SELECT id, day, visitor_hash FROM site_events ORDER BY id").fetchall()
+
+
+def salt_keys(st):
+    with st.lock:
+        return sorted(r[0] for r in st._conn.execute(
+            "SELECT k FROM analytics_meta WHERE k GLOB 'visitor_salt*'"))
+
+
+def day_uniques(st):
+    with st.lock:
+        return dict(st._conn.execute(
+            "SELECT day, COUNT(DISTINCT visitor_hash) FROM site_events GROUP BY day"))
+
+
+an = col.Store(os.path.join(tmp, "analytics.db"))
+# noon UTC of a recent day (relative: no date bombs), then the next day
+t_day1 = (int(now) // 86400 - 3) * 86400 + 12 * 3600
+t_day2 = t_day1 + 86400
+d1, d2 = col._utc_day(t_day1), col._utc_day(t_day2)
+V_IP, V_UA = "198.51.100.23", "Mozilla/5.0 (X11; Linux x86_64) TestAgent/1.0"
+an.record_site_event("pageview", V_IP, V_UA, t_day1)
+an.record_site_event("download_iso", V_IP, V_UA, t_day1 + 3600)
+an.record_site_event("pageview", "198.51.100.24", V_UA, t_day1 + 60)
+r = site_rows(an)
+check(r[0][2] == r[1][2], "same visitor, same day -> same hash")
+check(r[0][2] != r[2][2], "different visitor, same day -> different hash")
+check(salt_keys(an) == ["visitor_salt:" + d1], "one salt, keyed by its UTC day")
+an.record_site_event("pageview", V_IP, V_UA, t_day2)
+r = site_rows(an)
+check(r[3][2] != r[0][2], "same visitor, next day -> different hash")
+check(salt_keys(an) == ["visitor_salt:" + d2], "past day's salt deleted once the next day starts")
+an.record_site_event("pageview", V_IP, V_UA, t_day2 + 7200)
+check(site_rows(an)[4][2] == r[3][2], "still stable within the new day")
+an.record_site_event("pageview", V_IP, V_UA, t_day2 + 12 * 3600 - 1)  # 23:59:59 UTC
+check(site_rows(an)[5][2] == r[3][2], "stable up to the last second of the UTC day")
+an2 = col.Store(os.path.join(tmp, "analytics-idle.db"))
+an2.record_site_event("pageview", V_IP, V_UA, t_day1)
+check(an2.expire_analytics_salts(t_day1 + 3600) == 0 and salt_keys(an2),
+      "sweep keeps the current day's salt")
+check(an2.expire_analytics_salts(t_day2) == 1 and salt_keys(an2) == [],
+      "sweep deletes yesterday's salt with no visit today")
+an2.record_site_event("pageview", V_IP, V_UA, t_day1)
+an2.prune(t_day2)
+check(salt_keys(an2) == [], "prune() also drops past days' salts")
+with an.lock:
+    dumped = "\n".join(an._conn.iterdump())
+check(V_IP not in dumped and "198.51.100.24" not in dumped and "TestAgent" not in dumped
+      and "Mozilla" not in dumped, "no raw IP or user agent anywhere in the database")
+sa = an.site_analytics(t_day2 + 3600)
+check(sa["today"]["visitors"] == 1 and sa["last_30_days"]["visitors"] == 3
+      and sa["all_time"]["visitors"] == 3 and "visitor-days" in sa["visitors_multi_day"],
+      "multi-day 'visitors' = sum of daily uniques (visitor-days): %s / %s"
+      % (sa["last_30_days"]["visitors"], sa["all_time"]["visitors"]))
+check(sa["last_30_days"]["pageviews"] == 6 and sa["last_30_days"]["iso_downloads"] == 1,
+      "30-day pageviews / ISO clicks unchanged by the per-day sum")
+bk = col.backup_db(os.path.join(tmp, "analytics-bak"), keep=1,
+                   src=os.path.join(tmp, "analytics.db"), now=t_day2)
+bkc = sqlite3.connect(bk)
+check(bkc.execute("SELECT COUNT(*) FROM analytics_meta WHERE k GLOB 'visitor_salt*'").fetchone()[0] == 0
+      and bkc.execute("SELECT COUNT(*) FROM site_events").fetchone()[0] == 6,
+      "backup copies carry the events but no salt")
+bkc.close()
+
+print("Site analytics: migration from the fixed salt (one-way)")
+legacy_an = os.path.join(tmp, "legacy-analytics.db")
+c = sqlite3.connect(legacy_an)
+c.executescript("""
+CREATE TABLE site_events (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+  ts REAL NOT NULL, day TEXT NOT NULL, visitor_hash TEXT NOT NULL);
+CREATE TABLE analytics_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+""")
+fixed = os.urandom(32)
+c.execute("INSERT INTO analytics_meta VALUES ('visitor_salt', ?)", (fixed.hex(),))
+for dd in range(5):  # 5 past days, visitors A and B every day, C on even days
+    ts = t_day1 - dd * 86400
+    for who in ("A", "B", "C") if dd % 2 == 0 else ("A", "B"):
+        for rep in range(2):
+            h = col.hmac.new(fixed, ("203.0.113.%s|ua" % who).encode(), hashlib.sha256).hexdigest()
+            c.execute("INSERT INTO site_events (kind, ts, day, visitor_hash) VALUES"
+                      " ('pageview', ?, ?, ?)", (ts + rep, col._utc_day(ts), h))
+c.commit()
+c.close()
+mc = sqlite3.connect(legacy_an)
+before_uniques = dict(mc.execute("SELECT day, COUNT(DISTINCT visitor_hash) FROM site_events GROUP BY day"))
+before_cross = mc.execute("SELECT COUNT(*) FROM (SELECT visitor_hash FROM site_events"
+                          " GROUP BY visitor_hash HAVING COUNT(DISTINCT day) > 1)").fetchone()[0]
+before_hashes = {r[0] for r in mc.execute("SELECT visitor_hash FROM site_events")}
+mc.close()
+check(before_cross == 3, "fixture: the fixed salt links visitors across days (%d)" % before_cross)
+ma = col.Store(legacy_an)
+check(day_uniques(ma) == before_uniques, "per-day unique counts identical after migration: %s"
+      % sorted(before_uniques.values()))
+rows = site_rows(ma)
+per_hash_days = {}
+for _, day, h in rows:
+    per_hash_days.setdefault(h, set()).add(day)
+check(all(len(v) == 1 for v in per_hash_days.values()), "no hash appears on more than one day")
+check(not ({h for _, _, h in rows} & before_hashes), "every old hash replaced")
+check(salt_keys(ma) == [], "fixed salt removed (a daily one starts on the next visit)")
+check(any("re-keyed 26 site_events over 5 day(s)" in n for n in ma.migration_notes),
+      "migration note: %s" % [n for n in ma.migration_notes if "analytics" in n])
+recomputed = col.hmac.new(fixed, b"203.0.113.A|ua", hashlib.sha256).hexdigest()
+check(recomputed not in {h for _, _, h in rows}, "old salt can no longer reproduce any stored hash")
+ma2 = col.Store(legacy_an)
+check(site_rows(ma2) == rows and not any("analytics" in n for n in ma2.migration_notes),
+      "second start: no re-keying (idempotent)")
+
 print("Client identity for the per-IP limits")
 
 

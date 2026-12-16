@@ -48,6 +48,9 @@ It:
 - makes an online copy through SQLite's backup API. That is consistent while the
   collector writes; a plain `cp` of a WAL database is not.
 - switches the copy to a rollback journal (a single self-contained file);
+- removes the site-analytics salt from the copy, so a retained backup can't be
+  used to recompute that day's visitor hashes (a restored copy starts a fresh
+  daily salt);
 - runs `PRAGMA integrity_check` on the copy;
 - writes it 0600 as `reports-<UTC stamp>.db` into a 0700 directory owned by
   the service user;

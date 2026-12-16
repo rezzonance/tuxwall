@@ -354,6 +354,13 @@ CATEGORY_LABELS = {
 }
 
 
+def _utc_day(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+
+
+ANALYTICS_SALT_PREFIX = "visitor_salt:"
+
+
 def category_for(reason, source):
     """Best-effort AbuseIPDB-style category from the reporter's reason/source.
 
@@ -518,8 +525,10 @@ CREATE INDEX IF NOT EXISTS idx_report_events_ts ON report_events(ts);
 
 -- Privacy-conscious public-site telemetry. Raw IP addresses and user agents
 -- are never stored: visitor_hash is an HMAC of those values under a random
--- database-local salt. It supports unique-visitor counts without exposing
--- visitor identities to the admin UI, API responses or database readers.
+-- salt for the current UTC day (analytics_meta 'visitor_salt:YYYY-MM-DD').
+-- Past days' salts are deleted, so a visitor's hashes on different days
+-- can't be linked and old hashes can't be recomputed from an IP. Supports
+-- per-day unique counts only (multi-day figures are visitor-days).
 CREATE TABLE IF NOT EXISTS site_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,
@@ -548,6 +557,9 @@ class Store:
         conn = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        # Deleted rows (expired analytics salts) are overwritten, not left
+        # in free pages.
+        conn.execute("PRAGMA secure_delete=ON")
         return conn
 
     def _init_db(self):
@@ -593,6 +605,30 @@ class Store:
                 self._conn.execute(
                     "UPDATE reporter_keys SET status='pending' WHERE key=?", (key,))
                 notes.append("key %s... active -> pending (needs admin approval)" % key[:8])
+        # 2026-12-15: one fixed analytics salt -> a salt per UTC day. Hashes
+        # made under the fixed salt are re-keyed per day with a random key
+        # that is discarded at once (per-day unique counts unchanged, no
+        # equality across days), then the fixed salt is deleted. One-way.
+        if self._conn.execute(
+                "SELECT 1 FROM analytics_meta WHERE k='visitor_salt'").fetchone():
+            rows = self._conn.execute(
+                "SELECT id, day, visitor_hash FROM site_events").fetchall()
+            keys = {}
+            updates = []
+            for rid, day, old in rows:
+                key = keys.get(day)
+                if key is None:
+                    key = keys[day] = secrets.token_bytes(32)
+                updates.append((hmac.new(key, old.encode("utf-8"),
+                                          hashlib.sha256).hexdigest(), rid))
+            self._conn.executemany(
+                "UPDATE site_events SET visitor_hash=? WHERE id=?", updates)
+            keys.clear()
+            self._conn.execute("DELETE FROM analytics_meta WHERE k='visitor_salt'")
+            notes.append("analytics: re-keyed %d site_events over %d day(s); "
+                         "fixed visitor salt removed (daily salts from now on)"
+                         % (len(updates), len({r[1] for r in rows})))
+        self._expire_analytics_salts_locked(_utc_day(now))
         return notes
 
     def ingest(self, reporter, ip, hits, reason, source, category, now,
@@ -716,27 +752,51 @@ class Store:
             self._conn.commit()
         return "ok"
 
-    def _analytics_salt_locked(self):
+    def _expire_analytics_salts_locked(self, day):
+        """Delete the salts of days before `day` (UTC). Returns the count."""
+        return self._conn.execute(
+            "DELETE FROM analytics_meta WHERE k GLOB 'visitor_salt:*' AND k < ?",
+            (ANALYTICS_SALT_PREFIX + day,)).rowcount
+
+    def expire_analytics_salts(self, now=None):
+        with self.lock:
+            n = self._expire_analytics_salts_locked(_utc_day(now or time.time()))
+            self._conn.commit()
+            if n:
+                try:
+                    self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception:
+                    pass
+        return n
+
+    def _analytics_salt_locked(self, day):
+        """The random salt of UTC day `day`, created on first use that day.
+        Older days' salts are deleted here (and by the periodic sweep), so
+        at most the current day's salt exists."""
+        self._expire_analytics_salts_locked(day)
+        k = ANALYTICS_SALT_PREFIX + day
         row = self._conn.execute(
-            "SELECT v FROM analytics_meta WHERE k='visitor_salt'").fetchone()
+            "SELECT v FROM analytics_meta WHERE k=?", (k,)).fetchone()
         if row is not None:
             return bytes.fromhex(row[0])
         salt = secrets.token_bytes(32)
         self._conn.execute(
-            "INSERT INTO analytics_meta (k, v) VALUES ('visitor_salt', ?)",
-            (salt.hex(),))
+            "INSERT INTO analytics_meta (k, v) VALUES (?, ?)", (k, salt.hex()))
         return salt
 
     def record_site_event(self, kind, visitor, user_agent, now=None):
         """Record a public pageview or download click without storing the
-        visitor's IP address or user agent. The random salt never leaves the
-        database; only its HMAC digest is used for unique-visitor counts."""
+        visitor's IP address or user agent. visitor_hash is an HMAC under the
+        current UTC day's random salt (never leaves the database, deleted
+        when the day is over): unique per day, unlinkable across days."""
         if kind not in ("pageview", "download_iso", "download_vm"):
             raise ValueError("unsupported site event")
-        now = now or time.time()
-        day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
         with self.lock:
-            salt = self._analytics_salt_locked()
+            # clock read under the lock: events reach the DB in time order,
+            # so a request racing midnight can't recreate yesterday's salt
+            now = now or time.time()
+            day = _utc_day(now)
+            salt = self._analytics_salt_locked(day)
             digest = hmac.new(
                 salt, (str(visitor) + "|" + str(user_agent)).encode("utf-8"),
                 hashlib.sha256).hexdigest()
@@ -747,7 +807,11 @@ class Store:
 
     def site_analytics(self, now=None):
         """Admin traffic summary: visitors/pageviews and ISO/VM clicks for
-        today, the last 30 days and all retained history (90 days)."""
+        today, the last 30 days and all retained history (90 days).
+
+        Visitor hashes are per day (daily salt), so "visitors" is the unique
+        count for a single day; for the 30-day and all-time totals it is the
+        sum of daily uniques (visitor-days), not distinct people."""
         now = now or time.time()
         today = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
         start_dt = datetime.strptime(today, "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -756,10 +820,11 @@ class Store:
         with self.lock:
             def totals(where='', args=()):
                 row = self._conn.execute(
-                    "SELECT COUNT(*), COUNT(DISTINCT visitor_hash),"
-                    " COALESCE(SUM(kind='download_iso'), 0),"
-                    " COALESCE(SUM(kind='download_vm'), 0)"
-                    " FROM site_events" + where, args).fetchone()
+                    "SELECT COALESCE(SUM(n), 0), COALESCE(SUM(u), 0),"
+                    " COALESCE(SUM(iso), 0), COALESCE(SUM(vm), 0) FROM ("
+                    " SELECT COUNT(*) AS n, COUNT(DISTINCT visitor_hash) AS u,"
+                    " SUM(kind='download_iso') AS iso, SUM(kind='download_vm') AS vm"
+                    " FROM site_events" + where + " GROUP BY day)", args).fetchone()
                 return {"pageviews": row[0], "visitors": row[1],
                         "iso_downloads": row[2], "vm_downloads": row[3]}
 
@@ -780,6 +845,8 @@ class Store:
                 "today": totals(" WHERE day = ?", (today,)),
                 "last_30_days": totals(" WHERE day >= ?", (start_day,)),
                 "all_time": totals(),
+                "visitors_multi_day": "visitor-days (sum of daily uniques);"
+                                      " visitors are not linkable across days",
                 "days": days,
             }
 
@@ -812,6 +879,7 @@ class Store:
                 (now - WHITELIST_HITS_RETENTION_DAYS * 86400,)).rowcount
             out["site_events"] = self._conn.execute(
                 "DELETE FROM site_events WHERE ts < ?", (cutoff,)).rowcount
+            out["analytics_salts"] = self._expire_analytics_salts_locked(_utc_day(now))
             self._conn.commit()
             # Long-running service: checkpoint the WAL so it never grows
             # unbounded between restarts.
@@ -2371,6 +2439,15 @@ def backup_db(dest_dir, keep=7, src=None, now=None):
         try:
             s_conn.backup(d_conn)
             d_conn.execute("PRAGMA journal_mode=DELETE")
+            # no analytics salt in copies: kept for days, a copy would let
+            # that day's visitor hashes be recomputed from an IP. A restored
+            # copy just starts a fresh salt.
+            d_conn.execute("PRAGMA secure_delete=ON")
+            try:
+                d_conn.execute("DELETE FROM analytics_meta WHERE k GLOB 'visitor_salt*'")
+                d_conn.commit()
+            except sqlite3.OperationalError:
+                pass  # pre-analytics database
             res = d_conn.execute("PRAGMA integrity_check").fetchone()
         finally:
             d_conn.close()
@@ -2420,8 +2497,18 @@ def main():
     threading.Thread(target=logger, daemon=True).start()
 
     def sweep():
+        # every 5 min: drop the previous day's analytics salt soon after
+        # midnight UTC even when nobody visits; every 6 h: retention prune
+        last_prune = time.time()
         while True:
-            time.sleep(6 * 3600)
+            time.sleep(300)
+            try:
+                STORE.expire_analytics_salts()
+            except Exception as exc:
+                print("salt expiry failed: %r" % (exc,), flush=True)
+            if time.time() - last_prune < 6 * 3600:
+                continue
+            last_prune = time.time()
             try:
                 STORE.prune(time.time())
             except Exception as exc:
