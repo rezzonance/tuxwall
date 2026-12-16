@@ -22,9 +22,10 @@ asserts the rules installs rely on (Automatic mode enforces medium+):
   the newest deception event per (ip, reporter), so severities don't move;
 - an in-process HTTP server on an ephemeral loopback port (scratch DB,
   never the live collector): POST/GET /register, query strings never
-  logged, /ip/ global-only, report cards without reporter hashes, quote
-  escaping, cached + paginated /api/public/bans (public cap vs loopback),
-  CDN cache headers, /bans/more, admin key scopes (full / bans / keys:
+  logged, per-IP report JSON without reporter hashes, cached + paginated
+  /api/public/bans (public cap vs loopback), CDN cache headers, JSON-only
+  answers (no HTML route, no text/html, JSON errors; the /bans and /ip/
+  pages are rendered by the tuxwall.org PHP site), admin key scopes (full / bans / keys:
   a scoped key never reaches another scope, scoped answers carry hash-prefix
   ids only), admin approve/revoke (+ transfer) with the scope + acting user
   in the audit log.
@@ -379,13 +380,12 @@ for i in range(20005):
 lim.allow("c", t0)
 check(len(lim._hits) < 100, "idle clients pruned (table bounded)")
 
-print("Escaping")
-check(col._esc("a'b\"<c>&") == "a&#x27;b&quot;&lt;c&gt;&amp;", "_esc escapes both quote styles")
-check(col._esc(None) == "", "_esc(None) -> ''")
-check(col._public_ip_or_none("fe80::1%25eth0") is None, "/ip/: scoped address refused")
-check(col._public_ip_or_none("10.0.0.1") is None, "/ip/: private address refused")
-check(col._public_ip_or_none("::ffff:8.8.8.8") is not None
-      and str(col._public_ip_or_none("::ffff:8.8.8.8")) == "8.8.8.8", "/ip/: mapped -> plain v4")
+print("JSON only (no HTML/CSS in the collector source)")
+with open(TARGET, encoding="utf-8") as f:
+    SRC = f.read()
+for needle in ("text/html", "<html", "<!DOCTYPE", "<div", "<style", "<script", "<span",
+               "<table", "PAGE_CSS", "__PAGE_", "html.escape", "import html"):
+    check(needle.lower() not in SRC.lower(), "collector source has no %r" % needle)
 
 print("HTTP endpoints (in-process server, ephemeral loopback port, scratch DB)")
 http_dir = tempfile.mkdtemp(prefix="tw-collector-http-")
@@ -461,15 +461,11 @@ for bad in ("2001:4860:4860::8888", "2001:4860:4860::8844", "2620:fe::fe", "2620
             "8.8.8.8", "9.9.9.9", "224.0.0.1", "239.255.255.250", "ff02::1", "ff0e::1"):
     st, _, d = req("POST", "/report", {"key": RAW, "ip": bad, "source": "canary"}, dict(VER, **PROXY))
     check(st == 400 and not d.get("ok"), "ingest refuses %s (%s)" % (bad, d.get("error", "")[:40]))
-check(col._public_ip_or_none("224.0.0.251") is None and col._public_ip_or_none("ff0e::1") is None,
-      "/ip/: multicast refused")
 col.PUBLIC_CACHE.clear()
 st, h, d = req("GET", "/api/public/bans/45.83.64.99")
 check(st == 200 and d.get("reported") is False and d.get("listed") is False and "report" not in d,
       "pending key's report: not published, the per-IP API says nothing about it")
-st, _, page = req("GET", "/ip/45.83.64.99", None, PROXY)
-check(st == 200 and "not on the TuxWall community ban list" in page and "canary" not in page.lower(),
-      "/ip/ card of a pending-only IP: no reason, sources or hits")
+check("canary" not in json.dumps(d).lower(), "per-IP API of a pending-only IP: no reason or sources")
 for q in ("", "?severity=all", "?severity=low", "?severity=medium"):
     st, _, txt = req("GET", "/lists/community-bans.txt" + q, None, PROXY)
     check(st == 200 and "45.83.64.99" not in txt, "txt list%s excludes the pending-only IP" % (q or " (default)"))
@@ -532,23 +528,49 @@ check(d["severity_filter"] == "medium" and [b["ip"] for b in d["bans"]] == ["45.
 st, _, d = req("POST", "/register", {"key": RAW, "action": "status"}, PROXY)
 check(d.get("approved") is True and d.get("trusted_after"), "status shows approved")
 
-# report card: no reporter hash, escaping
+# per-IP report JSON (the site's /ip/<addr> page): no reporter hash,
+# labels and per-event severity included, raw text left for the site to escape
 with col.STORE.lock:
     col.STORE._conn.execute("UPDATE reports SET isp=? WHERE ip='45.83.64.99'",
                             ("Evil' onmouseover='x\"<b>",))
     col.STORE._conn.commit()
 col.PUBLIC_CACHE.clear()
-st, _, page = req("GET", "/ip/45.83.64.99", None, PROXY)
-check(st == 200 and KID[:8] not in page and "Approved install" in page,
-      "report card shows approval state, not the reporter hash")
-check("onmouseover='x" not in page and "Evil&#x27; onmouseover=&#x27;x&quot;&lt;b&gt;" in page,
-      "ISP rendered with quotes escaped")
-check("https://github.com/rezzonance/tuxwall/issues/new?title=Community+ban+removal+request%3A+45.83.64.99"
-      in page and "labels=community-appeal" in page, "report card: false-positive appeal link (pre-filled issue)")
-st, _, _d = req("GET", "/ip/10.1.2.3", None, PROXY)
-check(st == 400, "/ip/<private> refused")
-st, _, _d = req("GET", "/ip/fe80::1%25eth0", None, PROXY)
-check(st == 400, "/ip/<scoped v6> refused")
+st, h, d = req("GET", "/api/public/bans/45.83.64.99", None, PROXY)
+rep_ = d.get("report") or {}
+raw = json.dumps(d)
+check(st == 200 and h.get("Content-Type", "").startswith("application/json")
+      and KID[:8] not in raw and "reporter_key" not in raw,
+      "per-IP JSON carries no reporter hash / identity")
+hist = rep_.get("history") or []
+check(hist and all(set(e) == {"ts", "approved", "category", "category_label", "hits", "severity"}
+                   for e in hist) and hist[0]["approved"] is True
+      and hist[0]["category_label"] == "SSH Attack" and hist[0]["severity"] in col.SEVERITY_ORDER,
+      "per-IP JSON: report history (time, approval, category label, hits, severity)")
+check(rep_.get("categories", {}).get("ssh", {}).get("label") == "SSH Attack"
+      and rep_.get("last_category_label") and "events" not in rep_,
+      "per-IP JSON: category labels, no raw events list")
+check(rep_.get("isp") == "Evil' onmouseover='x\"<b>", "per-IP JSON returns the raw ISP text")
+for path in ("/ip/45.83.64.99", "/ip/10.1.2.3", "/bans", "/bans?severity=high", "/", "/nope"):
+    st, h, d = req("GET", path, None, PROXY)
+    check(st == 404 and h.get("Content-Type", "").startswith("application/json")
+          and d == {"ok": False, "error": "Not found"},
+          "old HTML path %s -> 404 JSON" % path)
+st, h, d = req("GET", "/api/public/bans/more?before=1&ip=45.83.64.99", None, PROXY)
+check(st == 400 and isinstance(d, dict) and "rows" not in d,
+      "the old HTML-fragment /api/public/bans/more is gone (JSON error)")
+conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+conn.request("PUT", "/bans")
+r = conn.getresponse()
+body = r.read()
+conn.close()
+check(r.status == 501 and r.getheader("Content-Type", "").startswith("application/json")
+      and json.loads(body).get("ok") is False, "unsupported method -> JSON error, not HTML")
+conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+conn.request("HEAD", "/api/public/stats")
+r = conn.getresponse()
+r.read()
+conn.close()
+check("html" not in (r.getheader("Content-Type") or ""), "HEAD -> no HTML error page")
 
 # lists, caching, pagination
 for i in range(30):
@@ -590,15 +612,6 @@ try:
         req("GET", "/api/public/bans?limit=10", None, PROXY)
         req("GET", "/lists/community-bans.txt", None, PROXY)
     check(len(calls) == 1, "5x JSON + 5x txt within the TTL -> one DB query (%d)" % len(calls))
-    calls.clear()
-    first = req("GET", "/api/public/bans?order=recent&limit=3", None, PROXY)[2]["bans"]
-    last = first[-1]
-    calls.clear()
-    st, h, d = req("GET", "/api/public/bans/more?before=%s&ip=%s" % (last["last_seen"], last["ip"]),
-                   None, PROXY)
-    check(st == 200 and d["count"] == 28 and "45.83.65." in d["rows"],
-          "/bans/more returns the older rows (%s)" % d.get("count"))
-    check(len(calls) <= 1, "/bans/more: at most one (cached) top query, was two")
 finally:
     col.Store.top_bans = orig_top
 st, h, txt = req("GET", "/lists/community-bans.txt", None, PROXY)
