@@ -1241,7 +1241,7 @@ def _canary_conf_ports(conf=None):
 def _canary_wan_ip_pick(ip_json):
     """The IPv4 OpenCanary binds, from `ip -j -4 addr show <wan>` output:
     the first global, non-private IPv4 - exactly the rule of
-    scripts/opencanary/opencanary-render-conf::wan_ip (tools/deception_check.py
+    pkg/usr/local/sbin/opencanary-render-conf::wan_ip (tools/deception_check.py
     runs both on the same fixtures). 2026-11-23 (C3-4): the firewall
     watchdog used the default-route source address instead; with several
     IPv4s on the WAN it looked for twistd on the wrong one, closed the

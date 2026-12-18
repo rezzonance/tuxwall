@@ -98,6 +98,9 @@ REQUIRED = {
     "./usr/share/tuxwall/unbound/tuxwall-freebind.conf": "-rw-r--r--",
     # honeypot library check + update (3.4.1): package files, not conffiles
     "./usr/local/share/tuxwall/scripts/canary-libs-update.py": "-rwxr-xr-x",
+    # the OpenCanary config renderer (opencanary.service ExecStartPre): in the package from 3.6.0,
+    # before only deploy-opencanary.sh installed it (a router could keep an old copy for months)
+    "./usr/local/sbin/opencanary-render-conf": "-rwxr-xr-x",
     "./var/www/html/includes/canary_libs.py": None,
     # SSH over IPv6 + WAN blips (3.4.1)
     "./usr/local/sbin/tuxwall-sshd-listen": "-rwxr-xr-x",

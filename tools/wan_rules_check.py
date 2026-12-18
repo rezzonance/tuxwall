@@ -12,7 +12,7 @@ wan.py's reference rules on the same route fixtures (v4 and v6, text and JSON):
   tuxwall-nginx-listen default_route_dev == first_route_device(json v4)
   devicewatch default_route_devs == set(route_json_devices(json v4 + v6))
   wan.sh tw_wan_devs == route_text_devices(v4)
-  scripts/opencanary/opencanary-render-conf wan_iface (no role) == route_dev(v4)
+  pkg/usr/local/sbin/opencanary-render-conf wan_iface (no role) == route_dev(v4)
 
 QUIRK pinned: the JSON readers (devicewatch, nginx-listen) do not see the devices of a
 multipath default route (they sit in "nexthops"); the text readers do. Step 3b decides.
@@ -171,7 +171,7 @@ def t_devicewatch():
 
 
 def t_canary_render():
-    R = load("tw_canary_render_wanrules", os.path.join(ROOT, "scripts", "opencanary", "opencanary-render-conf"))
+    R = load("tw_canary_render_wanrules", os.path.join(ROOT, "pkg", "usr", "local", "sbin", "opencanary-render-conf"))
     real_run, real_open = R.subprocess.run if hasattr(R, "subprocess") else subprocess.run, getattr(R, "open", None)
     import builtins
 

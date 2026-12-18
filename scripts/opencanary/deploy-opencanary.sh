@@ -58,7 +58,9 @@ fi
 
 echo "== 3/6 config template + renderer + systemd unit =="
 install -o root -g root -m 0644 "$HERE/opencanary.conf.tmpl" /etc/opencanaryd/opencanary.conf.tmpl
-install -o root -g root -m 0755 "$HERE/opencanary-render-conf" /usr/local/sbin/opencanary-render-conf
+# the renderer ships in the tuxwall package (3.6.0, /usr/local/sbin/opencanary-render-conf); from a
+# checkout it is the package file in pkg/ - one copy, so a router never keeps an old renderer
+install -o root -g root -m 0755 "$HERE/../../pkg/usr/local/sbin/opencanary-render-conf" /usr/local/sbin/opencanary-render-conf
 install -o root -g root -m 0644 "$HERE/opencanary.service" /etc/systemd/system/opencanary.service
 SITE=$(/opt/opencanary/bin/python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
 install -o root -g root -m 0644 "$HERE/tuxwall_canary_handler.py" "$SITE/tuxwall_canary_handler.py"

@@ -1078,13 +1078,27 @@ def ip4_json(*addrs, ifname="wan0"):
 
 def load_render_conf():
     from importlib.machinery import SourceFileLoader
-    path = os.path.join(ROOT_DIR, "scripts", "opencanary", "opencanary-render-conf")
+    path = os.path.join(ROOT_DIR, "pkg", "usr", "local", "sbin", "opencanary-render-conf")
     loader = SourceFileLoader("opencanary_render_conf", path)
     spec_r = importlib.util.spec_from_loader("opencanary_render_conf", loader)
     mod = importlib.util.module_from_spec(spec_r)
     loader.exec_module(mod)
     mod.WAN_IFACE = "wan0"
     return mod
+
+
+def t_canary_renderer_shipped():
+    """Gap 1 (3.6.0): the renderer is a package file - one copy in the repo, the one
+    deploy-opencanary.sh installs; opencanary.service runs the installed path."""
+    pkg = os.path.join(ROOT_DIR, "pkg", "usr", "local", "sbin", "opencanary-render-conf")
+    check(os.access(pkg, os.X_OK), "renderer in pkg/usr/local/sbin, executable")
+    check(not os.path.exists(os.path.join(ROOT_DIR, "scripts", "opencanary", "opencanary-render-conf")),
+          "no second copy in scripts/opencanary")
+    dep = open(os.path.join(ROOT_DIR, "scripts", "opencanary", "deploy-opencanary.sh")).read()
+    check('"$HERE/../../pkg/usr/local/sbin/opencanary-render-conf" /usr/local/sbin/opencanary-render-conf' in dep,
+          "deploy-opencanary.sh installs the package file")
+    unit = open(os.path.join(ROOT_DIR, "scripts", "opencanary", "opencanary.service")).read()
+    check("ExecStartPre=+/usr/local/sbin/opencanary-render-conf" in unit, "opencanary.service renders at every start")
 
 
 def t_canary_wan():
@@ -1608,7 +1622,7 @@ def main():
         for t in (t_ttl_map, t_slots, t_threshold, t_listener, t_lan_guard, t_guard_paths,
                   t_guard_recheck, t_categories, t_reporting, t_community_settings, t_community_pages,
                   t_collector_alert, t_community_removals, t_community_badge,
-                  t_canary_fw, t_canary_wan, t_canary_fast, t_canary_log, t_load):
+                  t_canary_fw, t_canary_renderer_shipped, t_canary_wan, t_canary_fast, t_canary_log, t_load):
             t()
         bad = [c for c in RUN.calls if os.path.basename(c[0]) == "cscli"
                and any(x in c for x in ("192.168.1.50", WAN4, WAN6, CF, NTP))]
