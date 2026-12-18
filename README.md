@@ -642,6 +642,34 @@ TuxWall is built and maintained on minimal hardware with limited resources. If i
 5. Push the branch: `git push origin feature/my-feature`
 6. Open a pull request describing the problem and the change.
 
+### Where the code lives
+
+The dashboard's backend is `www/includes/` (installed to `/var/www/html/includes/`); `tuxwall.service` runs `api_server.py`. Up to 3.5.3 nearly all of it was in that one file; from 3.6.0 the features live in their own modules, each one bound to `api_server.py` at start-up (`bind()`):
+
+- `api_server.py` - the HTTP server: sessions and permissions, the GET_ROUTES / POST_ROUTES tables and every route handler, status views, and the start-up that binds the modules below
+- `firewall.py` - ufw rules, policies and logging, the 60 s confirm-or-revert window
+- `crowdsec.py` - CrowdSec panel, bans and unbans, the custom banlist, allowlists, the nftables bouncer
+- `deception.py` - honeypot listeners, OpenCanary, the never-ban guard, deception auto-ban and reports
+- `autoban.py` - repeat-offender auto-ban (Security > Attacks > Top Attackers)
+- `community.py` - tuxwall.org: badges, install registration, community auto-ban
+- `security_feed.py` - attack map, Top Attackers and Hits over time (ufw log + IDS feeds, geo/ASN lookups)
+- `ids.py` - Suricata / Zeek views and ban evidence
+- `integrity.py` - AIDE file integrity
+- `tripwire_api.py` - Tripwire settings, test and mode changes (the engine is pkg/usr/local/sbin/tuxwall-tripwire)
+- `dnsfilter.py` - blocklists, RPZ, client bans (firewall + DNS)
+- `bandwidth.py` - vnstat, per-client traffic, Top Downloaders
+- `sqm.py` - Traffic Shaping
+- `wan.py` - which interface is the WAN and its addresses (shell twin: pkg/usr/local/lib/tuxwall/wan.sh)
+- `wireguard.py` - WireGuard peers, configs and their routing, DNS and firewall glue
+- `devices_api.py` - device views, quarantine, device alerts
+- `alerts_glue.py` - incidents, alert settings and channels (ntfy, webhook, ...), the incident checks
+- `monitors.py` - system, WAN latency and insights monitors
+- `ai_assist.py` - LLM settings, AI chat, AI threat summary
+- `agent_proxy.py` - the opencode agent's config and proxy
+- `plugin_host.py` - plugins: catalog, integrity pins, per-plugin config, the plugin worker
+
+Older stand-alone modules sit beside them (`topology.py`, `fw_*.py`, `quarantine.py`, `devicewatch*.py`, `ddns.py`, `https_tls.py`, `ipv6_*.py`, ...); several also run as their own services or commands. The front end is `www/index.html`, `www/scripts/*.js` and `www/css/*.css`; the packaging is `pkg/` (Debian layout); the checks CI runs are in `tools/` (`*_check.py`, most of them run the API in a sandbox through `tools/api_harness.py`). `tools/split_layout_check.py` fails when a new module is missing from this list, the harness or the assistant's file map.
+
 For larger changes, open an issue first so the approach can be discussed. Please keep pull requests focused, preserve the standard config-file model, and include the service checks you ran when the change affects networking or firewall behaviour.
 
 Contributions are accepted under the project's license (AGPL-3.0-only with the plugin exception; MIT for the Home Assistant integration). Each commit needs a `Signed-off-by:` line (`git commit -s`), which certifies the [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or have the right to submit it under that license.

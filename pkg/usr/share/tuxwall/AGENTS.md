@@ -73,7 +73,9 @@ Dashboard (this product's own code — most user feature requests land here):
 - `/var/www/html/scripts/dashboard.js` — ALL frontend logic
 - `/var/www/html/css/style.css` — styles
 - `/var/www/html/includes/api_server.py` — ALL backend endpoints (root-run
-  service `tuxwall`)
+  service `tuxwall`); since 3.6.0 the feature code behind them is in sibling
+  modules there (firewall.py, crowdsec.py, deception.py, wan.py, ...) - the
+  skill "TuxWall dashboard development" has the file map
 Rollback convention: dashboard edits create timestamped `.bak.*` copies —
 make one yourself (`cp -a f f.bak.$(date +%Y%m%d-%H%M%S)`) before edits.
 

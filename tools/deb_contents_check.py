@@ -10,8 +10,12 @@ generated per-router files (HTTPS snippet, settings, keys) are absent.
 CI builds the package exactly like .github/workflows/apt.yml and runs this
 plus `tools/stray_files_check.py --deb`.
 """
+import glob
+import os
 import subprocess
 import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PASS = FAIL = 0
 
@@ -29,8 +33,8 @@ REQUIRED = {
     # path: mode string as dpkg-deb -c prints it
     "./usr/local/sbin/tuxwall-sqm.sh": "-rwxr-xr-x",
     "./usr/local/lib/tuxwall/opencode_config.py": "-rwxr-xr-x",
-    "./usr/local/lib/tuxwall/wan.sh": "-rwxr-xr-x",
-    "./usr/share/doc/tuxwall/copyright": "-rw-r--r--",       # DEP-5, AGPL-3.0-only + plugin exception (3.6.0)           # sourced by postinst / nat-ensure / tune-suricata (3.6.0); 755 like the dir
+    "./usr/local/lib/tuxwall/wan.sh": "-rwxr-xr-x",           # sourced by postinst / nat-ensure / tune-suricata (3.6.0); 755 like the dir
+    "./usr/share/doc/tuxwall/copyright": "-rw-r--r--",       # DEP-5, AGPL-3.0-only + plugin exception (3.6.0)
     "./usr/lib/systemd/system/tuxwall-agent.service.d/20-local-config.conf": "-rw-r--r--",
     "./usr/lib/systemd/system/tuxwall-agent.service.d/10-installed.conf": "-rw-r--r--",
     "./usr/share/tuxwall/opencode.default.json": "-rw-r--r--",
@@ -159,6 +163,15 @@ def main(argv):
             check(got[1] == "root/root", "{} owned root/root (got {})".format(path, got[1]))
     for path in ABSENT:
         check(path not in entries, "not in the package: " + path)
+    # every Python module of the dashboard, not only the ones REQUIRED names (the api_server.py
+    # split, 3.6.0, made new modules routine): the package has exactly the repo's www/includes/*.py
+    repo_mods = {os.path.basename(p) for p in glob.glob(os.path.join(ROOT, "www", "includes", "*.py"))}
+    pre = "./var/www/html/includes/"
+    deb_mods = {p[len(pre):] for p in entries if p.startswith(pre) and p.endswith(".py") and "/" not in p[len(pre):]}
+    check(len(repo_mods) > 40, "found the repo's modules ({})".format(len(repo_mods)))
+    check(not repo_mods - deb_mods, "every www/includes/*.py is in the package (missing: {})".format(sorted(repo_mods - deb_mods)))
+    check(not deb_mods - repo_mods, "no module in the package that the repo does not have (extra: {})".format(sorted(deb_mods - repo_mods)))
+    check(all(entries[pre + m][1] == "root/root" for m in deb_mods), "every module owned root/root")
     conff = subprocess.run(["dpkg-deb", "-f", argv[0], "Package"], capture_output=True, text=True).stdout.strip()
     check(conff == "tuxwall", "package name tuxwall")
     ctl = subprocess.run(["dpkg-deb", "-I", argv[0], "conffiles"], capture_output=True, text=True).stdout.split()

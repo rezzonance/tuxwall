@@ -10,8 +10,30 @@ description: Use when changing the TuxWall dashboard itself - HTML, JavaScript, 
 - `/var/www/html/scripts/dashboard.js` - main frontend logic; feature modules beside it
   (`interfaces.js`, `firewall-plus.js`, `insights.js`, `netmap.js`, `enhance.js`, `buttons.js`, `worldmap.js`).
 - `/var/www/html/css/*.css` - `style.css` base, `themes.css` theme tokens, one file per feature (`interfaces.css`, `firewall-plus.css`, ...).
-- `/var/www/html/includes/api_server.py` - the root-run API (`tuxwall.service`, 127.0.0.1:8008, behind nginx).
-  Sibling modules in the same directory: `topology.py` (interface roles/policy), `fw_guard.py` (managed-rule guard),
+- `/var/www/html/includes/api_server.py` - the root-run API (`tuxwall.service`, 127.0.0.1:8008, behind nginx): sessions,
+  permissions, the route tables and every route handler. Since 3.6.0 the feature code is in sibling modules it binds at start-up
+  (a route handler in api_server.py calls into them; edit the module, not api_server.py):
+  - `firewall.py` - ufw rules, policies and logging, the 60 s confirm-or-revert window
+  - `crowdsec.py` - CrowdSec panel, bans and unbans, the custom banlist, allowlists, the nftables bouncer
+  - `deception.py` - honeypot listeners, OpenCanary, the never-ban guard, deception auto-ban and reports
+  - `autoban.py` - repeat-offender auto-ban (Security > Attacks > Top Attackers)
+  - `community.py` - tuxwall.org: badges, install registration, community auto-ban
+  - `security_feed.py` - attack map, Top Attackers and Hits over time (ufw log + IDS feeds, geo/ASN lookups)
+  - `ids.py` - Suricata / Zeek views and ban evidence
+  - `integrity.py` - AIDE file integrity
+  - `tripwire_api.py` - Tripwire settings, test and mode changes (the engine is pkg/usr/local/sbin/tuxwall-tripwire)
+  - `dnsfilter.py` - blocklists, RPZ, client bans (firewall + DNS)
+  - `bandwidth.py` - vnstat, per-client traffic, Top Downloaders
+  - `sqm.py` - Traffic Shaping
+  - `wan.py` - which interface is the WAN and its addresses (shell twin: pkg/usr/local/lib/tuxwall/wan.sh)
+  - `wireguard.py` - WireGuard peers, configs and their routing, DNS and firewall glue
+  - `devices_api.py` - device views, quarantine, device alerts
+  - `alerts_glue.py` - incidents, alert settings and channels (ntfy, webhook, ...), the incident checks
+  - `monitors.py` - system, WAN latency and insights monitors
+  - `ai_assist.py` - LLM settings, AI chat, AI threat summary
+  - `agent_proxy.py` - the opencode agent's config and proxy
+  - `plugin_host.py` - plugins: catalog, integrity pins, per-plugin config, the plugin worker
+  Older sibling modules in the same directory: `topology.py` (interface roles/policy), `fw_guard.py` (managed-rule guard),
   `fw_snap.py` (snapshots, confirm-or-rollback), `fw_lint.py` (Findings), `fw_edit.py`, `fw_hits.py`, `canary_egress.py`,
   `assign_plan.py`/`assign_apply.py` (Interface Assignments). No `__pycache__` in the web root (`sys.dont_write_bytecode`).
 - State/config: `/etc/tuxwall/*.json`, `/var/lib/tuxwall/`. Agent facts: `/var/lib/tuxwall/agent/facts.md` (written by the API).
