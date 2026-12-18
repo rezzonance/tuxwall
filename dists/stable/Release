@@ -1,32 +1,32 @@
 Architectures: all amd64
 Codename: stable
 Components: main
-Date: Sat, 12 Dec 2026 00:20:25 +0000
+Date: Fri, 18 Dec 2026 06:25:07 +0000
 Description: TuxWall network firewall dashboard
 Label: TuxWall APT Repository
 Origin: TuxWall
 Suite: stable
 MD5Sum:
- beca27bf7347ad01e8359513ee4b2cce              205 Release
- 58a3bb33641c51912ae32fc27475f8da            40741 main/binary-all/Packages
- d50bf22080a0b8b3bc99bfa335865cb5            17211 main/binary-all/Packages.gz
- 58a3bb33641c51912ae32fc27475f8da            40741 main/binary-amd64/Packages
- d50bf22080a0b8b3bc99bfa335865cb5            17211 main/binary-amd64/Packages.gz
+ cc567f371759b75048ee44d8682f7882              205 Release
+ 3db2b68515b882a072cd2b12cd3d31af            40773 main/binary-all/Packages
+ ebcc9fc0c96df6dd12d1fe09acc768ac            17229 main/binary-all/Packages.gz
+ 3db2b68515b882a072cd2b12cd3d31af            40773 main/binary-amd64/Packages
+ ebcc9fc0c96df6dd12d1fe09acc768ac            17229 main/binary-amd64/Packages.gz
 SHA1:
- e3b4eb7922f2c52367762425bd12d444e3a805ae              205 Release
- e9fccda9dd01c3335fb8265b480951d05e663df6            40741 main/binary-all/Packages
- 9dc9e69fbc249d21cf683c3e7add724d7679d448            17211 main/binary-all/Packages.gz
- e9fccda9dd01c3335fb8265b480951d05e663df6            40741 main/binary-amd64/Packages
- 9dc9e69fbc249d21cf683c3e7add724d7679d448            17211 main/binary-amd64/Packages.gz
+ 5b421efc99c60885927cb566d878240948696463              205 Release
+ 6906b35e9ed852d2158d465431458abd6822799e            40773 main/binary-all/Packages
+ 81d455bfb625da40582cdb41184f474d21ffd1cf            17229 main/binary-all/Packages.gz
+ 6906b35e9ed852d2158d465431458abd6822799e            40773 main/binary-amd64/Packages
+ 81d455bfb625da40582cdb41184f474d21ffd1cf            17229 main/binary-amd64/Packages.gz
 SHA256:
- 584ca8e49e6b600b1287668e5a9fb1f5df03d13856132ca24467567696471565              205 Release
- 4d6f9d7656bbf3549b7c92e009f4e88cc21c23a113a028dd7f9f83d0c70cb935            40741 main/binary-all/Packages
- a060130fd075131906040dbdc5f0bd0243ece4a4ca6eacb4b03bd51b98cc975f            17211 main/binary-all/Packages.gz
- 4d6f9d7656bbf3549b7c92e009f4e88cc21c23a113a028dd7f9f83d0c70cb935            40741 main/binary-amd64/Packages
- a060130fd075131906040dbdc5f0bd0243ece4a4ca6eacb4b03bd51b98cc975f            17211 main/binary-amd64/Packages.gz
+ 3b2c38e06469e70ff98fbdf61cc464ca3c69ddab2b2c5dba5c61bb6bc024e406              205 Release
+ d4b166834e46f3e341827368229b778410dddc7777b758ab08489ab4caf5c6d3            40773 main/binary-all/Packages
+ 553ffeb02901366a72dd5d89db989fe3e8dfa6136dafe8e34ddd4e6e98eab602            17229 main/binary-all/Packages.gz
+ d4b166834e46f3e341827368229b778410dddc7777b758ab08489ab4caf5c6d3            40773 main/binary-amd64/Packages
+ 553ffeb02901366a72dd5d89db989fe3e8dfa6136dafe8e34ddd4e6e98eab602            17229 main/binary-amd64/Packages.gz
 SHA512:
- ad56d3b2e81ba56ce6d0242b97e62618beddae809973e76e6421115a8d200a4b75f50e0f69f978460ac483ab9a5d5c1d452ab3fdcdbd85970ce534feb088a81e              205 Release
- 2304562954d9effdddb60beec0c6db7068b6c929e4135e01bec72a7df9d66ce82b85bb331c1f21143bbb7af63f7907860a0c9727bdcf99c971b977f020bd1d8a            40741 main/binary-all/Packages
- 1f88bb2a3417d8d13c02e9adf45359c504f4958eb1c8f280b83bd119476e3b6d2e5ad773161a6d40e76e2cd3179c0d18b14d983944a50f52aae19f4a94c03dff            17211 main/binary-all/Packages.gz
- 2304562954d9effdddb60beec0c6db7068b6c929e4135e01bec72a7df9d66ce82b85bb331c1f21143bbb7af63f7907860a0c9727bdcf99c971b977f020bd1d8a            40741 main/binary-amd64/Packages
- 1f88bb2a3417d8d13c02e9adf45359c504f4958eb1c8f280b83bd119476e3b6d2e5ad773161a6d40e76e2cd3179c0d18b14d983944a50f52aae19f4a94c03dff            17211 main/binary-amd64/Packages.gz
+ cfa1b5110b3bd99d86eaeb098d1b6ea373ab73f5a6d7bdedefa390de580efcc5c0c76670c224092093b6f700b4a571fdc816fc922327fb5c67a22d334cf69960              205 Release
+ ba1421c02d441d0efcea8a0ca94f9b8805e1f7261bcee7fb5e94d479df01f43ed8eac4e45ee8e25a0e45b8d552d0f64f8df0495cf4de51256943c17674dc5517            40773 main/binary-all/Packages
+ 8ba506e1c3890c4d090b5741f6fc253ef07c66039284b514b199f6fd9ffd1e9bb4f75bb43de1c5b854c1704f490073b2267d4074b42169fdc9cbbe7950ab4618            17229 main/binary-all/Packages.gz
+ ba1421c02d441d0efcea8a0ca94f9b8805e1f7261bcee7fb5e94d479df01f43ed8eac4e45ee8e25a0e45b8d552d0f64f8df0495cf4de51256943c17674dc5517            40773 main/binary-amd64/Packages
+ 8ba506e1c3890c4d090b5741f6fc253ef07c66039284b514b199f6fd9ffd1e9bb4f75bb43de1c5b854c1704f490073b2267d4074b42169fdc9cbbe7950ab4618            17229 main/binary-amd64/Packages.gz
