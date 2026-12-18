@@ -82,7 +82,9 @@ with, are not covered by TuxWall's license, and do not imply endorsement.
 Artwork
 -------------------------------------------------------------------------------
 
-The artwork in this repository (the TuxWall logo and banner in www/images and
-images/, the page artwork in www/css/heroes and www/css/firewall-hero.*, and
-the illustrations in the plugins' web/images folders) was generated with
-ChatGPT (OpenAI). It is not derived from Larry Ewing's Tux image.
+All other images in this repository - the TuxWall logo and banner, the page
+artwork, illustrations and other pictures in www/, images/, the Home
+Assistant brand folder and the plugins' web/images folders - were generated
+with ChatGPT (OpenAI). Not included: Leaflet's marker and layer images and
+the UniFi and OpenWrt logos listed above. The TuxWall artwork is not derived
+from Larry Ewing's Tux image.
