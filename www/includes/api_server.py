@@ -7904,7 +7904,7 @@ def _load_pf():
 
 
 def _save_pf(rules):
-    os.makedirs("/etc/tuxwall", exist_ok=True)
+    os.makedirs(os.path.dirname(PF_PERSIST), exist_ok=True)
     with open(PF_PERSIST, "w") as f:
         json.dump(rules, f, indent=2)
 
@@ -8074,7 +8074,7 @@ def _load_dmz():
 
 
 def _save_dmz(data):
-    os.makedirs("/etc/tuxwall", exist_ok=True)
+    os.makedirs(os.path.dirname(DMZ_PERSIST), exist_ok=True)
     with open(DMZ_PERSIST, "w") as f:
         json.dump(data, f, indent=2)
 
@@ -8995,7 +8995,7 @@ def _load_vlan_persist():
 
 
 def _save_vlan_persist(data):
-    os.makedirs("/etc/tuxwall", exist_ok=True)
+    os.makedirs(os.path.dirname(VLAN_PERSIST_FILE), exist_ok=True)
     with open(VLAN_PERSIST_FILE, "w") as f:
         json.dump(data, f, indent=2)
 
