@@ -175,6 +175,14 @@ def main(argv):
     check(not repo_mods - deb_mods, "every www/includes/*.py is in the package (missing: {})".format(sorted(repo_mods - deb_mods)))
     check(not deb_mods - repo_mods, "no module in the package that the repo does not have (extra: {})".format(sorted(deb_mods - repo_mods)))
     check(all(entries[pre + m][1] == "root/root" for m in deb_mods), "every module owned root/root")
+    # the routable.d hooks need networkd-dispatcher (3.6.0: Recommends, the installer adds it too)
+    hooks = [p for p in entries if p.startswith("./usr/lib/networkd-dispatcher/") and not p.endswith("/")]
+    rec = subprocess.run(["dpkg-deb", "-f", argv[0], "Recommends"], capture_output=True, text=True).stdout
+    check(not hooks or "networkd-dispatcher" in rec.replace(",", " ").split(),
+          "ships %d networkd-dispatcher hooks and Recommends: networkd-dispatcher" % len(hooks))
+    inst = open(os.path.join(ROOT, "tuxwall-install.sh")).read()
+    check("networkd-dispatcher)" in inst.split("step_packages()", 1)[-1].split("}", 1)[0],
+          "the installer installs networkd-dispatcher (it skips Recommends)")
     conff = subprocess.run(["dpkg-deb", "-f", argv[0], "Package"], capture_output=True, text=True).stdout.strip()
     check(conff == "tuxwall", "package name tuxwall")
     ctl = subprocess.run(["dpkg-deb", "-I", argv[0], "conffiles"], capture_output=True, text=True).stdout.split()
