@@ -348,15 +348,100 @@ def t_hook(tmp):
           "the hook touches the stamp wan.py reads (/run/tuxwall-wan.stamp)")
 
 
+def t_wait_causes(A, real_apply):
+    """Gap 5 (3.6.0): the log and the status name what the honeypot waits for - not always the
+    WAN address (a port another program holds, no valid port)."""
+    D = A._dec
+    saved = (D.apply_honeypot, D._honey_load_conf, D.threading.Thread, D._honey_wan_ip, D._honey_wan6, D._honey_bind)
+    D._honey_load_conf = lambda: {"enabled": True, "ports": [23], "auto_ban": False}
+
+    def logs():
+        with D.HONEY_APPLY_LOCK:
+            return [l.split("] ", 1)[1] for l in D.HONEY_STATE["log"]]
+
+    class T:                              # the waiting thread is not started here; the loop runs inline
+        def __init__(self, target=None, name=None, daemon=None):
+            pass
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return False
+    try:
+        # the real apply_honeypot records why it failed
+        D._honey_wan_ip, D._honey_wan6, D._honey_bind = (lambda: "203.0.113.5"), (lambda: None), (lambda *a: None)
+        r = real_apply({"enabled": True, "ports": [23]})
+        check(not r["ok"] and D._honey_wait_cause(D.HONEY_STATE["last_fail"]) == "port",
+              "apply: no port bound -> last_fail names the port (%r)" % D.HONEY_STATE["last_fail"])
+        r = real_apply({"enabled": True, "ports": []})
+        check(D._honey_wait_cause(D.HONEY_STATE["last_fail"]) == "ports", "apply: no valid port -> 'ports'")
+        D._honey_wan_ip = lambda: None
+        r = real_apply({"enabled": True, "ports": [23]})
+        check(D._honey_wait_cause(D.HONEY_STATE["last_fail"]) == "wan", "apply: no WAN IPv4 -> 'wan'")
+        check(D._honey_wait_cause("rebind failed: OSError()") == "other", "anything else -> 'other'")
+
+        # port held: the wait is logged and shown as waiting for a port, not for the WAN
+        seq = [{"ok": False, "error": "no ports could be bound on 203.0.113.5"}] * 2 + [{"ok": True}]
+
+        def fake_apply(c, touch_ufw=False):
+            r = seq.pop(0)
+            if r["ok"]:
+                with D.HONEY_APPLY_LOCK:
+                    D.HONEY_STATE["listening"] = True
+            else:
+                D.HONEY_STATE["last_fail"] = r["error"]
+            return r
+        D.apply_honeypot = fake_apply
+        D.threading.Thread = T
+        with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(listening=False, error=None, waiting_since=None, waiter=None, log=[],
+                                 last_fail="no ports could be bound on 203.0.113.5")
+        D._honey_wait_for_wan()
+        st = D.build_honeypot()["state"]
+        check(st.get("waiting_for") == "port" and st.get("waiting_for_wan"), "status: waiting_for 'port' (%r)" % st.get("waiting_for"))
+        check(logs()[-1] == "waiting for a free honeypot port - retrying every %d s" % D.HONEY_WAIT_RETRY,
+              "log: waiting for a free port (%r)" % logs()[-1:])
+        D._honey_wait_loop(sleep=lambda s: None)
+        check(any(l.startswith("started after waiting") and l.endswith("s for a free honeypot port") for l in logs()),
+              "log: started after waiting for a free port (%r)" % logs()[-1:])
+        check(not any("WAN address" in l for l in logs()), "no line blames the WAN address")
+        check(D.build_honeypot()["state"].get("waiting_for") is None and D.HONEY_STATE["wait_causes"] == [],
+              "not waiting any more: waiting_for None, causes cleared")
+
+        # the cause changes while waiting: no WAN first, then the port held
+        seq[:] = [{"ok": False, "error": "no ports could be bound on 203.0.113.5"}, {"ok": True}]
+        with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(listening=False, error=None, waiting_since=None, waiter=None, log=[],
+                                 last_fail="could not resolve a non-LAN WAN IPv4 address")
+        D._honey_wait_for_wan()
+        check(D.build_honeypot()["state"].get("waiting_for") == "wan" and logs()[-1].startswith("waiting for the WAN address"),
+              "no WAN: waiting for the WAN address")
+        D._honey_wait_loop(sleep=lambda s: None)
+        check("still waiting, now for a free honeypot port" in logs(), "log: the new cause is named (%r)" % logs())
+        check(logs()[-1].endswith("s for the WAN address, then a free honeypot port"), "log: both causes in order (%r)" % logs()[-1:])
+    finally:
+        (D.apply_honeypot, D._honey_load_conf, D.threading.Thread, D._honey_wan_ip, D._honey_wan6, D._honey_bind) = saved
+        with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(listening=False, error=None, waiting_since=None, waiter=None, last_fail=None, wait_causes=[])
+    js = open(os.path.join(ROOT, "www", "scripts", "dashboard.js")).read()
+    body = js[js.index("function honeyWaitText"):js.index("function decHoneyState")]
+    check(all('case "%s"' % k in body for k in ("port", "ports", "other")) and "for a WAN address" in body,
+          "dashboard words the wait by st.waiting_for (WAN address as the default)")
+    check(js.count("honeyWaitText(st)") == 3, "both the status tile and the card hint use it (+ the definition)")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="tw-boot-wait-")
     try:
         A = api_harness.load_module(name="api_server_boot_wait")
+        real_apply = A._dec.apply_honeypot
         t_honeypot(A, tmp)
         t_watchdog_rebind(A)
         t_wait_for_wan(A)
         t_honeypot_status(A)
         t_honeypot_down(A)
+        t_wait_causes(A, real_apply)
         t_nat_restore(A, tmp)
         t_hook(tmp)
     finally:

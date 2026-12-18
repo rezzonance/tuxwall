@@ -1469,6 +1469,8 @@ HONEY_STATE = {
     "sockets": {},      # port -> live bound trap socket
     "watchdog": None,
     "waiting_since": None,  # enabled, but the start found no WAN IPv4 yet: retrying (3.6.0)
+    "last_fail": None,      # why the last start failed (apply_honeypot's error): names the wait
+    "wait_causes": [],      # what the waiting loop waited for, in order (_honey_wait_cause keys)
     "waiter": None,
 }
 # Enabled but no WAN IPv4 at start (boot before the WAN lease, a WAN address change): retry
@@ -2064,12 +2066,13 @@ def apply_honeypot(conf, touch_ufw=False):
         return {"ok": True, "enabled": False}
     wan_ip = _honey_wan_ip()
     if not wan_ip:
-        HONEY_STATE["error"] = "could not resolve a non-LAN WAN IPv4 address"
+        HONEY_STATE["error"] = HONEY_STATE["last_fail"] = "could not resolve a non-LAN WAN IPv4 address"
         _honey_log(HONEY_STATE["error"])
         return {"ok": False, "error": HONEY_STATE["error"]}
     ports = _honey_valid_ports(conf.get("ports"))
     if not ports:
-        return {"ok": False, "error": "no valid ports configured"}
+        HONEY_STATE["last_fail"] = "no valid ports configured"
+        return {"ok": False, "error": HONEY_STATE["last_fail"]}
     wan_ip6 = _honey_wan6()
     # bind every port FIRST (both families); only bound ports get the
     # firewall allow rule (one UFW rule covers v4 and v6)
@@ -2083,8 +2086,8 @@ def apply_honeypot(conf, touch_ufw=False):
             if sock6 is not None:
                 bound["v6:%d" % p] = sock6
     if not bound:
-        return {"ok": False, "error": "no ports could be bound on {}"
-                .format(wan_ip)}
+        HONEY_STATE["last_fail"] = "no ports could be bound on {}".format(wan_ip)
+        return {"ok": False, "error": HONEY_STATE["last_fail"]}
     bound_ports = sorted({int(k.split(":")[1]) for k in bound})
     if touch_ufw:
         for p in bound_ports:
@@ -2131,17 +2134,38 @@ def start_honeypot_at_boot():
             _honey_wait_for_wan()
 
 
+# What a failed start waits for (3.6.0): the log and the dashboard name the cause - it is not
+# always the WAN address (a port another program holds, no valid port in the settings).
+HONEY_WAIT_TEXT = {"wan": "the WAN address", "port": "a free honeypot port",
+                   "ports": "a valid port in the honeypot settings", "other": "the honeypot to start"}
+
+
+def _honey_wait_cause(err):
+    """apply_honeypot's error -> a HONEY_WAIT_TEXT key."""
+    e = str(err or "")
+    if e.startswith("could not resolve"):
+        return "wan"
+    if e.startswith("no ports could be bound"):
+        return "port"
+    if e.startswith("no valid ports"):
+        return "ports"
+    return "other"
+
+
 def _honey_wait_for_wan():
-    """Start the waiting loop (once): the honeypot is enabled but did not start."""
+    """Start the waiting loop (once): the honeypot is enabled but did not start (the name
+    stayed: mostly it is the WAN address; HONEY_STATE["wait_causes"] says what it waits for)."""
     with HONEY_APPLY_LOCK:
         t = HONEY_STATE.get("waiter")
         if t is not None and t.is_alive():
             return t
         HONEY_STATE["waiting_since"] = HONEY_STATE["waiting_since"] or time.time()
         HONEY_STATE["error"] = None          # a notice while waiting, not an error
+        cause = _honey_wait_cause(HONEY_STATE.get("last_fail"))
+        HONEY_STATE["wait_causes"] = [cause]
         t = threading.Thread(target=_honey_wait_loop, name="honeypot-wait-wan", daemon=True)
         HONEY_STATE["waiter"] = t
-    _honey_log("waiting for the WAN address - retrying every {} s".format(HONEY_WAIT_RETRY))
+    _honey_log("waiting for {} - retrying every {} s".format(HONEY_WAIT_TEXT[cause], HONEY_WAIT_RETRY))
     t.start()
     return t
 
@@ -2166,14 +2190,23 @@ def _honey_wait_loop(sleep=time.sleep):
         if r.get("ok"):
             with HONEY_APPLY_LOCK:
                 since = HONEY_STATE["waiting_since"] or time.time()
-            _honey_log("started after waiting {:.0f} s for the WAN address".format(time.time() - since))
+                causes = list(HONEY_STATE["wait_causes"]) or ["other"]
+            _honey_log("started after waiting {:.0f} s for {}".format(
+                time.time() - since, ", then ".join(HONEY_WAIT_TEXT[c] for c in causes)))
             break
+        cause = _honey_wait_cause(r.get("error"))
         with HONEY_APPLY_LOCK:
             if (HONEY_STATE["error"] or "").startswith("could not resolve"):
                 HONEY_STATE["error"] = None  # still waiting: a notice, not an error
+            changed = HONEY_STATE["wait_causes"][-1:] not in ([], [cause])
+            if HONEY_STATE["wait_causes"][-1:] != [cause]:
+                HONEY_STATE["wait_causes"].append(cause)
+        if changed:
+            _honey_log("still waiting, now for {}".format(HONEY_WAIT_TEXT[cause]))
     with HONEY_APPLY_LOCK:
         HONEY_STATE["waiting_since"] = None
         HONEY_STATE["waiter"] = None
+        HONEY_STATE["wait_causes"] = []
 
 
 def build_honeypot():
@@ -2196,6 +2229,9 @@ def build_honeypot():
             "error": HONEY_STATE["error"],
             # waiting for a WAN IPv4 (a notice); a retry that fails otherwise shows its error instead
             "waiting_for_wan": HONEY_STATE["waiting_since"] if not HONEY_STATE["error"] else None,
+            # what it waits for: "wan" | "port" | "ports" | "other" (3.6.0; None when not waiting)
+            "waiting_for": ((HONEY_STATE["wait_causes"] or ["other"])[-1]
+                            if HONEY_STATE["waiting_since"] and not HONEY_STATE["error"] else None),
             "stats": dict(HONEY_STATE["stats"]),
             "active_count": len(HONEY_STATE["active"]),
             "limits": {"total": HONEY_MAX_TOTAL, "per_ip": HONEY_MAX_PER_IP,
