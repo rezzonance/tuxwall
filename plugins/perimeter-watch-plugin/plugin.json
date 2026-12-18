@@ -2,6 +2,7 @@
   "id": "perimeter-watch",
   "name": "Perimeter Watch",
   "version": "0.2.2",
+  "license": "AGPL-3.0-only",
   "api": 1,
   "description": "External security audit of your WAN: what Shodan observes open on your IP (compared against what you intend, including honeypot and canary traps), plus CrowdSec CTI reputation. Keyless.",
   "help": {

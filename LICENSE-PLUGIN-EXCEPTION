@@ -1,0 +1,48 @@
+TuxWall Plugin Exception
+
+Additional permission under section 7 of the GNU Affero General Public
+License, version 3 ("AGPLv3").
+
+Copyright (C) 2026 rezzonance
+
+TuxWall is licensed under the AGPLv3 only (SPDX: AGPL-3.0-only), with the
+following additional permission.
+
+1. Definitions
+
+   "TuxWall" means the covered work distributed by the copyright holder
+   under the AGPLv3, including any later releases that carry this
+   exception.
+
+   "Plugin Interface" means the documented ways TuxWall runs and talks to a
+   plugin: the plugin.json manifest, the plugin entry point (main.py) that
+   the TuxWall plugin worker loads and calls, the data TuxWall passes to it
+   and receives back, and the web assets that TuxWall serves from the
+   plugin's own folder into the dashboard.
+
+   A "Plugin" is a work that interacts with TuxWall only through the Plugin
+   Interface, and that contains no part of TuxWall itself (no copied,
+   modified or translated TuxWall code) other than material that is
+   required to use the Plugin Interface, such as manifest field names.
+
+2. Permission
+
+   As a special exception, the copyright holder gives you permission to
+   create, run, convey and propagate a Plugin, and combinations of TuxWall
+   with a Plugin, and to license the Plugin under terms of your choice,
+   provided that TuxWall itself (including any modifications you make to
+   it) remains governed by the AGPLv3. The requirements of the AGPLv3 do not
+   apply to a Plugin by reason of it being loaded, run or served by TuxWall
+   through the Plugin Interface.
+
+3. Scope
+
+   This exception does not apply to modifications of TuxWall itself, nor to
+   any work that copies or modifies TuxWall's code outside the Plugin
+   Interface. Plugins that are distributed in the TuxWall repository
+   (plugins/) are themselves licensed under the AGPLv3 with this exception;
+   each states its license in the "license" field of its plugin.json.
+
+   If you modify TuxWall, you may extend this exception to your version,
+   but you are not obliged to do so. If you do not wish to do so, delete
+   this exception statement from your version.

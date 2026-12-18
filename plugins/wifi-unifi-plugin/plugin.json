@@ -2,6 +2,7 @@
   "id": "unifi",
   "name": "UniFi Access Points",
   "version": "0.11.4",
+  "license": "AGPL-3.0-only",
   "api": 1,
   "description": "Read-only UniFi controller view: access points, clients, signal and roaming context.",
   "enabled": true,

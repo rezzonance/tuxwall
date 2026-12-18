@@ -81,6 +81,9 @@
     map.options.maxBoundsViscosity = 0.85;
     map.attributionControl && map.attributionControl.setPrefix(false);
     map.attributionControl && map.attributionControl.addAttribution("Natural Earth");
+    // CC BY 4.0: the attack dots are placed with DB-IP Lite data, which needs this credit.
+    map.attributionControl && map.attributionControl.addAttribution(
+      '<a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a>');
 
     const renderer = L.canvas({ padding: 0.5, tolerance: 0 });
     if (!map.getPane("wmLabels")) {

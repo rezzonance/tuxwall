@@ -7648,6 +7648,12 @@
     });
   }
 
+  // Sidebar version badge, linked to this release's source (AGPL section 13).
+  function setBrandVersion(el, ver) {
+    el.textContent = "v" + ver;
+    if (/^[0-9][0-9A-Za-z.~+-]*$/.test(ver)) el.href = "https://github.com/rezzonance/tuxwall/tree/v" + ver;
+  }
+
   function renderSystem(d) {
     if (!d.ok) {
       showBanner(true, d.error || "System info unavailable");
@@ -7655,7 +7661,7 @@
     }
     applyLanHints(d);
     const brandVersion = document.getElementById("brand-version");
-    if (brandVersion && d.tuxwall_version) brandVersion.textContent = "v" + d.tuxwall_version;
+    if (brandVersion && d.tuxwall_version) setBrandVersion(brandVersion, d.tuxwall_version);
     const cpu = d.cpu || {};
     const mem = d.mem || {};
     const swap = d.swap || {};
@@ -17000,7 +17006,7 @@
     if (brandVersion && !brandVersion.textContent) {
       fetchJSON("/api/system")
         .then((d) => {
-          if (d && d.tuxwall_version) brandVersion.textContent = "v" + d.tuxwall_version;
+          if (d && d.tuxwall_version) setBrandVersion(brandVersion, d.tuxwall_version);
         })
         .catch(() => {});
     }

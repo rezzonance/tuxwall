@@ -1,0 +1,88 @@
+TuxWall
+Copyright (C) 2026 rezzonance
+
+TuxWall is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License, version 3 only
+(SPDX: AGPL-3.0-only), with the additional permission for plugins given in
+LICENSE-PLUGIN-EXCEPTION. See LICENSE for the full text.
+
+TuxWall releases up to and including 3.5.3 were published under the MIT
+License; copies of those releases remain available under the MIT License.
+From 3.6.0 on, TuxWall is licensed under the AGPLv3 only.
+
+The Home Assistant integration (integrations/home-assistant/, also
+published as https://github.com/rezzonance/TuxWall-HAOS-Integration) is
+licensed under the MIT License, not the AGPLv3.
+
+The TuxWall name and logo are not licensed under the AGPLv3 or any other
+license in this repository.
+
+-------------------------------------------------------------------------------
+Third-party material included in this repository
+-------------------------------------------------------------------------------
+
+Leaflet 1.9.4 - www/scripts/leaflet.js, www/css/leaflet.css,
+www/css/images/layers.png, layers-2x.png, marker-icon.png,
+marker-icon-2x.png, marker-shadow.png
+  Copyright (c) 2010-2023, Vladimir Agafonkin
+  Copyright (c) 2010-2011, CloudMade
+  License: BSD 2-Clause:
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+  1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+  2. Redistributions in binary form must reproduce the above copyright
+     notice, this list of conditions and the following disclaimer in the
+     documentation and/or other materials provided with the distribution.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+
+QR Code Generator for JavaScript - www/scripts/qrcode.js
+  Copyright (c) 2009 Kazuhiko Arase. License: MIT (see the file header).
+  "QR Code" is a registered trademark of DENSO WAVE INCORPORATED.
+
+Natural Earth - www/data/world-110m.geojson, www/data/world-50m.geojson
+  Made with Natural Earth. Free vector and raster map data @
+  naturalearthdata.com. Public domain.
+
+-------------------------------------------------------------------------------
+Third-party data downloaded at install time (not in this repository)
+-------------------------------------------------------------------------------
+
+DB-IP Lite (IP to City Lite, IP to ASN Lite) - fetched by
+www/scripts/geoip-setup.sh and by the tuxwall.org collector.
+  IP Geolocation by DB-IP (https://db-ip.com).
+  License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+  The dashboard and tuxwall.org credit DB-IP where its data is shown.
+
+-------------------------------------------------------------------------------
+Trademarks
+-------------------------------------------------------------------------------
+
+UniFi and the UniFi logos (plugins/wifi-unifi-plugin/web/images/unifi-*.svg)
+are trademarks of Ubiquiti Inc. OpenWrt and the OpenWrt logo
+(plugins/wifi-openwrt-plugin/web/images/openwrt-logo*.svg) belong to the
+OpenWrt Project. They are used only to identify the products the plugins work
+with, are not covered by TuxWall's license, and do not imply endorsement.
+
+-------------------------------------------------------------------------------
+Artwork
+-------------------------------------------------------------------------------
+
+The artwork in this repository (the TuxWall logo and banner in www/images and
+images/, the page artwork in www/css/heroes and www/css/firewall-hero.*, and
+the illustrations in the plugins' web/images folders) was generated with
+ChatGPT (OpenAI). It is not derived from Larry Ewing's Tux image.

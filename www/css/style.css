@@ -831,6 +831,10 @@ body.locked > .layout { display: none; }
   letter-spacing: 0.02em;
 }
 .login-foot { font-size: 11.5px; }
+/* AGPL s.13 source links: keep the surrounding muted colour (no default link blue) */
+.login-foot a { color: inherit; }
+a.brand-version { text-decoration: none; }
+a.brand-version:hover { text-decoration: underline; }
 /* .btn-ghost defined above */
 .acct-grid {
   display: grid;

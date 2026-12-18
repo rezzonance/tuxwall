@@ -46,6 +46,7 @@ def main():
             "name": str(data["name"]),
             "version": str(data["version"]),
             "description": str(data.get("description") or ""),
+            "license": str(data.get("license") or ""),
             "nav": data.get("nav") or {},
             # Install URL in the exact format the dashboard's
             # install-from-GitHub flow parses (repo tree/subpath).

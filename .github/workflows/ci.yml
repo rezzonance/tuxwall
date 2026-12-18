@@ -188,6 +188,9 @@ jobs:
         # pure tests: config 0600, commit-pinned installs, update preview/confirm, tamper -> refused, TOFU
         run: python3 tools/plugin_security_check.py
 
+      - name: License files (verbatim AGPLv3 LICENSE, plugin exception, NOTICE credits, DEP-5 copyright in the package, plugin licenses, README, source link + DB-IP credit)
+        run: python3 tools/license_check.py
+
       - name: Button labels (no static label ending in an ellipsis unless it is a busy state; buttons.js would show a spinner)
         run: python3 tools/button_labels_check.py
 

@@ -2,6 +2,7 @@
   "id": "cert-watch",
   "name": "Certificate Watch",
   "version": "0.2.2",
+  "license": "AGPL-3.0-only",
   "api": 1,
   "description": "TLS certificate expiry monitoring: scans the certificates your services actually present, raises incidents as they age, and includes renewal guidance.",
   "help": {

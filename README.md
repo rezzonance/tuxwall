@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/rezzonance/tuxwall/releases"><img src="https://img.shields.io/github/v/release/rezzonance/tuxwall?style=flat-square&color=39ff14&label=release" alt="Latest release"></a>
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT-39ff14?style=flat-square" alt="MIT License"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-AGPL--3.0--only-39ff14?style=flat-square" alt="License: AGPL-3.0-only"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/platform-Ubuntu%2024.04%2B-E95420?style=flat-square&logo=ubuntu&logoColor=white" alt="Ubuntu 24.04+"></a>
   <a href="https://tuxwall.org"><img src="https://img.shields.io/badge/website-tuxwall.org-39ff14?style=flat-square" alt="tuxwall.org"></a>
   <a href="https://forum.tuxwall.org"><img src="https://img.shields.io/badge/forum-community-39ff14?style=flat-square" alt="Forum"></a>
@@ -638,15 +638,24 @@ TuxWall is built and maintained on minimal hardware with limited resources. If i
 1. Fork the repository.
 2. Create a feature branch: `git checkout -b feature/my-feature`
 3. Make your change and test it on a live gateway where possible.
-4. Commit with a clear message: `git commit -m "Add my feature"`
+4. Commit with a clear message and a sign-off: `git commit -s -m "Add my feature"`
 5. Push the branch: `git push origin feature/my-feature`
 6. Open a pull request describing the problem and the change.
 
 For larger changes, open an issue first so the approach can be discussed. Please keep pull requests focused, preserve the standard config-file model, and include the service checks you ran when the change affects networking or firewall behaviour.
 
+Contributions are accepted under the project's license (AGPL-3.0-only with the plugin exception; MIT for the Home Assistant integration). Each commit needs a `Signed-off-by:` line (`git commit -s`), which certifies the [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or have the right to submit it under that license.
+
 ## License
 
-TuxWall is released under the **MIT License**.
+From 3.6.0, TuxWall is licensed under the **GNU Affero General Public License, version 3 only** ([AGPL-3.0-only](LICENSE)). Releases up to and including 3.5.3 were published under the MIT License, and copies of those releases stay MIT.
+
+- **Plugins:** an additional permission ([LICENSE-PLUGIN-EXCEPTION](LICENSE-PLUGIN-EXCEPTION)) lets plugins that only use the plugin interface (`plugin.json`, `main.py`, the plugin's web assets) use any license. The plugins in `plugins/` are AGPL-3.0-only with that exception.
+- **Home Assistant integration** (`integrations/home-assistant/`, [TuxWall-HAOS-Integration](https://github.com/rezzonance/TuxWall-HAOS-Integration)): MIT.
+- **Running a modified TuxWall for others:** AGPL section 13 asks you to offer your users the source code of your version; the dashboard's login screen and version badge link to the source.
+- **Third-party material** (Leaflet, qrcode.js, Natural Earth, DB-IP data, trademarks, AI-generated artwork): see [NOTICE](NOTICE).
+
+The TuxWall name and logo are not licensed under the AGPL.
 
 ---
 
