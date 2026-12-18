@@ -930,7 +930,9 @@ def t_packaging():
     finally:
         shutil.rmtree(d)
     ci = open(os.path.join(ROOT, ".github/workflows/ci.yml")).read()
-    check("python3 tools/ddns_check.py" in ci and "www/includes/ddns.py" in ci, "CI runs this check and compiles ddns.py")
+    # 3.6.0: CI compiles / name-checks every module by glob (tools/split_layout_check.py pins that)
+    check("python3 tools/ddns_check.py" in ci and ("www/includes/ddns.py" in ci or "py_compile www/includes/*.py" in ci),
+          "CI runs this check and compiles ddns.py")
     readme = open(os.path.join(ROOT, "README.md")).read()
     check("Dynamic DNS" in readme, "README mentions Dynamic DNS")
 
