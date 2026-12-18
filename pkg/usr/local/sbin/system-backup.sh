@@ -93,7 +93,7 @@ CROWDSEC_EXCLUDE=("hub" "patterns" "lists")
 WWW_EXCLUDE=("__pycache__" "logs" "backups" ".git" "*.pyc" "*.bak-*" "*.orig" "*.pre-*" "*.tmp" "index.nginx-debian.html")
 # /var/lib/tuxwall: only state needed to rebuild (no GeoIP DBs, caches,
 # histories, hit logs or the backups themselves)
-TUXWALL_STATE_ONLY=("fw-snapshots" "firewall-backups" "wireguard.json" "canary-token" "whitelist.json" "rpz.json" "rpz-feeds.json" "blocklists.json" "honeypot.json" "reported-decisions.json")
+TUXWALL_STATE_ONLY=("fw-snapshots" "firewall-backups" "wireguard.json" "canary-token" "whitelist.json" "rpz.json" "rpz-feeds.json" "blocklists.json" "honeypot.json" "reported-decisions.json" "autoban.json")
 
 # Optional include filter: keep only CONFIG_PATHS entries whose arcname
 # appears in INCLUDE_FILE. No file / empty file = include everything.

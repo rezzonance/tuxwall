@@ -251,18 +251,26 @@ class SecurityMonitor:
             return
 
         now = time.time()
+        ab = _autoban()
         for raw in chunk.splitlines():
-            m = _host.EVENT_RE.match(raw.decode("utf-8", "replace").strip())
+            line = raw.decode("utf-8", "replace").strip()
+            m = _host.EVENT_RE.match(line)
             if not m:
                 continue
             g = m.groupdict()
             if g["action"] != "BLOCK" or not g["in"]:
                 continue
             src = g["src"]
+            ts = self._parse_ts(g["ts"]) or now
+            if ab is not None and src:
+                # repeat-offender auto-ban (3.6.0): IPv4 and IPv6, its own filters
+                try:
+                    ab.feed(ts, src, g["dpt"] or "", g["proto"] or "", g["spt"] or "", line)
+                except Exception as exc:
+                    print("[autoban] feed error: %r" % (exc,), flush=True)
             if not src or ":" in src or PRIVATE_SRC_RE.match(src):
                 continue
             geo = self.geo_for(src)
-            ts = self._parse_ts(g["ts"]) or now
             self.record(ts, src, g["dst"], g["dpt"] or "", g["proto"] or "", geo)
 
     def start(self):
@@ -365,6 +373,21 @@ class SecurityMonitor:
 
 _SECURITY = None
 _SECURITY_LOCK = threading.Lock()
+
+
+_AUTOBAN_ERR = {"logged": False}
+
+
+def _autoban():
+    """The repeat-offender auto-ban (autoban.py), or None when it can't load
+    (logged once)."""
+    try:
+        return _host._ab.get_autoban()
+    except Exception as exc:
+        if not _AUTOBAN_ERR["logged"]:
+            _AUTOBAN_ERR["logged"] = True
+            print("[autoban] unavailable: %r" % (exc,), flush=True)
+        return None
 
 
 def get_security_monitor():

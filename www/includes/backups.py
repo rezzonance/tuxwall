@@ -92,7 +92,7 @@ CROWDSEC_EXCLUDE = ("hub", "patterns", "lists")
 GLOBAL_EXCLUDE = ("__pycache__",)  # pruned from every item by the script
 TUXWALL_STATE_ONLY = ("fw-snapshots", "firewall-backups", "wireguard.json", "canary-token",
                       "whitelist.json", "rpz.json", "rpz-feeds.json", "blocklists.json",
-                      "honeypot.json", "reported-decisions.json")
+                      "honeypot.json", "reported-decisions.json", "autoban.json")
 
 ITEMS = [
     {"arc": "etc/netplan", "path": "/etc/netplan", "label": "Network interfaces (netplan)", "service": "systemd-networkd"},

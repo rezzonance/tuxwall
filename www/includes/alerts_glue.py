@@ -1420,6 +1420,13 @@ def _incident_conditions():
         _INCIDENT_CHECK_ERRORS.add("plugin:*")
         print("[incidents] plugins: %r" % (exc,), flush=True)
 
+    # --- Repeat-offender auto-ban (3.6.0): one alert per ban, open 24 h ---
+    try:
+        desired.update(_host._ab.get_autoban().conditions(now))
+    except Exception as exc:
+        _INCIDENT_CHECK_ERRORS.add("autoban:*")
+        print("[incidents] autoban: %r" % (exc,), flush=True)
+
     # --- Functional service health (Kea sockets, Unbound answers, nginx) ---
     try:
         desired.update(_svc_health_conditions())

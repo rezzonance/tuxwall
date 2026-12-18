@@ -148,7 +148,9 @@
     secGeoHint: document.getElementById("sec-geo-hint"),
     secCountriesBody: document.querySelector("#sec-countries-body"),
     secIpsBody: document.querySelector("#sec-ips-body"),
-    secBanAll: document.getElementById("sec-ban-all"),
+    secAutoban: document.getElementById("sec-autoban"),
+    secAutobanThreshold: document.getElementById("sec-autoban-threshold"),
+    secAutobanChip: document.getElementById("sec-autoban-chip"),
     secBanStatus: document.getElementById("sec-ban-status"),
     secEventsBody: null,
     secEventCount: null,
@@ -3217,11 +3219,64 @@
       (clickable && total ? '<div class="twc-tip-hint">Click to see these events in the timeline</div>' : "");
   }
 
+  // Top Attackers header: the auto-ban switch, threshold and 24 h counter.
+  // Off, it shows what it would have banned ("preview") so the admin can
+  // judge the threshold before switching it on.
+  function renderAutoban(ab) {
+    const chip = els.secAutobanChip;
+    if (!ab || ab.error || typeof ab.enabled !== "boolean") {
+      chip.hidden = true;
+      els.secAutoban.disabled = els.secAutobanThreshold.disabled = true;
+      return;
+    }
+    const admin = isAdminUser();
+    els.secAutoban.disabled = els.secAutobanThreshold.disabled = !admin || state.secAutobanSaving;
+    if (!state.secAutobanSaving) els.secAutoban.checked = ab.enabled;
+    if (document.activeElement !== els.secAutobanThreshold) els.secAutobanThreshold.value = ab.threshold;
+    els.secAutobanThreshold.min = ab.threshold_min || 10;
+    els.secAutobanThreshold.max = ab.threshold_max || 1000;
+    const n = ab.enabled ? ab.banned_24h : ab.would_24h;
+    chip.textContent = ab.enabled ? `Auto-banned ${formatNumber(n)} / 24 h` : `Off · would ban ${formatNumber(n)}`;
+    const verb = { banned: "banned", would: "would ban", spared: "spared", failed: "failed", known: "already banned" };
+    const lines = (ab.recent || []).slice(0, 10).map((a) =>
+      `${formatTime(a.ts)}  ${a.target}  ${verb[a.action] || a.action}: ${a.why}`);
+    chip.title = (ab.enabled
+      ? `Auto-ban on: ${ab.threshold} hits in 24 h or ${ab.threshold} ports in 60 min → 90-day local ban.`
+      : `Auto-ban off. Sources that reached ${ab.threshold} hits / 24 h or ports / h in the last 24 h (not banned).`)
+      + (lines.length ? "\n\n" + lines.join("\n") : "\n\nNone in the last 24 h.");
+    chip.hidden = !ab.enabled && !n;
+    // the chip is hidden on the smallest phones: the switch's tooltip carries the count too
+    const field = els.secAutoban.closest(".sec-ab-toggle");
+    if (field) {
+      if (field.dataset.baseTitle === undefined) field.dataset.baseTitle = field.title;
+      field.title = field.dataset.baseTitle + (chip.hidden ? "" : "\n\n" + chip.textContent);
+    }
+  }
+
+  async function saveAutoban(body) {
+    state.secAutobanSaving = true;
+    els.secAutoban.disabled = els.secAutobanThreshold.disabled = true;
+    try {
+      const r = await postJSON("/api/security/autoban", body);
+      const ab = r.autoban || {};
+      setSecBanStatus("enabled" in body
+        ? (ab.enabled ? `Auto-ban on (${ab.threshold}).` : "Auto-ban off.")
+        : `Auto-ban threshold ${ab.threshold}.`);
+      state.secAutobanSaving = false;
+      renderAutoban(ab);
+    } catch (err) {
+      state.secAutobanSaving = false;
+      setSecBanStatus(`Auto-ban: ${err.message}`);
+      refreshSecurity();
+    }
+  }
+
   function renderSecurity(d) {
     if (!d.ok) {
       showBanner(true, d.error || "Security stats unavailable");
       return;
     }
+    renderAutoban(d.autoban);
     const st = d.stats || {};
     els.secHits.textContent = formatNumber(st.hits);
     els.secIps.textContent = formatNumber(st.unique_ips);
@@ -6021,7 +6076,6 @@
       }
       state.secCrowdsecUp = up;
       state.secBannedIps = banned;
-      els.secBanAll.disabled = !up;
       if (!up) setSecBanStatus("CrowdSec unavailable");
       if (els.secIpsBody.rows.length) refreshSecurity();
     })().finally(() => {
@@ -6161,11 +6215,16 @@
       }
     });
 
-    els.secBanAll.addEventListener("click", () => {
-      const ips = [...els.secIpsBody.querySelectorAll(".sec-ban")]
-        .map((b) => b.dataset.ip);
-      if (!ips.length) return;
-      openCsBanModal(ips);
+    // Repeat-offender auto-ban (3.6.0, replaced "Ban top 25"): admin only
+    els.secAutoban.addEventListener("change", () => saveAutoban({ enabled: els.secAutoban.checked }));
+    els.secAutobanThreshold.addEventListener("change", () => {
+      const t = Number(els.secAutobanThreshold.value);
+      const lo = Number(els.secAutobanThreshold.min) || 10, hi = Number(els.secAutobanThreshold.max) || 1000;
+      if (!Number.isInteger(t) || t < lo || t > hi) {
+        setSecBanStatus(`Threshold must be ${lo}-${hi}.`);
+        return;
+      }
+      saveAutoban({ threshold: t });
     });
 
 

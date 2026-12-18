@@ -240,7 +240,7 @@
       "s": "Blocked connection attempts from the internet: where they come from, who sends the most, and when.",
       "p": [
         "The map draws blocked inbound connections toward your router's location (set it in Settings › Map); click a pulsing dot for details.",
-        "**Top Attackers** ranks sources by hits. **Ban** and **Ban top 25** add local CrowdSec bans only: nothing is reported to the community list.",
+        "**Top Attackers** ranks sources by hits. **Ban** adds a local CrowdSec ban; **Auto-ban repeat offenders** (off by default) bans a source for 90 days once it reaches the threshold of blocked attempts in 24 h or ports in 60 min. Neither is reported to the community list.",
         "The globe button's colour is the address's severity on the router's copy of the community list (medium+); your browser never asks tuxwall.org about an address.",
         "Source addresses are located with the local DB-IP Lite database (nothing is sent out; IP Geolocation by DB-IP, db-ip.com, CC BY 4.0); country outlines are Natural Earth (public domain).",
         "**Hits Over Time** shows Live, 1 h, 24 h or 7 d; click a bar to open that window on the Timeline."

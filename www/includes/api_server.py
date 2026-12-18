@@ -1631,6 +1631,10 @@ _ai.bind(_Globals(globals()))
 import deception as _dec  # noqa: E402
 _dec.bind(_Globals(globals()))
 
+# --- Repeat-offender auto-ban (Top Attackers, 3.6.0): www/includes/autoban.py ----------
+import autoban as _ab  # noqa: E402
+_ab.bind(_Globals(globals()))
+
 
 # (community.py reads it as _host.TUXWALL_VERSION; tuxwall-tripwire-restore seds this line)
 # Tuxwall version sent with every community report/registration. tuxwall.org
@@ -4861,6 +4865,10 @@ def route_get_security(self, path, identity):
     else:
         snap = mon.snapshot()
         _com.add_community_severity(snap["by_ip"])
+        try:
+            snap["autoban"] = _ab.get_autoban().status()
+        except Exception as exc:
+            snap["autoban"] = {"error": str(exc)[:200]}
         self._send(200, snap)
 
 
@@ -6174,6 +6182,10 @@ def route_post_security_honeypot_config(self, path, identity, body, raw):
     self._send(200, _dec.set_honeypot_conf(body))
 
 
+def route_post_security_autoban(self, path, identity, body, raw):
+    self._send(*_ab.get_autoban().set_conf(body))
+
+
 def route_post_security_suricata_suppress(self, path, identity, body, raw):
     self._send(*_ids.suricata_suppress_post(body, identity))
 
@@ -6884,6 +6896,7 @@ POST_ROUTES = (
     (("/api/security/canary/libs/check", "/api/security/canary/libs/update"), route_post_security_canary_libs_check),
     (("/api/security/tripwire/config", "/api/security/tripwire/resolve", "/api/security/tripwire/checks", "/api/security/tripwire/test", "/api/security/tripwire/recovery/start", "/api/security/tripwire/recovery/extend", "/api/security/tripwire/recovery/end", "/api/security/tripwire/recovery/brief"), route_post_security_tripwire_config),
     ("/api/security/honeypot/config", route_post_security_honeypot_config),
+    ("/api/security/autoban", route_post_security_autoban),
     ("/api/security/suricata/suppress", route_post_security_suricata_suppress),
     ("/api/security/aide/check", route_post_security_aide_check),
     ("/api/security/aide/update", route_post_security_aide_update),

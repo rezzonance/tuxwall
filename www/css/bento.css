@@ -2013,6 +2013,39 @@ body.light-theme #view-security .card::after { opacity: .35; }
 #view-security .fw-pane[data-sec-pane="attacks"] #sec-ban-status {
   font-size: 11px;
 }
+/* Repeat-offender auto-ban (3.6.0, replaced "Ban top 25"): the honeypot strip's look, toolbar-sized */
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-field { display: flex; align-items: center; gap: 8px; margin: 0; min-width: 0; }
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-toggle > span,
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-threshold > span:first-child {
+  font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted); white-space: nowrap;
+}
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-threshold input {
+  width: 64px; height: 28px; padding: 3px 8px; border-radius: 7px;
+  background: var(--bg-elev); color: var(--text); border: 1px solid var(--border);
+  font: inherit; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-threshold input:focus-visible {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-unit { font-size: 12px; color: var(--muted); white-space: nowrap; }
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-short { display: none; }
+/* narrow cards: one toolbar row, as with the old button (full wording stays in the titles).
+   A container query - the card's width depends on the sidebar, not only the viewport. */
+#view-security .fw-pane[data-sec-pane="attacks"] .sec-attack-toolbar { container: sec-ab / inline-size; }
+@container sec-ab (max-width: 640px) {
+  #view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-long,
+  #view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-unit { display: none; }
+  #view-security .fw-pane[data-sec-pane="attacks"] .sec-ab-short { display: inline; }
+}
+@container sec-ab (max-width: 330px) {
+  #view-security .fw-pane[data-sec-pane="attacks"] .sec-bans-note { display: none; }
+}
+/* smallest phones: the head keeps one row (the switch's tooltip has the count) */
+@media (max-width: 380px) {
+  #view-security .fw-pane[data-sec-pane="attacks"] .sec-autoban-chip { display: none; }
+}
 #view-security .fw-pane[data-sec-pane="attacks"] .sec-bans-note {
   padding: 3px 8px;
   border: 1px solid color-mix(in srgb, var(--amber) 24%, var(--border));

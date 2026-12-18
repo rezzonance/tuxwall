@@ -1782,13 +1782,21 @@
               <h2>Top Attackers</h2>
               <span class="muted">Sources ranked by hits</span>
             </div>
+            <span class="sec-chip sec-autoban-chip" id="sec-autoban-chip" hidden></span>
             <span class="sec-chip" id="sec-ips-chip">—</span>
           </div>
           <div class="card-toolbar bl-toolbar sec-attack-toolbar">
-            <button id="sec-ban-all" class="btn btn-sm btn-danger btn-act" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.64 5.64 18.36 18.36"/></svg><span>Ban top 25</span></button>
+            <div class="sec-ab-field sec-ab-toggle" title="Bans a source for 90 days (local CrowdSec ban, never reported to tuxwall.org) once it reaches the threshold of blocked connection attempts in 24 h, or of distinct ports in 60 min. IPv6 per /64. Never bans the LAN, this router, Cloudflare (the tunnel), DNS/NTP or allowlisted addresses.">
+              <label class="fw-switch">
+                <input type="checkbox" id="sec-autoban" aria-labelledby="sec-autoban-l">
+                <span class="fw-switch-slider"></span>
+              </label>
+              <span id="sec-autoban-l">Auto-ban<span class="sec-ab-long"> repeat offenders</span></span>
+            </div>
+            <label class="sec-ab-field sec-ab-threshold"><span>at</span><input type="number" id="sec-autoban-threshold" min="10" max="1000" inputmode="numeric" aria-describedby="sec-autoban-unit" title="Threshold: blocked connection attempts in 24 h, or distinct ports in 60 min (10-1000)"><span class="sec-ab-unit" id="sec-autoban-unit">hits / 24 h or ports / h</span></label>
             <span class="muted" id="sec-ban-status"></span>
             <span class="toolbar-spacer"></span>
-            <span class="muted sec-bans-note" title="Ban/unban applies CrowdSec decisions on this router only - these bans are never reported to tuxwall.org (community reporting is deception-catch only)"><b>Local CrowdSec bans only</b></span>
+            <span class="muted sec-bans-note" title="Ban/unban applies CrowdSec decisions on this router only - these bans are never reported to tuxwall.org (community reporting is deception-catch only)"><b><span class="sec-ab-long">Local CrowdSec bans only</span><span class="sec-ab-short">Local only</span></b></span>
           </div>
           <div class="table-wrap">
             <table id="sec-ips-table" data-tw-cap="10">

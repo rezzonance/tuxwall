@@ -268,7 +268,7 @@ def install_sandbox():
 # its own fresh instance of them, as it had of the code when it lived in
 # api_server.py: state and test patches never leak from one copy to the next.
 # tools/api_server_usage.py --check: every module with a bind() is listed here.
-SPLIT_MODULES = ("sqm", "plugin_host", "deception", "community", "firewall", "crowdsec", "wireguard", "tripwire_api", "integrity", "ids", "dnsfilter", "bandwidth", "security_feed", "devices_api", "alerts_glue", "ai_assist", "monitors", "agent_proxy", "wan")
+SPLIT_MODULES = ("sqm", "plugin_host", "deception", "community", "firewall", "crowdsec", "wireguard", "tripwire_api", "integrity", "ids", "dnsfilter", "bandwidth", "security_feed", "devices_api", "alerts_glue", "ai_assist", "monitors", "agent_proxy", "wan", "autoban")
 
 
 def load_module(target=TARGET, name="api_server_harness", quiet=True):

@@ -150,6 +150,11 @@ CORE_TYPES = (
     _t("plugin-integrity", (), "Plugin blocked (integrity)",
        "A plugin's files changed since they were pinned, or are unsafe: it is not run.", "core",
        ("warning", "critical"), can_off=False),
+    # 3.6.0: Security > Attacks > Top Attackers, repeat-offender auto-ban (autoban.py); open for 24 h
+    _t("autoban", ("autoban",), "Repeat offender auto-banned",
+       "The auto-ban banned a source for 90 days (local CrowdSec ban, never reported): it reached the "
+       "threshold of blocked hits in 24 h or distinct ports in 60 min. Open for 24 h.", "core", ("info",),
+       default="dashboard"),
     _t("core-other", ("*",), "Other core alerts",
        "Any core alert not listed above.", "core", ("info", "warning", "critical")),
     # service health (systemd state + what the services actually do)
