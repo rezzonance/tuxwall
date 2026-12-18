@@ -1733,11 +1733,12 @@ HONEY_CONF_FILE = os.path.join(BLOCKLIST_DIR, "honeypot.json")
 
 
 # --- Network portability (2026-11-10 audit #10) ---------------------------
-# /etc/tuxwall/network.json is the single source of truth for interface
-# roles. The installer seeds it from the actual box; everything that
-# used to hardcode one machine's names (enp5s0, enp6s0, 192.168.1.x)
-# reads from here. Absent file = derive dynamically (first boot before
-# the wizard runs), never a hardcoded guess.
+# /etc/tuxwall/network.json: an optional, hand-written override (advanced /
+# unsupported, see the README) - nothing in TuxWall writes it and the root
+# scripts ignore it. Keys read by the dashboard: wan_iface (wan.py),
+# lan_subnets, lan_ifaces (alerts_glue), lan_address (wireguard). Absent (the
+# normal case) = derived from interfaces.json and the live box, never a
+# hardcoded guess. The interface roles live in /etc/tuxwall/interfaces.json.
 NETWORK_CONF = "/etc/tuxwall/network.json"
 
 

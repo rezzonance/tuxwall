@@ -16,6 +16,7 @@ Pure tests on fake readings (no ip command, no files outside a temp dir):
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -484,6 +485,29 @@ def t_lint():
     check(names <= HARDCODED_OK, "lint: 'enp5s0' only in wan.py and the two pinned fallbacks")
 
 
+def t_network_json_unsupported():
+    """Gap 3 (3.6.0): network.json is a hand-written override - nothing writes it, the root
+    scripts do not read it, the README says so."""
+    import glob
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = glob.glob(os.path.join(root, "www", "includes", "*.py")) + [os.path.join(root, "tuxwall-install.sh")] + \
+        [p for p in glob.glob(os.path.join(root, "pkg", "**", "*"), recursive=True) if os.path.isfile(p)]
+    writers, root_readers = [], []
+    for p in code:
+        try:
+            txt = open(p, encoding="utf-8").read()
+        except (UnicodeDecodeError, OSError):
+            continue
+        if re.search(r"(NETWORK_CONF|NETWORK_JSON|network\.json)[^\n]*['\"][wa]['\"]|>\s*/etc/tuxwall/network\.json", txt):
+            writers.append(os.path.relpath(p, root))
+        if "/www/" not in p and "network.json" in txt:
+            root_readers.append(os.path.relpath(p, root))
+    check(not writers, "nothing writes network.json (%s)" % writers)
+    check(not root_readers, "no root script / installer / package file reads network.json (%s)" % root_readers)
+    readme = open(os.path.join(root, "README.md"), encoding="utf-8").read()
+    check("`/etc/tuxwall/network.json` (advanced, unsupported)" in readme, "README documents it as advanced / unsupported")
+
+
 def main():
     real_run, real_topo, real_conf = wan.subprocess.run, wan._topology, wan.NETWORK_CONF
     with tempfile.TemporaryDirectory(prefix="tw-wan-") as tmp:
@@ -497,6 +521,7 @@ def main():
             wan.subprocess.run, wan._topology, wan.NETWORK_CONF = real_run, real_topo, real_conf
             wan._WAN_IPV4.update(ip="", at=0.0)
     t_lint()
+    t_network_json_unsupported()
     print("wan_check: %d passed, %d failed" % (passed, failed))
     sys.exit(1 if failed else 0)
 

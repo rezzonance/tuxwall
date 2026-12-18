@@ -29,7 +29,7 @@ import ipv6_pd  # noqa: E402
 
 CONF = "/etc/tuxwall/interfaces.json"
 PROFILE = "/etc/tuxwall/install-profile.json"
-NETWORK_JSON = "/etc/tuxwall/network.json"
+NETWORK_JSON = "/etc/tuxwall/network.json"   # hand-written override, advanced / unsupported (README); its wan_iface only
 VLAN_FILE = "/etc/tuxwall/vlans.json"
 KEA_CONF = "/etc/kea/kea-dhcp4.conf"
 # radvd reads /etc/tuxwall/radvd.conf through RADVD_DROPIN (radvd -C ...):

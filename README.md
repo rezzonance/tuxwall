@@ -173,6 +173,8 @@ From a repository clone, run `sudo bash tuxwall-install.sh` instead (it defaults
 
 **WAN on DHCP behind another router:** systemd-networkd (what netplan uses on Ubuntu Server) sends its DUID as the DHCPv4 client identifier by default, not the MAC address. An upstream router or ISP box with a MAC-based address reservation may therefore not recognise the TuxWall WAN and hand out a different address after a reboot. Either make the WAN identify itself by MAC — netplan: `dhcp-identifier: mac` under the WAN interface (then `sudo netplan apply`); plain systemd-networkd: `ClientIdentifier=mac` in the WAN's `[DHCPv4]` section — or create the upstream reservation for the client ID/DUID the TuxWall WAN actually sends.
 
+**`/etc/tuxwall/network.json` (advanced, unsupported):** nothing in TuxWall creates this file; leave it absent and set the WAN and LAN roles on the Interfaces page. If you write it by hand, only the dashboard reads it - `wan_iface` (taken before the WAN role and the default route), `lan_subnets`, `lan_ifaces`, `lan_address` - while the root scripts (NAT, SQM, Tripwire, the OpenCanary renderer) do not: a `wan_iface` that differs from the WAN role makes the dashboard and those scripts disagree about the WAN. It may be removed in a later release.
+
 Future updates are normal APT updates:
 
 ```bash

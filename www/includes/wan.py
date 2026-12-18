@@ -3,7 +3,9 @@
 One rule for every caller (step 3b; before, the API had seven lookups that
 disagreed in edge cases):
 
-  primary_wan()     the wan_iface setting (/etc/tuxwall/network.json) -> the
+  primary_wan()     the wan_iface setting (/etc/tuxwall/network.json: a hand-written
+                    override, advanced / unsupported - nothing writes it, the root
+                    scripts ignore it, see the README) -> the
                     interfaces.json WAN role -> the device of the default
                     route (route_dev: the word after the first "dev"; for a
                     multipath route - managed outside TuxWall, the incident
@@ -92,8 +94,9 @@ def route_multipath(text):
 
 
 def configured_wan():
-    """The WAN as configured: the network.json wan_iface setting, else the interfaces.json
-    WAN role; "" when neither names one (no route lookup)."""
+    """The WAN as configured: the network.json wan_iface setting (advanced / unsupported,
+    hand-written only), else the interfaces.json WAN role; "" when neither names one (no
+    route lookup)."""
     conf = _net_conf()
     if conf.get("wan_iface"):
         return str(conf["wan_iface"])
