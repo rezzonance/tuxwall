@@ -32,6 +32,10 @@ case "$1" in
     rm -f /var/lib/unbound/blocklist.conf
     rm -f /var/lib/unbound/client-bans.conf
     rm -rf /var/lib/tuxwall
+    # the dashboard's own CrowdSec bouncer (3.6.0; its key lived in /var/lib/tuxwall)
+    if command -v cscli >/dev/null 2>&1; then
+      cscli bouncers delete tuxwall-dashboard >/dev/null 2>&1 || true
+    fi
     # device monitoring: admin overlays + the optional abuse.ch key, service user
     rm -rf /etc/tuxwall/devices
     if getent passwd tuxwall-devicewatch >/dev/null 2>&1; then

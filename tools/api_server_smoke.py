@@ -63,6 +63,11 @@ assert isinstance(result, dict) and result.get("ok") is False, \
 err = str(result.get("error", ""))
 assert "not defined" not in err, \
     f"undefined name survived to runtime: {err}"
+# 3.6.0: the Local API stream runs first and falls back to cscli on any
+# error, so a NameError in the stream would hide behind the fallback.
+st_err = str(mod._crowd._DEC_STREAM.fetch().get("error", ""))
+assert "not defined" not in st_err and "has no attribute" not in st_err, \
+    f"undefined name in the decision stream: {st_err}"
 
 # --- Backups: sibling module loads, legacy dashboard-backup routes are gone
 assert mod._bk is not None, "includes/backups.py failed to import"

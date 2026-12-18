@@ -76,6 +76,9 @@ jobs:
         # stale-while-revalidate (single-flight), separate timestamps, summary shape/auth, no traceback on disconnect
         run: python3 tools/crowdsec_cache_check.py
 
+      - name: CrowdSec decisions from the Local API stream (own bouncer key 0600, full pull then deltas, CAPI/lists left out, one row per address, SQLite created times, interactive bans visible at once, key re-registration, cscli fallback; fake Local API on loopback, sandboxed)
+        run: python3 tools/crowdsec_stream_check.py
+
       - name: Integration summary /api/integration/summary (shape, auth, per-section failure isolation; stubbed sources)
         # loopback harness: every section ok/stale, a hanging/raising source flags only its own section
         run: python3 tools/integration_summary_check.py

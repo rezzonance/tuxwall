@@ -267,13 +267,14 @@ def _invalidate_crowdsec_decisions_cache(soft=False):
         _CROWDSEC_DEC_CACHE.drop()
 
 
-def _fetch_crowdsec_active_decisions():
-    """Fetch and normalise active decisions only.
+def _fetch_crowdsec_decisions_cscli():
+    """Active decisions from `cscli decisions list` (the pre-3.6.0 source).
 
-    Deliberately skips the bouncer and alert listings that build_crowdsec()
-    adds for the CrowdSec page. Top Attackers only needs the decision values
-    to decide between Ban and Remove ban, and those extra cscli calls were
-    the slow part of that probe.
+    Slow on a busy router: cscli returns every alert with its decisions
+    (Dec 2026: ~21k decisions, 20 MB, ~31 s). Used as the fallback when the
+    Local API stream (_DecisionStream) is unavailable, and once per process
+    in the background to learn the creation time of decisions that existed
+    before the stream started (the stream does not carry created_at).
     """
     try:
         proc = subprocess.run(
@@ -308,12 +309,20 @@ def _fetch_crowdsec_active_decisions():
                 if not dec.get("until"):
                     secs = _go_duration_seconds(dec.get("duration"))
                     if secs is not None:
-                        dec["until"] = datetime.fromtimestamp(
-                            now + secs, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        dec["until"] = _iso_utc(now + secs)
                 decisions.append(dec)
         elif isinstance(item, dict):
             decisions.append(item)
+    return {"ok": True, "decisions": _normalise_decisions(decisions, now), "source": "cscli"}
 
+
+def _iso_utc(ts):
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _normalise_decisions(decisions, now):
+    """Raw decisions (cscli or Local API shape) -> the dashboard's rows,
+    active only, soonest expiry first."""
     active = []
     for d in decisions:
         dtype = d.get("type") or ""
@@ -337,7 +346,294 @@ def _fetch_crowdsec_active_decisions():
         })
 
     active.sort(key=lambda e: (e["until_ts"] or 0))
-    return {"ok": True, "decisions": active}
+    return active
+
+
+# ---- Decisions from the Local API stream (3.6.0) ---------------------------
+# The dashboard reads decisions the way a firewall bouncer does: its own
+# bouncer key ("tuxwall-dashboard", never the firewall bouncer's - the Local
+# API remembers each bouncer's last pull, a shared key would make the
+# firewall miss changes), one full pull, then deltas. Measured Dec 2026 on a
+# router with ~35k decisions: full pull 0.33 s / 6 MB, delta ~1 ms, against
+# ~31 s / 20 MB for `cscli decisions list`. Interactive bans therefore no
+# longer leave Top Attackers / the CrowdSec page waiting for a rebuild.
+#
+# Rows: Central API / blocklist decisions (origins CAPI, lists) are left
+# out, like `cscli decisions list` without --all. One row per address: the
+# decision that lasts longest, i.e. the ban the firewall bouncer enforces
+# (cscli shows the decision of the newest alert instead, so its "until" can
+# be the shorter one). The stream has no created_at: it is read from
+# CrowdSec's SQLite database (read-only, ~35 ms for ~40k decisions); other
+# database types get "first seen" for new decisions and one background
+# cscli pass per process for older ones. Simulated decisions are not sent
+# to bouncers, so the stream has none.
+LAPI_CREDENTIALS = "/etc/crowdsec/local_api_credentials.yaml"
+CROWDSEC_CONFIG = "/etc/crowdsec/config.yaml"
+LAPI_DEFAULT_URL = "http://127.0.0.1:8080"
+DASH_BOUNCER_NAME = "tuxwall-dashboard"
+DASH_BOUNCER_KEY_FILE = "/var/lib/tuxwall/crowdsec-dashboard-bouncer.key"
+_STREAM_SCOPES = "ip,range,country,as"
+_STREAM_EXCLUDED_ORIGINS = ("capi", "lists")
+_STREAM_FULL_EVERY = 600.0      # full re-pull: self-heals any missed delta
+_STREAM_TIMEOUT = 20
+_STREAM_RETRY_AFTER = 60.0      # after a failure, use cscli for this long
+_STREAM_RENEW_EVERY = 600.0     # at most one bouncer re-registration per 10 min
+
+
+class _StreamAuthError(Exception):
+    pass
+
+
+def _lapi_url():
+    """The Local API URL CrowdSec's own cscli uses (local_api_credentials.yaml)."""
+    try:
+        with open(LAPI_CREDENTIALS, encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"\s*url\s*:\s*['\"]?([^'\"\s#]+)", line)
+                if m:
+                    return m.group(1).rstrip("/")
+    except OSError:
+        pass
+    return LAPI_DEFAULT_URL
+
+
+def _crowdsec_sqlite_path():
+    """CrowdSec's database file when it is SQLite (config.yaml db_config), else None."""
+    dbtype, path = None, None
+    try:
+        with open(CROWDSEC_CONFIG, encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"\s+(type|db_path)\s*:\s*['\"]?([^'\"\s#]+)", line)
+                if m and m.group(1) == "type" and dbtype is None:
+                    dbtype = m.group(2)
+                elif m and m.group(1) == "db_path" and path is None:
+                    path = m.group(2)
+    except OSError:
+        return None
+    return path if dbtype == "sqlite" and path and os.path.isfile(path) else None
+
+
+def _sqlite_iso(text):
+    """'2026-12-18 01:06:14.73+00:00' (CrowdSec's SQLite, UTC) -> '2026-12-18T01:06:14Z'."""
+    m = re.match(r"(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)", str(text or ""))
+    if not m:
+        return ""
+    tail = str(text)[m.end():]
+    if re.search(r"[+-]\d\d:?\d\d$", tail) and not re.search(r"[+-]00:?00$", tail):
+        ts = _host._parse_iso(str(text).replace(" ", "T", 1))
+        return _iso_utc(ts) if ts is not None else ""
+    return "%sT%sZ" % (m.group(1), m.group(2))
+
+
+def _decision_created_times(ids=None):
+    """{decision id: created ISO} from CrowdSec's SQLite database (read-only),
+    all active decisions or just `ids`; None when the database can't be read."""
+    import sqlite3
+    path = _crowdsec_sqlite_path()
+    if not path:
+        return None
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=5)
+        try:
+            if ids is None:
+                now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+                rows = db.execute("select id, created_at from decisions where until > ?", (now,)).fetchall()
+            else:
+                rows = []
+                ids = [int(i) for i in ids]
+                for k in range(0, len(ids), 500):
+                    chunk = ids[k:k + 500]
+                    rows += db.execute("select id, created_at from decisions where id in (%s)"
+                                       % ",".join("?" * len(chunk)), chunk).fetchall()
+        finally:
+            db.close()
+    except Exception:
+        return None
+    return {i: _sqlite_iso(c) for i, c in rows}
+
+
+def _write_private(path, text):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+class _DecisionStream:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.decs = {}            # decision id -> raw decision + _until (ISO)
+        self.created = {}         # decision id -> created_at (ISO)
+        self.primed = False
+        self.last_full = 0.0
+        self.failed_at = 0.0
+        self.error = None
+        self.renewed_at = 0.0
+        self.backfill_started = False
+        self._key = None
+
+    # -- bouncer key --------------------------------------------------------
+    def _read_key(self):
+        try:
+            with open(DASH_BOUNCER_KEY_FILE, encoding="utf-8") as fh:
+                return fh.read().strip() or None
+        except OSError:
+            return None
+
+    def _register(self):
+        """(Re-)register the dashboard bouncer and store its key (0600)."""
+        now = time.time()
+        if now - self.renewed_at < _STREAM_RENEW_EVERY:
+            raise _StreamAuthError("bouncer key rejected; re-registration is rate-limited")
+        self.renewed_at = now
+        subprocess.run([CROWDSEC_BIN, "bouncers", "delete", DASH_BOUNCER_NAME],
+                       capture_output=True, text=True, timeout=CROWDSEC_TIMEOUT)
+        proc = subprocess.run([CROWDSEC_BIN, "bouncers", "add", DASH_BOUNCER_NAME, "-o", "raw"],
+                              capture_output=True, text=True, timeout=CROWDSEC_TIMEOUT)
+        key = (proc.stdout or "").strip()
+        if proc.returncode != 0 or not key or len(key.split()) != 1:
+            raise RuntimeError("cscli bouncers add failed: %s" % (proc.stderr or "no key").strip()[:200])
+        os.makedirs(os.path.dirname(DASH_BOUNCER_KEY_FILE), exist_ok=True)
+        _write_private(DASH_BOUNCER_KEY_FILE, key + "\n")
+        return key
+
+    def _pull(self, startup):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        if self._key is None:
+            self._key = self._read_key() or self._register()
+        q = urllib.parse.urlencode({"startup": "true" if startup else "false", "scopes": _STREAM_SCOPES})
+        for attempt in (0, 1):
+            req = urllib.request.Request(_lapi_url() + "/v1/decisions/stream?" + q,
+                                         headers={"X-Api-Key": self._key, "User-Agent": "tuxwall-dashboard"})
+            try:
+                with urllib.request.urlopen(req, timeout=_STREAM_TIMEOUT) as resp:
+                    body = json.loads(resp.read() or b"{}")
+                return body if isinstance(body, dict) else {}
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (401, 403) or attempt:
+                    raise
+                self._key = self._register()      # bouncer deleted / key lost
+                startup = True                    # a new bouncer has no pull history
+                q = urllib.parse.urlencode({"startup": "true", "scopes": _STREAM_SCOPES})
+        return {}
+
+    # -- decisions ----------------------------------------------------------
+    @staticmethod
+    def _keep(d):
+        return isinstance(d, dict) and d.get("id") is not None and \
+            str(d.get("origin") or "").lower() not in _STREAM_EXCLUDED_ORIGINS
+
+    def _row(self, d, now):
+        d = dict(d)
+        secs = _go_duration_seconds(d.get("duration"))
+        if secs is not None:
+            d["until"] = _iso_utc(now + secs)
+        return d
+
+    def fetch(self):
+        """Normalised active decisions, or {"ok": False} when the Local API
+        cannot be used right now (the caller falls back to cscli)."""
+        now = time.time()
+        with self._lock:
+            if self.failed_at and now - self.failed_at < _STREAM_RETRY_AFTER:
+                return {"ok": False, "error": self.error or "Local API stream unavailable"}
+            full = not self.primed or now - self.last_full >= _STREAM_FULL_EVERY
+            try:
+                body = self._pull(full)
+            except Exception as exc:
+                self.failed_at, self.error = time.time(), "Local API stream: %s" % exc
+                self.primed = False
+                return {"ok": False, "error": self.error}
+            now = time.time()
+            new = [d for d in (body.get("new") or []) if self._keep(d)]
+            if full:
+                self.decs = {d["id"]: self._row(d, now) for d in new}
+                self.last_full = now
+                got = _decision_created_times()
+                if got is not None:
+                    self.created = got
+            else:
+                for d in body.get("deleted") or []:
+                    if isinstance(d, dict):
+                        self.decs.pop(d.get("id"), None)
+                for d in new:
+                    self.decs[d["id"]] = self._row(d, now)
+                missing = [d["id"] for d in new if d["id"] not in self.created]
+                if missing:
+                    got = _decision_created_times(missing) or {}
+                    for i in missing:
+                        # not in SQLite (other database type): it arrived in a delta, so ~now
+                        self.created[i] = got.get(i) or _iso_utc(now)
+            first = not self.primed
+            self.primed, self.failed_at, self.error = True, 0.0, None
+            best = {}       # one row per address: the longest-lasting decision
+            for i, d in self.decs.items():
+                k = (str(d.get("scope") or "").lower(), d.get("value"), d.get("type"))
+                cur = best.get(k)
+                if cur is None or (d.get("until") or "") > (cur.get("until") or ""):
+                    best[k] = d
+            rows = []
+            for d in best.values():
+                d = dict(d)
+                d["created_at"] = self.created.get(d["id"], "")
+                rows.append(d)
+            if len(self.created) > 4 * max(len(self.decs), 1000):
+                self.created = {i: c for i, c in self.created.items() if i in self.decs}
+        if first and _crowdsec_sqlite_path() is None:
+            self._start_backfill()
+        return {"ok": True, "decisions": _normalise_decisions(rows, now), "source": "lapi"}
+
+    def _start_backfill(self):
+        """Creation times of the decisions that existed before the stream
+        started, when CrowdSec's database is not SQLite: one cscli pass."""
+        with self._lock:
+            if self.backfill_started:
+                return
+            self.backfill_started = True
+
+        def run():
+            res = _fetch_crowdsec_decisions_cscli()
+            if not res.get("ok"):
+                print("[crowdsec] created-time backfill failed: %s" % res.get("error"), flush=True)
+                return
+            # cscli shows one decision per address (not always the stream's),
+            # so match by address too
+            by_id = {d["id"]: d["created"] for d in res["decisions"] if d.get("id") is not None and d.get("created")}
+            by_ip = {d["ip"]: d["created"] for d in res["decisions"] if d.get("created")}
+            with self._lock:
+                for i, d in self.decs.items():
+                    c = by_id.get(i) or by_ip.get(d.get("value"))
+                    if c and i not in self.created:
+                        self.created[i] = c
+            # the next read shows the creation times
+            _CROWDSEC_DEC_CACHE.mark_stale()
+            _invalidate_crowdsec_panel_cache(soft=True)
+
+        threading.Thread(target=run, name="crowdsec-created-backfill", daemon=True).start()
+
+
+_DEC_STREAM = _DecisionStream()
+_DEC_TTL_STREAM = 10.0   # a delta costs ~1 ms: decisions CrowdSec makes itself show within seconds
+
+
+def _fetch_crowdsec_active_decisions():
+    """Active decisions: Local API stream first, `cscli decisions list` when
+    the stream is unavailable (no Local API, bouncer registration refused).
+    The decision cache's TTL follows the source: short for the stream, the
+    long cscli one otherwise."""
+    res = _DEC_STREAM.fetch()
+    if res.get("ok"):
+        _CROWDSEC_DEC_CACHE.ttl = _DEC_TTL_STREAM
+        return res
+    _CROWDSEC_DEC_CACHE.ttl = _CROWDSEC_DEC_TTL
+    out = _fetch_crowdsec_decisions_cscli()
+    if out.get("ok"):
+        out["stream_error"] = res.get("error")
+    return out
 
 
 def _crowdsec_active_decisions():

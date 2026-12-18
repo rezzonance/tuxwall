@@ -253,7 +253,10 @@ def install_sandbox():
         real_sq = sqlite3.connect
 
         def guarded_sq(db, *a, **k):
-            if db != ":memory:" and not _inside_scratch(db):
+            path = db
+            if k.get("uri") and isinstance(db, str) and db.startswith("file:"):
+                path = db[5:].split("?", 1)[0]       # file:/x.db?mode=ro -> /x.db
+            if db != ":memory:" and not _inside_scratch(path):
                 _block("sqlite", db)
             return real_sq(db, *a, **k)
         sqlite3.connect = guarded_sq
