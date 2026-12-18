@@ -163,6 +163,57 @@ def t_conf_roundtrip():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def t_status_unpinned():
+    """Gap 4 (3.6.0): an empty WAN= means "the WAN" for the script - the status, the speed test
+    and the CAKE stats look at that device too (was: no device, always "inactive")."""
+    sys.path.insert(0, os.path.join(ROOT, "www", "includes"))
+    import sqm
+    tmp = tempfile.mkdtemp(prefix="tw-sqm-status-")
+    real = (sqm.SQM_CONF, sqm._tc_qdisc_show, sqm._detect_wan_iface, sqm.sqm_read_cake, sqm.BandwidthMonitor,
+            sqm._latency_monitor)
+    tc = ("qdisc cake 8001: dev wan7 root refcnt 2 bandwidth 250Mbit\n Sent 10 bytes 1 pkt (dropped 3, overlimits 0 requeues 0)\n"
+          "qdisc cake 8002: dev ifb4wan root refcnt 2 bandwidth 1900Mbit\n Sent 10 bytes 1 pkt (dropped 4, overlimits 5 requeues 0)\n")
+    try:
+        sqm.SQM_CONF = os.path.join(tmp, "sqm.conf")
+        sqm._tc_qdisc_show = lambda: tc
+        detect = ["wan7"]
+        sqm._detect_wan_iface = lambda: detect[0]
+        for name, line, wan, active, pinned in (
+                ("pinned to the shaped WAN", "WAN=wan7\n", "wan7", True, True),
+                ("empty WAN=", "WAN=\n", "wan7", True, False),
+                ("no WAN= line", "", "wan7", True, False),
+                ("pinned elsewhere (sqm:wan-mismatch)", "WAN=eth3\n", "eth3", False, True)):
+            with open(sqm.SQM_CONF, "w") as f:
+                f.write(line + "UP_RATE=250mbit\nDOWN_RATE=1900mbit\n")
+            st = sqm.sqm_status()
+            check((st["wan"], st["active"], st["wan_pinned"]) == (wan, active, pinned),
+                  "status, %s: wan %r active %r pinned %r" % (name, st["wan"], st["active"], st["wan_pinned"]))
+        with open(sqm.SQM_CONF, "w") as f:
+            f.write("WAN=\nUP_RATE=250mbit\nDOWN_RATE=1900mbit\n")
+        check(sqm.sqm_status()["up_drops"] == 3, "empty WAN=: the WAN's CAKE drops are read")
+        detect[0] = ""
+        st = sqm.sqm_status()
+        check(st["wan"] == "" and st["active"] is False and st["up_drops"] is None, "no WAN at all: inactive, nothing guessed")
+        detect[0] = "bad name;"
+        check(sqm.sqm_wan() == "", "an invalid detected name is never used")
+        sqm._detect_wan_iface = lambda: (_ for _ in ()).throw(OSError("x"))
+        check(sqm.sqm_wan() == "", "a failing lookup -> no WAN")
+        # the CAKE stats collector reads the same device
+        sqm._detect_wan_iface = lambda: "wan7"
+        read = []
+        sqm.sqm_read_cake = lambda dev: read.append(dev)
+        sqm.BandwidthMonitor = type("BM", (), {"_read": staticmethod(lambda: {})})
+        sqm._latency_monitor = lambda: None
+        sqm.SqmStats(path=os.path.join(tmp, "stats.json")).collect(now=1000.0)
+        check(read == ["wan7", "ifb4wan"], "stats: empty WAN= -> the WAN's CAKE (%r)" % read)
+        with open(sqm.SQM_CONF) as f:
+            check("WAN=\n" in f.read(), "sqm.conf untouched: the pin stays empty")
+    finally:
+        (sqm.SQM_CONF, sqm._tc_qdisc_show, sqm._detect_wan_iface, sqm.sqm_read_cake, sqm.BandwidthMonitor,
+         sqm._latency_monitor) = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     check(os.path.isfile(SCRIPT), "packaged script exists: pkg/usr/local/sbin/tuxwall-sqm.sh")
     check(os.stat(SCRIPT).st_mode & stat.S_IXUSR, "packaged script is executable")
@@ -172,6 +223,7 @@ def main():
     check(not os.path.exists(os.path.join(ROOT, "scripts/tuxwall-sqm.sh")), "one script: scripts/ copy is gone")
     check(subprocess.run(["bash", "-n", SCRIPT]).returncode == 0, "bash -n")
     t_conf_roundtrip()
+    t_status_unpinned()
     with open(os.path.join(ROOT, "tuxwall-install.sh")) as f:
         inst = f.read()
     check("scripts/tuxwall-sqm.sh" not in inst, "installer no longer uses scripts/tuxwall-sqm.sh")

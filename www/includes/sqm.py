@@ -177,6 +177,22 @@ def save_sqm_conf(conf):
     os.chmod(SQM_CONF, 0o644)
 
 
+def sqm_wan(conf=None):
+    """The interface SQM shapes, in tuxwall-sqm.sh's order (3.6.0): WAN= in sqm.conf when not
+    empty, else the WAN (_detect_wan_iface = wan.primary_wan: the interfaces.json role, else the
+    default route's device; it also takes the unsupported network.json wan_iface first, which
+    the script does not). "" when none - never guessed. Read-only: save_sqm_conf keeps writing
+    the pin as loaded, never this."""
+    conf = load_sqm_conf() if conf is None else conf
+    if conf.get("wan"):
+        return conf["wan"]
+    try:
+        wan = (_detect_wan_iface() or "") if _detect_wan_iface is not None else ""
+    except Exception:
+        return ""
+    return wan if re.match(r"^[a-zA-Z0-9_.-]{1,16}$", wan) else ""
+
+
 def _tc_qdisc_show():
     try:
         proc = subprocess.run(["tc", "-s", "qdisc", "show"],
@@ -189,22 +205,23 @@ def _tc_qdisc_show():
 def sqm_status():
     conf = load_sqm_conf()
     tc = _tc_qdisc_show()
-    wan = conf["wan"]
+    # an empty WAN= (no pin) is the WAN, as for the script - was: no device, "inactive" (3.6.0)
+    wan = sqm_wan(conf)
     ifb = conf.get("ifb", SQM_DEFAULTS["ifb"])
     # Active if a cake root qdisc is present on WAN and IFB.
-    wan_cake = bool(re.search(r"qdisc cake \S+: dev %s root" % re.escape(wan), tc))
+    wan_cake = bool(wan) and bool(re.search(r"qdisc cake \S+: dev %s root" % re.escape(wan), tc))
     ifb_cake = bool(re.search(r"qdisc cake \S+: dev %s root" % re.escape(ifb), tc))
     drops = {"up_drops": None, "down_drops": None, "down_overlimits": None}
     m = re.search(r"qdisc cake \S+: dev %s root.*?Sent \S+ bytes \S+ pkt \(dropped (\d+)"
                   % re.escape(wan), tc, re.S)
-    if m:
+    if m and wan:
         drops["up_drops"] = int(m.group(1))
     m = re.search(r"qdisc cake \S+: dev %s root.*?Sent \S+ bytes \S+ pkt \(dropped (\d+), overlimits (\d+)"
                   % re.escape(ifb), tc, re.S)
     if m:
         drops["down_drops"] = int(m.group(1))
         drops["down_overlimits"] = int(m.group(2))
-    return {"ok": True, "wan": wan, "ifb": ifb,
+    return {"ok": True, "wan": wan, "ifb": ifb, "wan_pinned": bool(conf["wan"]),
             "up_mbit": conf["up_mbit"], "down_mbit": conf["down_mbit"],
             "active": bool(wan_cake and ifb_cake),
             "wan_shaped": wan_cake, "ifb_shaped": ifb_cake,
@@ -439,7 +456,7 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
         if engine == "ookla" and sqm_ookla_acceptance() is None:
             raise RuntimeError(SQM_OOKLA_NOT_ACCEPTED)
         conf = load_sqm_conf()
-        wan, ifb = conf["wan"], conf.get("ifb", SQM_DEFAULTS["ifb"])
+        wan, ifb = sqm_wan(conf), conf.get("ifb", SQM_DEFAULTS["ifb"])
         # Bufferbloat: ping the latency monitor's target ~4/s from here to the
         # end of the speed test - SQM_BLOAT_IDLE s idle first (shaping still
         # on, nothing loaded), then through the download and upload phases.
@@ -458,10 +475,9 @@ def _sqm_test_worker(shaped=False, engine="cloudflare"):
             _sqm_stage("Removing shaping for clean measurement")
             lifted = True
             # Best-effort removal; ignore failures (already unshaped).
-            subprocess.run(["tc", "qdisc", "del", "dev", wan, "root"],
-                           capture_output=True, timeout=15)
-            subprocess.run(["tc", "qdisc", "del", "dev", wan, "ingress"],
-                           capture_output=True, timeout=15)
+            for kind in (("root", "ingress") if wan else ()):     # no WAN found: nothing shaped there
+                subprocess.run(["tc", "qdisc", "del", "dev", wan, kind],
+                               capture_output=True, timeout=15)
             subprocess.run(["tc", "qdisc", "del", "dev", ifb, "root"],
                            capture_output=True, timeout=15)
         # shaped: CAKE stays exactly as it is (no tc calls, no restore) - the
@@ -957,7 +973,7 @@ class SqmStats:
 
     def collect(self, now=None):
         conf = load_sqm_conf()
-        wan, ifb = conf["wan"], conf.get("ifb", SQM_DEFAULTS["ifb"])
+        wan, ifb = sqm_wan(conf), conf.get("ifb", SQM_DEFAULTS["ifb"])
         cakes = {"up": sqm_read_cake(wan), "down": sqm_read_cake(ifb)}
         counts = BandwidthMonitor._read().get(wan)
         lat = _latency_monitor().latest() if _latency_monitor() is not None else None
