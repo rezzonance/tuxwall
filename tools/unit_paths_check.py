@@ -200,6 +200,8 @@ READ_ONLY = {
     "/etc/crontab", "/etc/cron.hourly", "/etc/cron.daily", "/etc/NetworkManager/dispatcher.d", "/etc/rc.local",
     "/etc/dhcp/dhclient-exit-hooks.d", "/usr/lib/networkd-dispatcher", "/usr/lib/systemd/system",
     "/usr/share/tuxwall/radvd/10-tuxwall.conf",  # the package's radvd drop-in, copied by the take-over
+    # assign_plan.OPENCANARY_UNITS (3.7.0): only looked for (is OpenCanary installed?), never written
+    "/usr/lib/systemd/system/opencanary.service",
     # pppoe.py (3.7.0): pppd, pppoe-discovery and the plugin dirs are only looked for / executed
     "/usr/sbin/pppd", "/usr/sbin/pppoe-discovery", "/usr/lib/pppd", "/usr/lib/x86_64-linux-gnu/pppd",
     "/usr/lib/aarch64-linux-gnu/pppd",
