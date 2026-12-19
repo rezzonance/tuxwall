@@ -1,0 +1,14 @@
+# PPPoE client bundled with the TuxWall images (owner decision 2026-12-19): ppp is
+# not on the Ubuntu 26.04 server ISO (neither its squashfs nor its pool), so a
+# box whose only internet is a PPPoE line could not get it at first boot.
+# These are ppp and the dependencies ubuntu-server-minimal lacks (the cloud
+# image lacks only ppp). tuxwall-setup installs the ones not yet installed with
+# dpkg, offline; later updates come from the Ubuntu archive as usual.
+#
+# file | pool directory (archive.ubuntu.com/ubuntu/...) | SHA-256 | size
+# Every file is also on launchpad.net/ubuntu/+archive/primary/+files/<file>
+# (kept permanently: the fallback when the pool has moved on).
+ppp_2.5.2-1+1.2_amd64.deb|pool/main/p/ppp|b80c9d944cc929eb4b1556aeb2fd06eff37a5163ef18838ae533c0f0fb6efbae|356484
+libpcap0.8t64_1.10.6-1ubuntu1.2_amd64.deb|pool/main/libp/libpcap|3b52f9100f16c133a837fc33be9010f6e9061f7af043b2b55ed3d755a4a87430|160598
+libibverbs1_61.0-2ubuntu3_amd64.deb|pool/main/r/rdma-core|1d9e2e86e6500dabb6143c04adea8d122c7caa72aae3832de88d7ada4fa97201|70568
+libnl-route-3-200_3.12.0-2_amd64.deb|pool/main/libn/libnl3|58c5fa3c2f5226ffb1846db6cf7318196dbf5294a4354edd00fdae2db30a45dc|204148

@@ -39,11 +39,14 @@ live-server ISO; TuxWall comes from its signed APT repository.
 4. **late-commands** (`image/common/install-firstboot.sh`): TuxWall APT repo +
    keyring (fingerprint `5D79B9082DCAEB9CCB731382F5D8235716BDBDD1`, checked at build
    time), `tuxwall-setup`, `tuxwall-install.sh`, the first-boot units, the
-   `/etc/tuxwall/setup-pending` flag. TuxWall itself and its network config are
+   `/etc/tuxwall/setup-pending` flag, and the PPPoE client: `ppp` is not on the
+   Ubuntu ISO, so the payload carries it and the libraries the minimal server
+   lacks (`image/common/ppp-bundle.list`, pinned by SHA-256; the wizard installs
+   them offline only when PPPoE is chosen). TuxWall itself and its network config are
    *not* installed yet.
 5. **First boot**: `tuxwall-setup` waits on tty1 (and the serial console when the
    installer used one) - press Enter: pick the WAN port (or *Detect*: plug the
-   modem cable in), DHCP / static / keep, the LAN port and network (192.168.1.1/24
+   modem cable in), DHCP / PPPoE login / static / keep, the LAN port and network (192.168.1.1/24
    unless that collides with the WAN), optionally the dashboard admin, review,
    then it runs `tuxwall-install.sh --source apt --role gateway --wan … --lan …
    --wan-mode … --subnet … -y` and shows the dashboard URL, the router CA's

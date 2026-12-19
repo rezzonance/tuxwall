@@ -55,6 +55,14 @@ install -D -m 0755 "$payload/tuxwall-setup" "$root/usr/local/sbin/tuxwall-setup"
 install -D -m 0755 "$payload/tuxwall-install.sh" "$root/usr/local/share/tuxwall/tuxwall-install.sh"
 # PPPoE login writer for the wizard (the dashboard's own; TuxWall is not installed yet)
 install -D -m 0644 "$payload/pppoe.py" "$root/usr/local/share/tuxwall/pppoe.py"
+# PPPoE client bundle (image/common/ppp-bundle.list): stored as <package>.deb
+# (the file names carry '+', which the VM image's debugfs copy refuses)
+for d in "$payload"/*.deb; do
+    [ -e "$d" ] || continue
+    n=$(basename "$d"); n=${n%%_*}
+    case "$n" in *[!A-Za-z0-9.-]*|"") echo "install-firstboot.sh: bad package file $d" >&2; exit 1 ;; esac
+    install -D -m 0644 "$d" "$root/usr/local/share/tuxwall/ppp/$n.deb"
+done
 install -D -m 0644 "$payload/apt-public.asc" "$root/usr/local/share/tuxwall/apt-public.asc"
 install -D -m 0644 "$payload/tuxwall-setup@.service" "$root/etc/systemd/system/tuxwall-setup@.service"
 

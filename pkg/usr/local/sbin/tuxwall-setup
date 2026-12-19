@@ -368,6 +368,18 @@ pppoe_check_login() {
     case "$WAN_PRESET" in ""|fibre-pppoe|vdsl-pppoe|adsl-pppoe|custom) ;; *) echo "WAN_PRESET for PPPoE: fibre-pppoe, vdsl-pppoe, adsl-pppoe or custom"; return 1 ;; esac
     return 0
 }
+PPP_BUNDLE=/usr/local/share/tuxwall/ppp   # the images' pinned ppp .debs (install-firstboot.sh)
+ppp_install_bundle() {   # offline: the bundled packages not installed yet -> 0 when ppp works
+    local d p todo=()
+    for d in "$PPP_BUNDLE"/*.deb; do
+        [[ -e $d ]] || continue
+        p="$(dpkg-deb -f "$d" Package 2>/dev/null)" || continue
+        [[ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" == "install ok installed" ]] && continue
+        todo+=("$d")
+    done
+    (( ${#todo[@]} )) && DEBIAN_FRONTEND=noninteractive dpkg -i "${todo[@]}" >>"$LOG" 2>&1
+    ppp_available
+}
 ppp_available() { [[ -x /usr/sbin/pppd ]] && compgen -G "/usr/lib/pppd/*/pppoe.so" >/dev/null; }
 pppoe_py() { local f; for f in "${PPPOE_PY_PATHS[@]}"; do [[ -r $f ]] && { echo "$f"; return 0; }; done; return 1; }
 
@@ -540,9 +552,9 @@ PY
 prepare_pppoe() {   # -> 0 when ppp0 has an IPv4 address
     local py; py="$(pppoe_py)" || { say "PPPoE: the TuxWall PPPoE helper (pppoe.py) is missing from this image."; return 1; }
     if ! ppp_available; then
-        # not on the Ubuntu server ISO: fetch it while some other connection still works
+        # not on the Ubuntu server ISO: the images bundle it; else fetch it while another connection works
         say "Installing the ppp package (PPPoE client) ..."
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -q ppp >>"$LOG" 2>&1 || true
+        ppp_install_bundle || DEBIAN_FRONTEND=noninteractive apt-get install -y -q ppp >>"$LOG" 2>&1 || true
         ppp_available || { say "PPPoE needs the ppp package, which is not on the Ubuntu install media. Connect $WAN to a network with DHCP once (e.g. the ISP router), install it with: sudo apt install ppp - then run this setup again."; return 1; }
     fi
     say "Configuring $WAN for PPPoE (user $PPPOE_USER, MTU ${PPPOE_MTU:-1492}) ..."

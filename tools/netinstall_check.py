@@ -262,7 +262,7 @@ def check_firstboot():
         os.makedirs(pay)
         os.makedirs(os.path.join(root, "etc"))
         for f in ("tuxwall-setup", "tuxwall-setup@.service", "tuxwall-install.sh", "pppoe.py", "apt-public.asc",
-                  "tuxwall-archive-keyring.gpg"):
+                  "tuxwall-archive-keyring.gpg", "ppp_2.5.2-1+1.2_amd64.deb", "libnl-route-3-200_3.12.0-2_amd64.deb"):
             with open(os.path.join(pay, f), "w") as fh:
                 fh.write("x\n")
         r = subprocess.run(["sh", FIRSTBOOT, "--payload", pay, "--origin", "check", "--console", "ttyS0",
@@ -273,6 +273,8 @@ def check_firstboot():
         check(os.path.isfile(j("usr/local/share/tuxwall/tuxwall-install.sh")), "installer next to the wizard")
         check(os.path.isfile(j("usr/local/share/tuxwall/apt-public.asc")), "apt key next to the installer")
         check(os.path.isfile(j("usr/local/share/tuxwall/pppoe.py")), "PPPoE login writer next to the installer (3.7.0)")
+        check(sorted(os.listdir(j("usr/local/share/tuxwall/ppp"))) == ["libnl-route-3-200.deb", "ppp.deb"],
+              "ppp bundle stored as <package>.deb (no '+' for the VM image's debugfs copy)")
         wiz = read(WIZ)
         check("/usr/local/share/tuxwall/pppoe.py" in wiz, "the wizard finds the payload's pppoe.py")
         for b in ("image/netinstall/build.sh", "image/vm/build.sh"):
@@ -916,6 +918,72 @@ def check_installer_pppoe():
     check(not re.search(r'--pppoe-password\b(?!-file)', inst + read(WIZ)), "no --pppoe-password option anywhere")
 
 
+PPP_BUNDLE_HARNESS = r"""
+set -u
+source "$WIZ"
+LOG=$TD/log; : >"$LOG"; PPP_BUNDLE=$TD/ppp
+dpkg-deb() { local f=${2##*/}; echo "${f%.deb}"; }
+dpkg-query() { [[ $3 == libnl-route-3-200 ]] && echo "install ok installed"; return 0; }
+dpkg() { echo "DPKG $*" >>"$TD/calls"; : >"$TD/installed"; }
+ppp_available() { [[ -e $TD/installed ]]; }
+ppp_install_bundle && echo BUNDLE_OK
+"""
+
+
+def check_ppp_bundle():
+    """Owner decision 2026-12-19: the images bundle ppp (+ the libraries ubuntu-server-minimal lacks), pinned
+    by SHA-256 + size, fetched over https (archive, Launchpad fallback); the wizard installs the missing ones
+    offline with dpkg before the PPPoE login."""
+    lst = read(os.path.join(ROOT, "image", "common", "ppp-bundle.list"))
+    rows = [l.split("|") for l in lst.splitlines() if l.strip() and not l.startswith("#")]
+    names = [r[0] for r in rows]
+    check(rows and all(len(r) == 4 and re.fullmatch(r"[0-9a-f]{64}", r[2]) and r[3].isdigit() and r[1].startswith("pool/main/")
+                       and r[0].endswith("_amd64.deb") for r in rows), "ppp-bundle.list: file|pool|sha256|size rows")
+    for pkg in ("ppp", "libpcap0.8t64", "libibverbs1", "libnl-route-3-200"):
+        check(any(n.startswith(pkg + "_") for n in names), "ppp bundle has " + pkg)
+    f = read(os.path.join(ROOT, "image", "common", "fetch-ppp.sh"))
+    check("--proto '=https' --proto-redir '=https'" in f and "http://" not in f.replace("https://", ""),
+          "fetch-ppp.sh: https only (also redirects)")
+    check("SHA-256 or size differs from the pin" in f and "launchpad.net/ubuntu/+archive/primary/+files" in f,
+          "fetch-ppp.sh: pinned hash + size, Launchpad fallback")
+    for b in ("image/netinstall/build.sh", "image/vm/build.sh"):
+        check('bash "$REPO/image/common/fetch-ppp.sh" "$CACHE/ppp" "$P"' in read(os.path.join(ROOT, b)),
+              b + ": ppp bundle in the payload")
+    with tempfile.TemporaryDirectory() as td:
+        # cached, matching file: copied without any download (archive + Launchpad unreachable)
+        data = b"fake deb\n"
+        import hashlib
+        with open(os.path.join(td, "list"), "w") as fh:
+            fh.write("# test\nppp_1+2_amd64.deb|pool/main/p/ppp|%s|%d\n" % (hashlib.sha256(data).hexdigest(), len(data)))
+        os.makedirs(os.path.join(td, "cache"))
+        with open(os.path.join(td, "cache", "ppp_1+2_amd64.deb"), "wb") as fh:
+            fh.write(data)
+        env = dict(os.environ, TUXWALL_PPP_LIST=os.path.join(td, "list"), TUXWALL_PPP_ARCHIVE="https://127.0.0.1:9",
+                   TUXWALL_PPP_LAUNCHPAD="https://127.0.0.1:9")
+        fp = os.path.join(ROOT, "image", "common", "fetch-ppp.sh")
+        r = subprocess.run(["bash", fp, os.path.join(td, "cache"), os.path.join(td, "pay")], capture_output=True, text=True,
+                           env=env, timeout=60)
+        check(r.returncode == 0 and os.path.isfile(os.path.join(td, "pay", "ppp_1+2_amd64.deb")), "fetch-ppp.sh: cache hit, offline")
+        with open(os.path.join(td, "cache", "ppp_1+2_amd64.deb"), "wb") as fh:
+            fh.write(b"tampered\n")
+        r = subprocess.run(["bash", fp, os.path.join(td, "cache"), os.path.join(td, "pay2")], capture_output=True, text=True,
+                           env=env, timeout=60)
+        check(r.returncode != 0 and not os.path.exists(os.path.join(td, "pay2", "ppp_1+2_amd64.deb")),
+              "fetch-ppp.sh: a cached file that differs from the pin is not used: " + r.stderr.strip()[-200:])
+        # the wizard: dpkg -i only the bundled packages not installed yet
+        os.makedirs(os.path.join(td, "ppp"))
+        for n in ("ppp", "libpcap0.8t64", "libnl-route-3-200"):
+            open(os.path.join(td, "ppp", n + ".deb"), "w").close()
+        r = subprocess.run(["bash", "-c", PPP_BUNDLE_HARNESS], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, TD=td, WIZ=WIZ, TUXWALL_SETUP_SYSNET=td))
+        calls = read(os.path.join(td, "calls")) if os.path.exists(os.path.join(td, "calls")) else ""
+        check("BUNDLE_OK" in r.stdout and calls.strip() == "DPKG -i %s/ppp/libpcap0.8t64.deb %s/ppp/ppp.deb" % (td, td),
+              "wizard: installs only the missing bundled packages, offline: %r %s" % (calls, r.stderr[-300:]))
+    wiz = read(WIZ)
+    check("ppp_install_bundle || DEBIAN_FRONTEND=noninteractive apt-get install -y -q ppp" in wiz,
+          "wizard: the bundle first, apt only as the fallback")
+
+
 def check_blocklist_save_race():
     """dnsfilter.save_blocklists (api_server.py before 3.6.0): the first-start seed and the installer's
     first-download request save at once - one writer at a time (the loser's
@@ -1014,6 +1082,7 @@ def main():
     check_installer_bouncer_key()
     check_installer_wait_online()
     check_installer_pppoe()
+    check_ppp_bundle()
     check_blocklist_save_race()
     check_secrets()
     check_macs()

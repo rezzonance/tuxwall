@@ -141,6 +141,8 @@ install -m 0755 "$REPO/pkg/usr/local/sbin/tuxwall-setup" "$P/tuxwall-setup"
 install -m 0644 "$REPO/pkg/etc/systemd/system/tuxwall-setup@.service" "$P/tuxwall-setup@.service"
 install -m 0755 "$REPO/tuxwall-install.sh" "$P/tuxwall-install.sh"
 install -m 0644 "$REPO/www/includes/pppoe.py" "$P/pppoe.py"
+# PPPoE client (ppp is not in the cloud image): pinned .debs, installed offline by the wizard
+bash "$REPO/image/common/fetch-ppp.sh" "$CACHE/ppp" "$P"
 install -m 0644 "$REPO/apt-public.asc" "$P/apt-public.asc"
 gpg --batch --yes --dearmor -o "$P/tuxwall-archive-keyring.gpg" "$REPO/apt-public.asc"
 # The cloud image boots with console=tty1 console=ttyS0: the wizard waits on both.

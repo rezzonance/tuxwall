@@ -5,7 +5,9 @@ image**, signature-verified and unchanged, plus the TuxWall first-boot payload
 - the same files the netinstall ISO puts on a fresh install
 (`image/common/install-firstboot.sh`): `tuxwall-setup` + its first-boot units
 (tty1 and ttyS0 - the cloud image boots with `console=tty1 console=ttyS0`),
-`tuxwall-install.sh`, the signed TuxWall APT source and the
+`tuxwall-install.sh`, the PPPoE client packages (`ppp` is not in the cloud image;
+pinned in `image/common/ppp-bundle.list`, installed offline only when the wizard's
+WAN is a PPPoE login), the signed TuxWall APT source and the
 `/etc/tuxwall/setup-pending` flag, plus `/etc/tuxwall/vm-image` (which Ubuntu
 image it came from).
 
