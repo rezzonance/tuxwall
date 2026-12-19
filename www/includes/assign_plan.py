@@ -1800,6 +1800,11 @@ def r_pppoe(ctx, m, res, body):
     on, was = nw.get("mode") == "pppoe", ow.get("mode") == "pppoe"
     if not on and not was:
         return
+    # the honeypot binds the WAN's public IPv4, which ppp0 gets only after the login (and the port
+    # only after its DHCP lease when PPPoE is switched off): queue the restart - opencanary's own
+    # Restart=always retries every 5 s until the address is there - instead of failing the apply
+    # (lab finding: a blocking restart failed every PPPoE switch and rolled it back)
+    res.override["honeypot"] = [["systemctl", "restart", "--no-block", "opencanary"]]
     peer_old = ctx.read(PPP.PEER) or None
     sec_old = {p: (ctx.read(p) or None) for p in PPP.SECRETS}
     if not on:

@@ -1252,6 +1252,8 @@ def t_nat_ensure():
                 os.unlink(d + "/calls")
             p = subprocess.run(["sh", script], env=e, capture_output=True, text=True, timeout=30)
             calls = open(d + "/calls").read().splitlines() if os.path.exists(d + "/calls") else []
+            # PPPoE (step 1): every run first lists mangle FORWARD (read-only) for stale ppp* MSS clamps
+            calls = [c for c in calls if c != "-w 10 -t mangle -S FORWARD"]
             return p.returncode, calls, p.stdout, p.stderr
 
         rc, calls, out, err = go(FAKE_C_RC="0")

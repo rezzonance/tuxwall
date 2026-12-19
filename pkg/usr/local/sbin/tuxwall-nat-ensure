@@ -60,6 +60,25 @@ mss_clamp() {
     fi
   done
 }
+# A clamp for a ppp* link that is no longer the WAN (PPPoE switched off, or an apply rolled
+# back) is removed - only this script's exact rule, never another FORWARD rule.
+drop_stale_mss() {
+  for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null 2>&1 || continue
+    "$ipt" -w 10 -t mangle -S FORWARD 2>/dev/null | while read -r line; do
+      case "$line" in
+        "-A FORWARD -o ppp"*" -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu") ;;
+        *) continue ;;
+      esac
+      dev=${line#-A FORWARD -o }; dev=${dev%% *}
+      [ "$dev" = "$WAN" ] && continue
+      "$ipt" -w 10 -t mangle -D FORWARD -o "$dev" -p tcp --tcp-flags SYN,RST SYN \
+          -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null &&
+        echo "tuxwall-nat-ensure: removed the TCP MSS clamp on $dev (no longer the WAN; $ipt)"
+    done
+  done
+}
+drop_stale_mss
 case "$WAN" in ppp*) mss_clamp ;; esac
 
 # -w: wait for the xtables lock (ufw/fail2ban/the bouncer may hold it at boot)

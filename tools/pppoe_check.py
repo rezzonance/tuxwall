@@ -7,6 +7,7 @@ Pure checks of www/includes/pppoe.py - nothing touches the host's network or /et
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,7 +62,7 @@ def t_secrets():
 def t_peer():
     t = P.render_peer("enp5s0", "user@isp.example", 1492, ipv6=False)
     lines = t.splitlines()
-    for opt in ("plugin pppoe.so", "nic-enp5s0", "ifname ppp0", "linkname tuxwall-wan", 'user "user@isp.example"', "noauth", "persist",
+    for opt in ("plugin pppoe.so", "nic-enp5s0", "ifname ppp0", "linkname tuxwall_wan", 'user "user@isp.example"', "noauth", "persist",
                 "maxfail 0", "defaultroute", "replacedefaultroute", "mtu 1492", "mru 1492", "noipv6"):
         check(opt in lines, "peer file has %r" % opt)
     check("usepeerdns" not in t, "peer file: DNS stays TuxWall's Unbound (no usepeerdns)")
@@ -95,13 +96,15 @@ def t_presets():
 
 
 def t_constants():
-    check(P.UNIT == "ppp@tuxwall-wan.service" and P.PEER.endswith("/" + P.PEER_NAME), "unit = the ppp package's ppp@<peer>")
+    check(re.match(r"^[a-z0-9_]+$", P.PEER_NAME) is not None,
+          "peer name safe as a systemd instance (no '-' or '/': %I unescapes '-' to '/'; lab finding)")
+    check(P.UNIT == "ppp@tuxwall_wan.service" and P.PEER.endswith("/" + P.PEER_NAME), "unit = the ppp package's ppp@<peer>")
     check(P.IFNAME == "ppp0", "logical WAN interface ppp0")
     check(P.available("/nonexistent-root") is False, "available(): no pppd -> False")
 
 
 def t_ip_up_hook():
-    """/etc/ppp/ip-up.d/50-tuxwall: only TuxWall's link (LINKNAME=tuxwall-wan); runs every
+    """/etc/ppp/ip-up.d/50-tuxwall: only TuxWall's link (LINKNAME=tuxwall_wan); runs every
     routable.d/50-tuxwall-* hook with IFACE=ppp0 (a failing one does not stop the rest), then
     restarts SQM without waiting."""
     src_path = os.path.join(ROOT, "pkg", "etc", "ppp", "ip-up.d", "50-tuxwall")
@@ -138,11 +141,11 @@ def t_ip_up_hook():
             return p.returncode, (open(log).read().splitlines() if os.path.exists(log) else [])
         rc, lines = run({"LINKNAME": "someone-else", "PPP_IFACE": "ppp1"})
         check(rc == 0 and lines == [], "ip-up: another link is left alone (%r)" % lines)
-        rc, lines = run({"LINKNAME": "tuxwall-wan", "PPP_IFACE": "ppp0"})
+        rc, lines = run({"LINKNAME": "tuxwall_wan", "PPP_IFACE": "ppp0"})
         check(rc == 0 and lines == ["a ppp0", "b ppp0", "systemctl restart --no-block tuxwall-sqm.service"],
               "ip-up: WAN hooks with IFACE=ppp0, then SQM (%r)" % lines)
         os.unlink(os.path.join(tmp, "sqm.conf"))
-        rc, lines = run({"LINKNAME": "tuxwall-wan"})
+        rc, lines = run({"LINKNAME": "tuxwall_wan"})
         check(rc == 0 and lines == ["a ppp0", "b ppp0"], "ip-up: IFACE from $1 without PPP_IFACE; no sqm.conf -> no SQM (%r)" % lines)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -117,8 +117,12 @@ def t_nat_ensure(tmp):
         env = fake_ip(d, text)
         for ipt in ("iptables", "ip6tables"):     # both faked: the host's are never run
             with open(os.path.join(d, "fbin", ipt), "w") as f:
-                f.write('#!/bin/sh\necho "%s $*" >> "%s/calls"\ncase " $* " in *" -C "*) exit 1 ;; esac\nexit 0\n'
-                        % (ipt, d))
+                # -S lists a stale clamp (ppp7), the current WAN's own clamp and an unrelated ppp7 rule
+                f.write('#!/bin/sh\necho "%s $*" >> "%s/calls"\ncase " $* " in *" -C "*) exit 1 ;;\n'
+                        '  *" -S FORWARD "*) echo "-P FORWARD ACCEPT"\n'
+                        '    echo "-A FORWARD -o ppp7 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"\n'
+                        '    echo "-A FORWARD -o %s -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"\n'
+                        '    echo "-A FORWARD -o ppp7 -j ACCEPT" ;;\nesac\nexit 0\n' % (ipt, d, want or "ppp9"))
             os.chmod(os.path.join(d, "fbin", ipt), 0o755)
         script = os.path.join(d, "nat-ensure")
         with open(script, "w") as f:   # no pinned WAN, no interfaces.json: the default route decides
@@ -133,12 +137,16 @@ def t_nat_ensure(tmp):
             check(p.returncode == 0 and calls and calls[-1] == "iptables -w 10 -t nat -A POSTROUTING -o %s -j MASQUERADE" % want,
                   "nat-ensure %s: masquerade on %s (%r)" % (name, want, calls))
             mss = [c for c in calls if "TCPMSS" in c and " -A " in c]
+            dels = [c for c in calls if " -D " in c]
+            check(sorted(c.split()[0] for c in dels) == ["ip6tables", "iptables"] and all(
+                  "-t mangle -D FORWARD -o ppp7 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" in c
+                  for c in dels), "nat-ensure %s: only the stale ppp7 clamp removed, v4 + v6 (%r)" % (name, dels))
             if want.startswith("ppp"):
                 check(sorted(c.split()[0] for c in mss) == ["ip6tables", "iptables"] and all(
                       "-t mangle -A FORWARD -o %s -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu" % want in c
                       for c in mss), "nat-ensure %s: TCP MSS clamped on %s, v4 + v6 (%r)" % (name, want, mss))
             else:
-                check(not [c for c in calls if "TCPMSS" in c], "nat-ensure %s: no MSS clamp on a non-ppp WAN" % name)
+                check(not [c for c in calls if "TCPMSS" in c and " -A " in c], "nat-ensure %s: no MSS clamp on a non-ppp WAN" % name)
         else:
             check(p.returncode == 1 and not calls and "no WAN interface" in p.stderr,
                   "nat-ensure without a default route: no rule, exit 1 as before (%r)" % p.stderr.strip())

@@ -5,11 +5,11 @@ and the login NAME only - never the password. The password lives only in pppd's 
 files (0600 root), inside a block TuxWall manages; lines outside the block are kept as
 they are. The dashboard only ever learns whether a password is set.
 
-    /etc/ppp/peers/tuxwall-wan    the connection (pppoe.so on the port, ifname ppp0, ...)
+    /etc/ppp/peers/tuxwall_wan    the connection (pppoe.so on the port, ifname ppp0, ...)
     /etc/ppp/chap-secrets         \\ the TuxWall block: "user" * "password" *
     /etc/ppp/pap-secrets          /  (ISPs use either; pppd picks by the server's request)
-    ppp@tuxwall-wan.service       the ppp package's own unit: pppd call tuxwall-wan nodetach
-    /etc/ppp/ip-up.d/50-tuxwall   link up (LINKNAME=tuxwall-wan): the networkd-dispatcher WAN hooks
+    ppp@tuxwall_wan.service       the ppp package's own unit: pppd call tuxwall_wan nodetach
+    /etc/ppp/ip-up.d/50-tuxwall   link up (LINKNAME=tuxwall_wan): the networkd-dispatcher WAN hooks
                                   with IFACE=ppp0, then CAKE again (ppp0 is new on every connect)
     pppoe-discovery -I <port>     the wizard's test: does a PPPoE server answer on the line?
                                   (no session, so the current WAN keeps working)
@@ -20,8 +20,8 @@ confirm and automatic rollback).
 import os
 import re
 
-PEER = "/etc/ppp/peers/tuxwall-wan"
-PEER_NAME = "tuxwall-wan"
+PEER = "/etc/ppp/peers/tuxwall_wan"
+PEER_NAME = "tuxwall_wan"   # no "-": systemd's %I turns it into "/" (ppp@tuxwall-wan -> peers/tuxwall/wan)
 CHAP = "/etc/ppp/chap-secrets"
 PAP = "/etc/ppp/pap-secrets"
 SECRETS = (CHAP, PAP)
@@ -271,7 +271,7 @@ def discover(port, run=_run):
             "is in bridge mode and plugged into %s; some ISPs need a VLAN tag on the WAN." % (port, port)}
 
 
-# pppd's log lines (journal of ppp@tuxwall-wan) -> what the dashboard says; the newest wins
+# pppd's log lines (journal of ppp@tuxwall_wan) -> what the dashboard says; the newest wins
 _LOG_STATES = (
     (re.compile(r"(PAP|CHAP) authentication failed|authentication failed", re.I), "auth",
      "The ISP refused the login: check the PPPoE user name and password."),

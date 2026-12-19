@@ -425,8 +425,10 @@ def t_pppoe():
     check("contents not shown" in r["diffs"][PPP.CHAP] and "contents not shown" in r["diffs"][PPP.PAP],
           "secrets: diff hidden")
     acts = [a for g in r["changes"] for a in g["actions"]]
-    check("systemctl enable --now --no-block ppp@tuxwall-wan.service" in acts, "pppd enabled: %r" % acts)
-    check(acts.index("netplan apply") < acts.index("systemctl enable --now --no-block ppp@tuxwall-wan.service"),
+    check("systemctl restart --no-block opencanary" in acts and "systemctl restart opencanary" not in acts,
+          "honeypot restart queued (ppp0 has no address yet; lab finding): %r" % acts)
+    check("systemctl enable --now --no-block ppp@tuxwall_wan.service" in acts, "pppd enabled: %r" % acts)
+    check(acts.index("netplan apply") < acts.index("systemctl enable --now --no-block ppp@tuxwall_wan.service"),
           "netplan (port link-only) before pppd starts")
     if "systemctl restart tuxwall-sqm" in acts or "systemctl restart --no-block tuxwall-sqm" in acts:
         check("systemctl restart tuxwall-sqm" not in acts, "SQM restart does not wait for ppp0")
@@ -467,7 +469,7 @@ def t_pppoe():
     pend["runner"] = run2
     code, out2 = A.rollback(out["id"])
     check(code == 200 and b.digest() == h0, "PPPoE rollback: every file restored")
-    check(run2.calls and run2.calls[0] == "systemctl disable --now ppp@tuxwall-wan.service",
+    check(run2.calls and run2.calls[0] == "systemctl disable --now ppp@tuxwall_wan.service",
           "PPPoE rollback: pppd stopped first (%r)" % run2.calls[:3])
     check("netplan apply" in run2.calls, "PPPoE rollback: netplan re-applied (DHCP back on eth0)")
     # apply + confirm, then: no new password -> the recorded one is kept; then back to DHCP
@@ -483,7 +485,8 @@ def t_pppoe():
     r3 = b.plan({"topology": {k: t3[k] for k in ("wan", "lan", "opt", "vpn")}})
     check(r3["ok"], "PPPoE -> DHCP: %s" % r3.get("error"))
     acts3 = [a for g in r3["changes"] for a in g["actions"]]
-    check("systemctl disable --now ppp@tuxwall-wan.service" in acts3, "PPPoE -> DHCP: pppd stopped")
+    check("systemctl restart --no-block opencanary" in acts3, "PPPoE -> DHCP: honeypot restart queued too")
+    check("systemctl disable --now ppp@tuxwall_wan.service" in acts3, "PPPoE -> DHCP: pppd stopped")
     code, out3 = A.apply(dict({"topology": {k: t3[k] for k in ("wan", "lan", "opt", "vpn")}}, plan_hash=r3["plan_hash"]),
                          root=b.root, runner=Runner(), schedule=lambda *a: None)
     check(code == 200, "PPPoE -> DHCP apply: %s" % out3.get("error"))
