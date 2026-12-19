@@ -69,7 +69,11 @@ SOURCE=""            # local | apt | deb
 DEB_FILE=""
 ROLE=""              # gateway | dashboard
 WAN="" LAN=""
-WAN_MODE=""          # keep | dhcp
+WAN_MODE=""          # keep | dhcp | pppoe
+WAN_PORT=""          # pppoe: the Ethernet port the session runs over ($WAN becomes ppp0)
+PPPOE_USER="" PPPOE_MTU="" PPPOE_PRESET="" PPPOE_PASSWORD_FILE=""
+PPPOE_PASSWORD=""    # in memory only (never logged, never on a command line)
+PPPOE_KEEP=0         # 1 = tuxwall-setup's login is already in place (no password needed)
 LAN_SUBNET=""        # e.g. 192.168.1.1/24 (host part = gateway address)
 DOMAIN=""
 WITH_CROWDSEC=1 WITH_AGENT=1 WITH_OOKLA=0 WITH_GEOIP=1 WITH_APT_REPO=1
@@ -249,7 +253,16 @@ Role and network:
   --role gateway|dashboard Route the network, or dashboard only
   --wan IFACE              WAN (internet) interface
   --lan IFACE              LAN (internal) interface
-  --wan-mode keep|dhcp     Keep the WAN's current config, or use DHCP
+  --wan-mode keep|dhcp|pppoe
+                           Keep the WAN's current config, use DHCP, or log in
+                           over PPPoE (--wan names the Ethernet port; the WAN
+                           becomes ppp0)
+  --pppoe-user NAME        PPPoE user name from the ISP
+  --pppoe-password-file F  First line = the PPPoE password (asked when omitted;
+                           never pass it on the command line)
+  --pppoe-mtu N            PPPoE MTU (default 1492)
+  --pppoe-preset ID        Line type for traffic shaping: vdsl-pppoe,
+                           fibre-pppoe, adsl-pppoe or custom
   --subnet CIDR            LAN network; the host part is the gateway address
                            (e.g. 192.168.1.1/24)
   --domain NAME            Local DNS domain (default home.arpa)
@@ -301,6 +314,10 @@ parse_args() {
             --wan)               WAN="${2:-}"; shift 2 ;;
             --lan)               LAN="${2:-}"; shift 2 ;;
             --wan-mode)          WAN_MODE="${2:-}"; shift 2 ;;
+            --pppoe-user)        PPPOE_USER="${2:-}"; shift 2 ;;
+            --pppoe-password-file) PPPOE_PASSWORD_FILE="${2:-}"; shift 2 ;;
+            --pppoe-mtu)         PPPOE_MTU="${2:-}"; shift 2 ;;
+            --pppoe-preset)      PPPOE_PRESET="${2:-}"; shift 2 ;;
             --subnet)            LAN_SUBNET="${2:-}"; shift 2 ;;
             --domain)            DOMAIN="${2:-}"; shift 2 ;;
             --replace-configs)   FORCE_NET=1; shift ;;
@@ -324,7 +341,20 @@ parse_args() {
     done
     case "$SOURCE" in ""|local|apt|deb) ;; *) die "--source must be local, apt or deb" ;; esac
     case "$ROLE" in ""|gateway|dashboard) ;; *) die "--role must be gateway or dashboard" ;; esac
-    case "$WAN_MODE" in ""|keep|dhcp) ;; *) die "--wan-mode must be keep or dhcp" ;; esac
+    case "$WAN_MODE" in ""|keep|dhcp|pppoe) ;; *) die "--wan-mode must be keep, dhcp or pppoe" ;; esac
+    if [[ -n $PPPOE_USER$PPPOE_PASSWORD_FILE$PPPOE_MTU$PPPOE_PRESET && $WAN_MODE != pppoe ]]; then
+        die "--pppoe-* options need --wan-mode pppoe"
+    fi
+    if [[ -n $PPPOE_USER ]]; then local why; why="$(pppoe_why_user "$PPPOE_USER")" || die "--pppoe-user: $why"; fi
+    if [[ -n $PPPOE_MTU ]]; then pppoe_why_mtu "$PPPOE_MTU" >/dev/null || die "--pppoe-mtu must be 1280-1500 (usually 1492)"; fi
+    case "$PPPOE_PRESET" in ""|vdsl-pppoe|fibre-pppoe|adsl-pppoe|custom) ;;
+        *) die "--pppoe-preset must be vdsl-pppoe, fibre-pppoe, adsl-pppoe or custom" ;; esac
+    if [[ -n $PPPOE_PASSWORD_FILE ]]; then
+        [[ -r $PPPOE_PASSWORD_FILE ]] || die "--pppoe-password-file: cannot read $PPPOE_PASSWORD_FILE"
+        IFS= read -r PPPOE_PASSWORD <"$PPPOE_PASSWORD_FILE" || true
+        PPPOE_PASSWORD=${PPPOE_PASSWORD%$'\r'}
+        local why; why="$(pppoe_why_password "$PPPOE_PASSWORD")" || die "--pppoe-password-file: $why"
+    fi
     case "$APPLY_NET" in auto|now|reboot) ;; *) die "--apply-network must be now, reboot or auto" ;; esac
 }
 
@@ -354,6 +384,36 @@ iface_link() {
     [[ $c == 1 ]] && echo "link up" || echo "no link"
 }
 iface_wireless() { [[ -d "/sys/class/net/$1/wireless" || -e "/sys/class/net/$1/phy80211" ]]; }
+
+# PPPoE (3.7.0). The checks match www/includes/pppoe.py (check_user / check_password /
+# check_mtu) and tuxwall-setup; the files are written by the installed pppoe.py itself.
+PPP_IFNAME=ppp0
+PPP_PEER=/etc/ppp/peers/tuxwall_wan
+PPP_UNIT=ppp@tuxwall_wan.service
+PPPOE_PY=/var/www/html/includes/pppoe.py
+PPPD_BIN=/usr/sbin/pppd
+pppoe_why_user() {
+    [[ -n $1 ]] || { echo "enter the PPPoE user name from your ISP"; return 1; }
+    (( ${#1} <= 128 )) || { echo "at most 128 characters"; return 1; }
+    [[ $1 =~ [[:space:]\"\'\\#] || $1 =~ [[:cntrl:]] ]] && { echo "no spaces, quotes, backslashes or #"; return 1; }
+    return 0
+}
+pppoe_why_password() {
+    [[ -n $1 ]] || { echo "enter the PPPoE password from your ISP"; return 1; }
+    (( ${#1} <= 128 )) || { echo "at most 128 characters"; return 1; }
+    [[ $1 =~ [[:cntrl:]] ]] && { echo "no control characters or line breaks"; return 1; }
+    return 0
+}
+pppoe_why_mtu() {
+    [[ $1 =~ ^[0-9]{4}$ ]] && (( $1 >= 1280 && $1 <= 1500 )) || { echo "1280-1500 (usually 1492)"; return 1; }
+}
+# tuxwall-setup already logged in on this port as this user (its peer file + the unit enabled):
+# keep that login, no password needed.
+pppoe_login_in_place() {
+    [[ -r $PPP_PEER ]] || return 1
+    grep -qx "nic-$1" "$PPP_PEER" && grep -qx "user \"$2\"" "$PPP_PEER" || return 1
+    systemctl is-enabled --quiet "$PPP_UNIT" 2>/dev/null
+}
 iface_exists()   { [[ -e "/sys/class/net/$1" ]]; }
 
 # Networks of every interface except $1 (used for overlap checks).
@@ -714,14 +774,21 @@ gather_config() {
             if (( INTERACTIVE )) && [[ $WAN_MODE == keep ]] && ! iface_wireless "$WAN"; then
                 menu c "WAN addressing ($WAN currently has $(iface_v4 "$WAN"))" 1 \
                     "Keep current config|leave $WAN exactly as it is (recommended)" \
-                    "DHCP from the ISP|let TuxWall configure $WAN for DHCP v4 + v6"
-                [[ $c == 1 ]] && WAN_MODE=keep || WAN_MODE=dhcp
+                    "DHCP from the ISP|let TuxWall configure $WAN for DHCP v4 + v6" \
+                    "PPPoE login|DSL / fibre modem in bridge mode (user + password from the ISP)"
+                case "$c" in 1) WAN_MODE=keep ;; 2) WAN_MODE=dhcp ;; *) WAN_MODE=pppoe ;; esac
+            elif (( INTERACTIVE )) && ! iface_wireless "$WAN"; then
+                menu c "WAN addressing ($WAN has no address yet)" 1 \
+                    "DHCP from the ISP|let TuxWall configure $WAN for DHCP v4 + v6" \
+                    "PPPoE login|DSL / fibre modem in bridge mode (user + password from the ISP)"
+                [[ $c == 1 ]] && WAN_MODE=dhcp || WAN_MODE=pppoe
             fi
         fi
         if [[ $WAN_MODE == dhcp ]] && iface_wireless "$WAN"; then
             warn "$WAN is wireless; leaving its configuration as it is."
             WAN_MODE=keep
         fi
+        [[ $WAN_MODE == pppoe ]] && gather_pppoe
 
         # LAN
         if [[ -z $LAN ]]; then
@@ -743,6 +810,9 @@ gather_config() {
         iface_exists "$LAN" || die "Interface not found: $LAN"
         [[ $LAN != "$WAN" ]] || die "WAN and LAN must be different interfaces."
         iface_wireless "$LAN" && die "$LAN is a wireless interface; the LAN must be wired (use an access point)."
+        # PPPoE: from here on $WAN is the routed device (firewall, NAT, SQM, profile);
+        # $WAN_PORT is the Ethernet port the session runs over (netplan, pppd).
+        if [[ $WAN_MODE == pppoe ]]; then WAN_PORT=$WAN; WAN=$PPP_IFNAME; fi
 
         # LAN subnet
         mapfile -t avoid < <(other_networks "$LAN")
@@ -827,6 +897,42 @@ gather_config() {
     return 0
 }
 
+gather_pppoe() {   # PPPoE login for the port $WAN (still the port here)
+    iface_wireless "$WAN" && die "PPPoE needs a wired WAN port ($WAN is wireless)."
+    local v why
+    [[ -n $PPPOE_MTU ]] || PPPOE_MTU=1492
+    if [[ -z $PPPOE_USER ]]; then
+        (( INTERACTIVE )) || die "--wan-mode pppoe needs --pppoe-user."
+        while true; do
+            ask v "    PPPoE user name from your ISP:"
+            [[ $v =~ ^[qQ]$ ]] && user_abort
+            why="$(pppoe_why_user "$v")" && { PPPOE_USER=$v; break; }
+            printf '    %s%s%s\n' "$C_Y" "$why" "$C_0"
+        done
+    fi
+    if [[ -n $PPPOE_PASSWORD ]]; then
+        :
+    elif pppoe_login_in_place "$WAN" "$PPPOE_USER"; then
+        PPPOE_KEEP=1   # tuxwall-setup logged in already (its own copy of the password)
+    elif (( INTERACTIVE )); then
+        while true; do
+            read -r -s -p "    PPPoE password (not shown): " v </dev/tty || v=""
+            printf '\n'
+            why="$(pppoe_why_password "$v")" && { PPPOE_PASSWORD=$v; break; }
+            printf '    %s%s%s\n' "$C_Y" "$why" "$C_0"
+        done
+    else
+        die "--wan-mode pppoe needs --pppoe-password-file FILE (its first line is the password)."
+    fi
+    if (( INTERACTIVE )) && [[ -z $PPPOE_PRESET ]]; then
+        menu v "PPPoE line type (traffic shaping overhead)" 1 \
+            "VDSL|modem in bridge mode" "Fibre|ONT (a VLAN tag, if needed, is set in the dashboard)" \
+            "ADSL|modem in bridge mode" "Other|set the shaping overhead yourself"
+        PPPOE_PRESET=$(case "$v" in 1) echo vdsl-pppoe ;; 2) echo fibre-pppoe ;; 3) echo adsl-pppoe ;; *) echo custom ;; esac)
+    fi
+    return 0
+}
+
 decide_network_apply() {
     local cur_lan_ips
     cur_lan_ips="$(iface_v4 "$LAN")"
@@ -842,6 +948,9 @@ decide_network_apply() {
             elif [[ $SSH_IFACE == "$WAN" && $WAN_MODE == dhcp ]]; then
                 NET_APPLY_DECISION=reboot
                 NET_APPLY_REASON="your SSH session uses $WAN, which is being switched to DHCP"
+            elif [[ $WAN_MODE == pppoe && $SSH_IFACE == "$WAN_PORT" ]] && (( ! PPPOE_KEEP )); then
+                NET_APPLY_DECISION=reboot
+                NET_APPLY_REASON="your SSH session uses $WAN_PORT, which becomes the PPPoE port (no address of its own)"
             else
                 NET_APPLY_DECISION=now; NET_APPLY_REASON="your SSH session is not affected"
             fi ;;
@@ -867,6 +976,8 @@ review() {
         kv "Role"        "full gateway"
         if [[ $WAN_MODE == keep ]]; then
             kv "WAN"     "$WAN  keep current config ($(iface_v4 "$WAN" || true))"
+        elif [[ $WAN_MODE == pppoe ]]; then
+            kv "WAN"     "$WAN over $WAN_PORT  PPPoE login $PPPOE_USER, MTU $PPPOE_MTU$( ((PPPOE_KEEP)) && echo ' (already connected by the setup wizard)')"
         else
             kv "WAN"     "$WAN  DHCP v4 + v6 from the ISP"
         fi
@@ -1179,7 +1290,7 @@ step_firewall() {
 
 netplan_yaml() {
     echo "# $INSTALLER_MARK on $(date '+%F %T')."
-    echo "# LAN = $LAN ($NET_GW/$NET_PREFIX), WAN = $WAN ($WAN_MODE)."
+    echo "# LAN = $LAN ($NET_GW/$NET_PREFIX), WAN = $WAN ($WAN_MODE${WAN_PORT:+ over $WAN_PORT})."
     echo "network:"
     echo "  version: 2"
     echo "  ethernets:"
@@ -1192,6 +1303,15 @@ netplan_yaml() {
     echo "      addresses:"
     echo "        - $NET_GW/$NET_PREFIX"
     echo "        - \"$ULA::1/64\""
+    if [[ $WAN_MODE == pppoe ]]; then
+        # the port only carries the PPPoE session; pppd owns ppp0
+        echo "    $WAN_PORT:"
+        echo "      dhcp4: false"
+        echo "      dhcp6: false"
+        echo "      accept-ra: false"
+        echo "      link-local: []"
+        echo "      optional: true"
+    fi
     if [[ $WAN_MODE == dhcp ]]; then
         echo "    $WAN:"
         echo "      dhcp4: true"
@@ -1212,7 +1332,7 @@ write_netplan() {
         [[ -e "$BACKUP_DIR$f" ]] && cp -a "$BACKUP_DIR$f" "$f"
         die "netplan rejected the generated config (details in $LOG)."
     fi
-    ok "Netplan: $LAN = $NET_GW/$NET_PREFIX + $ULA::1/64$([[ $WAN_MODE == dhcp ]] && echo ", $WAN = DHCP")"
+    ok "Netplan: $LAN = $NET_GW/$NET_PREFIX + $ULA::1/64$([[ $WAN_MODE == dhcp ]] && echo ", $WAN = DHCP")$([[ $WAN_MODE == pppoe ]] && echo ", $WAN_PORT = PPPoE link only")"
     other="$(grep -l -E "^[[:space:]]+$LAN:" /etc/netplan/*.yaml 2>/dev/null | grep -v 90-tuxwall.yaml || true)"
     [[ -n $other ]] && note "Also mentions $LAN: $other (TuxWall's file overrides its DHCP setting)"
     return 0
@@ -1554,8 +1674,14 @@ step_dns() {
     # cosmetic (network-online.target is still reached) but it leaves a red
     # failed unit. Re-run the same wait without --dns.
     mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
-    printf '[Service]\nExecStart=\nExecStart=/lib/systemd/systemd-networkd-wait-online --any -o routable -i %s\n' \
-        "$WAN" >/etc/systemd/system/systemd-networkd-wait-online.service.d/tuxwall.conf
+    if [[ $WAN_MODE == pppoe ]]; then
+        # ppp0 is pppd's, not networkd's: wait for the port's link only
+        printf '[Service]\nExecStart=\nExecStart=/lib/systemd/systemd-networkd-wait-online --any -i %s:carrier\n' \
+            "$WAN_PORT" >/etc/systemd/system/systemd-networkd-wait-online.service.d/tuxwall.conf
+    else
+        printf '[Service]\nExecStart=\nExecStart=/lib/systemd/systemd-networkd-wait-online --any -o routable -i %s\n' \
+            "$WAN" >/etc/systemd/system/systemd-networkd-wait-online.service.d/tuxwall.conf
+    fi
     ok "network-online wait no longer waits for the retired systemd-resolved"
     if [[ -e /etc/resolv.conf || -L /etc/resolv.conf ]]; then
         mkdir -p "$BACKUP_DIR/etc"
@@ -1680,6 +1806,10 @@ step_post() {
     if [[ ! -f /etc/tuxwall/sqm.conf && -n $sqm_wan ]]; then
         printf '%s\n' '# TuxWall SQM rates (Mbit). Managed by Bandwidth > Traffic Shaping.' \
             "WAN=$sqm_wan" 'UP_RATE=95mbit' 'DOWN_RATE=920mbit' >/etc/tuxwall/sqm.conf
+        # PPPoE: the line's framing for CAKE (same lines as Interfaces > Connection type)
+        if [[ $WAN_MODE == pppoe && -n $PPPOE_PRESET && -r $PPPOE_PY ]]; then
+            python3 "$PPPOE_PY" sqm-link "$PPPOE_PRESET" >>/etc/tuxwall/sqm.conf 2>>"$LOG" || true
+        fi
         info "Traffic shaping seeded for $sqm_wan (off until enabled in Bandwidth → Traffic Shaping)"
     fi
 
@@ -1729,6 +1859,8 @@ data = {
     "package_version": "$PKG_VERSION",
     "wan": "$WAN" or None,
     "wan_mode": "$WAN_MODE" or None,
+    "wan_port": "$WAN_PORT" or None,
+    "wan_preset": "$PPPOE_PRESET" or None,
     "lan": "$LAN" or None,
     "lan_network": "$NET_CIDR" or None,
     "lan_gateway": "$NET_GW" or None,
@@ -1879,7 +2011,38 @@ step_updates() {
     fi
 }
 
+# PPPoE: pppd's peer + secrets via the installed dashboard's own writer (password on stdin),
+# then the ppp package's unit - started now, or at the next boot when the network waits.
+pppoe_setup() {
+    if (( PPPOE_KEEP )); then
+        ok "PPPoE: keeping the setup wizard's login ($PPPOE_USER on $WAN_PORT)"
+        return 0
+    fi
+    [[ -x $PPPD_BIN ]] || { warn "PPPoE: pppd is missing (package ppp); install it, then set the WAN in Interfaces."; return 0; }
+    [[ -r $PPPOE_PY ]] || { warn "PPPoE: $PPPOE_PY is missing; set the WAN in Interfaces."; return 0; }
+    if printf '%s\n' "$PPPOE_PASSWORD" | python3 "$PPPOE_PY" write "$WAN_PORT" "$PPPOE_USER" "$PPPOE_MTU" >>"$LOG" 2>&1; then
+        ok "PPPoE login written ($PPPOE_USER on $WAN_PORT, MTU $PPPOE_MTU; the password only in pppd's root-only secrets)"
+    else
+        warn "PPPoE: could not write the login (details in $LOG); set the WAN in Interfaces."
+        return 0
+    fi
+    PPPOE_PASSWORD=""
+    q systemctl enable "$PPP_UNIT" || warn "PPPoE: could not enable $PPP_UNIT"
+}
+
+pppoe_wait_up() {
+    (( PPPOE_KEEP )) && return 0
+    q systemctl start --no-block "$PPP_UNIT" || true
+    local i
+    for ((i = 0; i < 60; i++)); do
+        [[ -n "$(iface_v4 "$PPP_IFNAME")" ]] && { ok "PPPoE connected: $PPP_IFNAME $(iface_v4 "$PPP_IFNAME")"; return 0; }
+        sleep 1
+    done
+    warn "PPPoE did not connect within 60 s: Interfaces shows why (python3 $PPPOE_PY status)."
+}
+
 step_network_apply() {
+    [[ $WAN_MODE == pppoe ]] && pppoe_setup
     if [[ $NET_APPLY_DECISION == reboot ]]; then
         warn "LAN configuration saved but not activated: $NET_APPLY_REASON. Reboot to activate it."
         return 0
@@ -1887,6 +2050,7 @@ step_network_apply() {
     if run_long "Applying netplan" netplan apply; then
         sleep 3
         ok "Network active: $LAN = $NET_GW/$NET_PREFIX"
+        [[ $WAN_MODE == pppoe ]] && pppoe_wait_up
     else
         warn "netplan apply failed; the configuration activates at the next reboot."
         NET_APPLY_DECISION=reboot

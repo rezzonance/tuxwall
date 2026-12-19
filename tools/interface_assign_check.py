@@ -403,6 +403,46 @@ def _fake_ppp(b):
         open(b.root + path, "w").close()
 
 
+def t_detect_pppoe():
+    """3.7.0: a fresh install on a PPPoE line (tuxwall-setup / tuxwall-install.sh wrote the peer
+    file, ppp0 is the default route) records the WAN as PPPoE; without the peer file, or with a
+    DHCP WAN, nothing changes."""
+    import pppoe as PPP
+    tmp = tempfile.mkdtemp(prefix="tw-detect-ppp-")
+    saved = {k: getattr(T, k) for k in ("PROFILE", "NETWORK_JSON", "VLAN_FILE", "PPP_PEER", "WG_DIR", "_ip_json", "_netplan",
+                                        "_read_kea", "_radvd_ifaces", "_default_route_dev")}
+    try:
+        prof = {"wan": "ppp0", "wan_mode": "pppoe", "wan_port": "eth0", "wan_preset": "vdsl-pppoe", "lan": "eth1"}
+        with open(tmp + "/profile.json", "w") as f:
+            json.dump(prof, f)
+        with open(tmp + "/peer", "w") as f:
+            f.write(PPP.render_peer("eth0", "u@isp", 1480))
+        T.PROFILE, T.NETWORK_JSON, T.VLAN_FILE, T.PPP_PEER = tmp + "/profile.json", tmp + "/none", tmp + "/none", tmp + "/peer"
+        T.WG_DIR = tmp + "/none"
+        T._ip_json = lambda *a: []
+        T._netplan = lambda: ({}, {})
+        T._read_kea = lambda: {}
+        T._radvd_ifaces = lambda: []
+        T._default_route_dev = lambda: "ppp0"
+        w = T.detect()["wan"]
+        check(w == {"device": "ppp0", "mode": "pppoe", "port": "eth0", "user": "u@isp", "mtu": 1480, "preset": "vdsl-pppoe"},
+              "detect: PPPoE WAN from the peer file + profile (%r)" % w)
+        os.unlink(tmp + "/peer")
+        w = T.detect()["wan"]
+        check(w.get("mode") != "pppoe", "detect without the peer file: not PPPoE (%r)" % w)
+        with open(tmp + "/peer", "w") as f:
+            f.write(PPP.render_peer("eth0", "u@isp", 1492))
+        with open(tmp + "/profile.json", "w") as f:
+            json.dump({"wan": "eth0", "wan_mode": "dhcp", "lan": "eth1"}, f)
+        T._default_route_dev = lambda: "eth0"
+        w = T.detect()["wan"]
+        check(w == {"device": "eth0", "mode": "dhcp"}, "detect: a DHCP WAN stays DHCP even with a peer file (%r)" % w)
+    finally:
+        for k, v in saved.items():
+            setattr(T, k, v)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def t_pppoe():
     """3.7.0 step 1: DHCP WAN -> PPPoE and back, in the sandbox. The password is write-only (never
     in the plan, the record or a diff; only in the 0600 secrets block); the port becomes link
@@ -948,7 +988,7 @@ def t_radvd_path():
 
 
 def main():
-    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_pppoe, t_policy_edits, t_raw_wg,
+    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_detect_pppoe, t_pppoe, t_policy_edits, t_raw_wg,
              t_apply_sandbox, t_vlan_tab, t_radvd_path]
     if "--tools" in sys.argv:
         tests.append(t_tools)

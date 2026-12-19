@@ -223,6 +223,28 @@ def _first_v4_in(dev_addrs, net):
     return ""
 
 
+PPP_PEER = pppoe.PEER
+
+
+def _detect_pppoe(wan_dev, prof):
+    """3.7.0: a PPPoE WAN set up by tuxwall-setup / tuxwall-install.sh (the WAN is ppp0, or the
+    install profile says wan_mode pppoe) with TuxWall's peer file -> its record (port, user,
+    MTU, preset; never the password). None otherwise."""
+    if not (wan_dev == pppoe.IFNAME or prof.get("wan_mode") == "pppoe"):
+        return None
+    try:
+        with open(PPP_PEER) as f:
+            port, user, mtu, _v6 = pppoe.peer_settings(f.read())
+    except OSError:
+        return None
+    if not port or pppoe.check_user(user):
+        return None
+    w = {"device": pppoe.IFNAME, "mode": "pppoe", "port": port, "user": user, "mtu": mtu or pppoe.MTU_DEFAULT}
+    if prof.get("wan_preset") in pppoe.PRESET_IDS:
+        w["preset"] = prof["wan_preset"]
+    return w
+
+
 def detect():
     """Build the topology record from install-profile.json + the live box."""
     prof = _read_json(PROFILE) or {}
@@ -252,6 +274,9 @@ def detect():
     if wan_dev and wan_dev == prof_dev("wan") and prof.get("wan_mode") in ("dhcp", "static"):
         wan_mode = prof["wan_mode"]
     wan = {"device": wan_dev, "mode": wan_mode}
+    ppp = _detect_pppoe(wan_dev, prof)
+    if ppp:
+        wan, wan_mode = ppp, "pppoe"
     if wan_mode == "static":
         wan["address"] = _first_v4_in(addrs.get(wan_dev, []), None) or \
             next((a for a in (eth_np.get(wan_dev) or {}).get("addresses") or [] if ":" not in str(a)), "")

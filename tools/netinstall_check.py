@@ -261,7 +261,7 @@ def check_firstboot():
         pay, root = os.path.join(td, "payload"), os.path.join(td, "root")
         os.makedirs(pay)
         os.makedirs(os.path.join(root, "etc"))
-        for f in ("tuxwall-setup", "tuxwall-setup@.service", "tuxwall-install.sh", "apt-public.asc",
+        for f in ("tuxwall-setup", "tuxwall-setup@.service", "tuxwall-install.sh", "pppoe.py", "apt-public.asc",
                   "tuxwall-archive-keyring.gpg"):
             with open(os.path.join(pay, f), "w") as fh:
                 fh.write("x\n")
@@ -272,6 +272,12 @@ def check_firstboot():
         check(os.access(j("usr/local/sbin/tuxwall-setup"), os.X_OK), "wizard installed executable")
         check(os.path.isfile(j("usr/local/share/tuxwall/tuxwall-install.sh")), "installer next to the wizard")
         check(os.path.isfile(j("usr/local/share/tuxwall/apt-public.asc")), "apt key next to the installer")
+        check(os.path.isfile(j("usr/local/share/tuxwall/pppoe.py")), "PPPoE login writer next to the installer (3.7.0)")
+        wiz = read(WIZ)
+        check("/usr/local/share/tuxwall/pppoe.py" in wiz, "the wizard finds the payload's pppoe.py")
+        for b in ("image/netinstall/build.sh", "image/vm/build.sh"):
+            check('install -m 0644 "$REPO/www/includes/pppoe.py" "$P/pppoe.py"' in read(os.path.join(ROOT, b)),
+                  b + ": pppoe.py in the first-boot payload")
         check(os.path.isfile(j("etc/tuxwall/setup-pending")), "setup-pending flag")
         wants = sorted(os.listdir(j("etc/systemd/system/multi-user.target.wants")))
         check(wants == ["tuxwall-setup@tty1.service", "tuxwall-setup@ttyS0.service"], "units enabled once per console: %s" % wants)
@@ -433,6 +439,20 @@ def check_wizard():
         check(r.returncode == 0 and "--wan-mode keep" in " ".join(c), "static WAN -> wizard writes netplan, installer keeps it")
         r, c = cmd_of(sn, "WAN=enp1s0\nWAN_MODE=keep\nLAN=enp2s0\nLAN_SUBNET=10.20.30.1/24\nEXTRA=--no-agent --no-geoip\n", td)
         check(r.returncode == 0 and " ".join(c).endswith("--no-agent --no-geoip -y"), "EXTRA flags passed through")
+        # PPPoE (3.7.0): the login comes up before the installer; its command carries the user, never the password
+        pwf = os.path.join(td, "ppp-pw")
+        with open(pwf, "w") as f:
+            f.write('s3cr"et pw\n')
+        r, c = cmd_of(sn, "WAN=enp1s0\nWAN_MODE=pppoe\nPPPOE_USER=u@isp\nPPPOE_PASSWORD_FILE=%s\nWAN_PRESET=vdsl-pppoe\n"
+                          "LAN=enp2s0\nLAN_SUBNET=10.20.30.1/24\n" % pwf, td)
+        check(r.returncode == 0 and " ".join(c) == base + " --wan enp1s0 --lan enp2s0 --wan-mode pppoe --pppoe-user u@isp"
+              " --pppoe-mtu 1492 --pppoe-preset vdsl-pppoe --subnet 10.20.30.1/24 -y",
+              "PPPoE gateway command: %s %s" % (" ".join(c), r.stderr.strip()))
+        check("s3cr" not in r.stdout + r.stderr, "PPPoE: the password is never on the installer command line")
+        r, c = cmd_of(sn, "WAN=enp1s0\nWAN_MODE=pppoe\nPPPOE_USER=u@isp\nPPPOE_PASSWORD=pw x\nPPPOE_MTU=1480\n"
+                          "LAN=enp2s0\nLAN_SUBNET=10.20.30.1/24\n", td)
+        check(r.returncode == 0 and "--pppoe-mtu 1480" in " ".join(c) and "--pppoe-preset" not in c and "pw" not in c,
+              "PPPoE inline password, MTU 1480, no preset: %s %s" % (" ".join(c), r.stderr.strip()))
         r, c = cmd_of(sn, "ROLE=dashboard\n", td)
         check(r.returncode == 0 and " ".join(c) == "bash %s --source apt --role dashboard -y" % INSTALLER, "dashboard role command")
         for bad, why in (("WAN=enp1s0\nLAN=enp1s0\n", "same port"),
@@ -443,7 +463,12 @@ def check_wizard():
                          ("FOO=1\n", "unknown key"),
                          ("WAN=enp1s0\nLAN=enp2s0\nEXTRA=--replace-configs\n", "EXTRA outside the allow-list"),
                          ("WAN=enp1s0\nLAN=enp2s0\nLAN_SUBNET=8.8.8.1/24\n", "public LAN range"),
-                         ("WAN=enp1s0\nWAN_MODE=pppoe\nLAN=enp2s0\n", "PPPoE (unsupported by the installer)"),
+                         ("WAN=enp1s0\nWAN_MODE=pppoe\nLAN=enp2s0\n", "PPPoE without a login"),
+                         ("WAN=enp1s0\nWAN_MODE=pppoe\nPPPOE_USER=a b\nPPPOE_PASSWORD=x\nLAN=enp2s0\n", "PPPoE user with a space"),
+                         ("WAN=enp1s0\nWAN_MODE=pppoe\nPPPOE_USER=u@isp\nLAN=enp2s0\n", "PPPoE without a password"),
+                         ("WAN=enp1s0\nWAN_MODE=pppoe\nPPPOE_USER=u@isp\nPPPOE_PASSWORD=x\nPPPOE_MTU=1600\nLAN=enp2s0\n", "PPPoE MTU 1600"),
+                         ("WAN=enp1s0\nWAN_MODE=pppoe\nPPPOE_USER=u@isp\nPPPOE_PASSWORD=x\nWAN_PRESET=cable\nLAN=enp2s0\n", "PPPoE preset unknown"),
+                         ("WAN=wlp4s0\nWAN_MODE=pppoe\nPPPOE_USER=u@isp\nPPPOE_PASSWORD=x\nLAN=enp2s0\n", "PPPoE on a wireless port"),
                          ("WAN=enp1s0\nWAN_MODE=static\nWAN_ADDRESS=203.0.113.10\nLAN=enp2s0\n", "static without prefix"),
                          ("WAN_MAC=00:11:22:33:44:55\n", "unknown MAC"),
                          ("WAN=enp1s0\nLAN=enp2s0\nADMIN_USER=bad user\n", "invalid admin name")):
@@ -452,7 +477,7 @@ def check_wizard():
         # every flag the wizard can produce exists in tuxwall-install.sh
         flags = set(re.findall(r"^\s+(--[a-z-]+)\)", read(INSTALLER), re.M))
         wiz = read(WIZ)
-        produced = set(re.findall(r"(--(?:source|deb|role|wan|lan|wan-mode|subnet|no-[a-z]+|ssh-wan))\b", wiz.split("build_install_cmd() {")[1].split("\n}")[0]))
+        produced = set(re.findall(r"(--(?:source|deb|role|wan|lan|wan-mode|subnet|pppoe-[a-z]+|no-[a-z]+|ssh-wan))\b", wiz.split("build_install_cmd() {")[1].split("\n}")[0]))
         produced |= {"--no-crowdsec", "--no-agent", "--no-speedtest", "--no-geoip", "--ssh-wan"}
         check(produced and produced <= flags, "installer accepts every flag the wizard passes: %s" % sorted(produced - flags))
         r = wizard(sn, "--answers", "/dev/null")
@@ -465,7 +490,7 @@ source "$WIZ"
 INSTALLER="$INST"; UI=plain
 detect_phys
 step_wan <<<'2' && echo "WAN=$WAN"
-step_wan_mode <<<$'2\n203.0.113.10/24\n203.0.113.1\n9.9.9.9, 1.1.1.1\n' && echo "MODE=$WAN_MODE $WAN_ADDRESS $WAN_GATEWAY $WAN_DNS"
+step_wan_mode <<<$'3\n203.0.113.10/24\n203.0.113.1\n9.9.9.9, 1.1.1.1\n' && echo "MODE=$WAN_MODE $WAN_ADDRESS $WAN_GATEWAY $WAN_DNS"
 step_lan <<<$'3\n\n1\n' && echo "LAN=$LAN"
 step_subnet <<<$'8.8.8.1/24\n\n10.20.30.1/24\n' && echo "SUBNET=$LAN_SUBNET"
 step_admin <<<$'n\n' && echo "ADMIN=[$ADMIN_USER]"
@@ -496,6 +521,37 @@ step_wan <<<'b' || echo "BACK=$?"
         except ImportError:
             check("via: 203.0.113.1" in np, "static WAN netplan has the gateway")
         check("BACK=1" in out, "plain UI: 'b' goes back")
+
+        # PPPoE through the plain prompts: a user with a space is refused, then asked again
+        drive = r'''
+set -u
+source "$WIZ"
+INSTALLER="$INST"; UI=plain
+detect_phys
+WAN=enp1s0 LAN=enp2s0 LAN_SUBNET=10.20.30.1/24
+step_wan_mode <<<$'2\n2\nbad user\n\nu@isp\nPw "2"\n1600\n\n1480\n' >/dev/null && echo "MODE=$WAN_MODE $WAN_PRESET $PPPOE_USER $PPPOE_MTU"
+[[ $PPPOE_PASSWORD == 'Pw "2"' ]] && echo PW_OK
+check_answers && echo CHECK=ok
+build_install_cmd; echo "CMD=${INSTALL_CMD[*]}"
+summary_text | sed 's/^/SUM /'
+wan_netplan_yaml | sed 's/^/NP /'
+'''
+        r = subprocess.run(["bash", "-c", drive], capture_output=True, text=True, env=env, timeout=60)
+        out = r.stdout
+        check("MODE=pppoe fibre-pppoe u@isp 1480" in out and "PW_OK" in out, "plain UI: PPPoE asked, bad user re-asked: " + r.stderr[-300:])
+        check("CHECK=ok" in out and "CMD=bash %s --source apt --role gateway --wan enp1s0 --lan enp2s0 --wan-mode pppoe "
+              "--pppoe-user u@isp --pppoe-mtu 1480 --pppoe-preset fibre-pppoe --subnet 10.20.30.1/24 -y" % INSTALLER in out,
+              "plain UI: PPPoE installer command")
+        check("SUM WAN:        enp1s0  PPPoE login u@isp (MTU 1480; password set, not shown)" in out, "PPPoE review line")
+        check('Pw "' not in out + r.stderr, "plain UI: the PPPoE password is never echoed")
+        np = "\n".join(l[3:] for l in out.splitlines() if l.startswith("NP "))
+        try:
+            import yaml
+            y = yaml.safe_load(np)["network"]["ethernets"]["enp1s0"]
+            check(y == {"dhcp4": False, "dhcp6": False, "accept-ra": False, "link-local": [], "optional": True},
+                  "PPPoE port netplan: link only (%s)" % y)
+        except ImportError:
+            check("dhcp4: false" in np and "link-local: []" in np, "PPPoE port netplan: link only")
 
 
 FIRSTBOOT_HARNESS = r'''
@@ -770,6 +826,95 @@ def check_installer_wait_online():
           and '"$WAN"' in body and 'ExecStart=\\n' in body,
           "wait-online override re-runs without --dns, for the WAN interface\n" + body[:600])
 
+PPPOE_HARNESS = r"""
+set +Eeu; trap - ERR
+LOG=$TD/install.log; : >"$LOG"
+die() { echo "DIE $*"; exit 3; }
+ok() { echo "OK $*"; }
+warn() { echo "WARN $*"; }
+info() { :; }
+q() { echo "Q $*" >>"$TD/calls"; return 0; }
+systemctl() { echo "SYSTEMCTL $*" >>"$TD/calls"; [[ $1 == is-enabled ]] && [[ -e $TD/enabled ]]; }
+sleep() { :; }
+PPP_PEER=$TD/etc/ppp/peers/tuxwall_wan PPPOE_PY=$PPY PPPD_BIN=/bin/true
+export TUXWALL_PPP_ROOT=$TD
+case "$CASE" in
+args-ok)  parse_args --wan-mode pppoe --wan enp1s0 --pppoe-user u@isp --pppoe-password-file "$TD/pw" --pppoe-mtu 1480 --pppoe-preset fibre-pppoe
+          echo "ARGS $WAN_MODE $PPPOE_USER $PPPOE_MTU $PPPOE_PRESET"; [[ $PPPOE_PASSWORD == 'pa ss"w' ]] && echo PW_READ ;;
+args-user) parse_args --wan-mode pppoe --pppoe-user 'a b' ;;
+args-mtu)  parse_args --wan-mode pppoe --pppoe-mtu 900 ;;
+args-preset) parse_args --wan-mode pppoe --pppoe-preset cable ;;
+args-mode) parse_args --wan-mode dhcp --pppoe-user u@isp ;;
+args-nopw) parse_args --wan-mode pppoe --pppoe-password-file "$TD/missing" ;;
+gather-nopw) INTERACTIVE=0 WAN=enp1s0 PPPOE_USER=u@isp; gather_pppoe; echo "GATHERED" ;;
+gather-keep) INTERACTIVE=0 WAN=enp1s0 PPPOE_USER=u@isp; mkdir -p "$TD/etc/ppp/peers"
+          python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pppoe; print(pppoe.render_peer("enp1s0", "u@isp", 1492))' "${PPY%/*}" >"$PPP_PEER"
+          : >"$TD/enabled"; gather_pppoe; echo "KEEP=$PPPOE_KEEP MTU=$PPPOE_MTU"
+          PPPOE_USER=other; PPPOE_KEEP=0; ( gather_pppoe ) | tail -1 ;;
+netplan)  WAN_MODE=pppoe WAN_PORT=enp1s0 WAN=ppp0 LAN=enp2s0 NET_GW=10.0.0.1 NET_PREFIX=24 ULA=fd00:1:2:3; netplan_yaml ;;
+apply)    SSH_CONN="10.0.0.5 1 10.0.0.1 22" SSH_IFACE=enp1s0 APPLY_NET=auto WAN_MODE=pppoe WAN_PORT=enp1s0 WAN=ppp0 LAN=enp2s0 NET_GW=10.0.0.1
+          FROM_CONSOLE=0; decide_network_apply; echo "DECISION $NET_APPLY_DECISION | $NET_APPLY_REASON"
+          PPPOE_KEEP=1; decide_network_apply; echo "DECISION2 $NET_APPLY_DECISION" ;;
+setup)    mkdir -p "$TD/etc/ppp"; WAN_MODE=pppoe WAN_PORT=enp1s0 WAN=ppp0 PPPOE_USER=u@isp PPPOE_MTU=1480 PPPOE_PASSWORD='pa ss"w' PPPOE_KEEP=0
+          pppoe_setup; echo "AFTER_PW=[$PPPOE_PASSWORD]"
+          iface_v4() { echo 198.51.100.7/32; }; pppoe_wait_up ;;
+esac
+"""
+
+
+def check_installer_pppoe():
+    """tuxwall-install.sh --wan-mode pppoe (3.7.0): options checked like the dashboard, the password
+    only from a file / hidden prompt, setup's login kept, the port link-only in netplan, an SSH
+    session over the port waits for a reboot, pppd's files by the dashboard's own writer."""
+    ppy = os.path.join(ROOT, "www", "includes", "pppoe.py")
+
+    def run(case, td):
+        script = "source %s\n%s" % (shlex.quote(INSTALLER), PPPOE_HARNESS)
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, TD=td, CASE=case, PPY=ppy))
+    with tempfile.TemporaryDirectory() as td:
+        with open(os.path.join(td, "pw"), "w") as f:
+            f.write('pa ss"w\n')
+        r = run("args-ok", td)
+        check("ARGS pppoe u@isp 1480 fibre-pppoe" in r.stdout and "PW_READ" in r.stdout, "installer: PPPoE options " + r.stdout + r.stderr[-300:])
+        for case, why in (("args-user", "--pppoe-user"), ("args-mtu", "--pppoe-mtu"), ("args-preset", "--pppoe-preset"),
+                          ("args-mode", "need --wan-mode pppoe"), ("args-nopw", "cannot read")):
+            r = run(case, td)
+            check(r.returncode == 3 and why in r.stdout, "installer refuses %s: %s" % (case, r.stdout.strip()))
+        r = run("gather-nopw", td)
+        check(r.returncode == 3 and "--pppoe-password-file" in r.stdout, "installer: unattended PPPoE without a password refused")
+        r = run("gather-keep", td)
+        check("KEEP=1 MTU=1492" in r.stdout and "--pppoe-password-file" in r.stdout.splitlines()[-1],
+              "installer: setup's login (same port + user, unit enabled) kept; another user needs the password: " + r.stdout)
+        r = run("netplan", td)
+        try:
+            import yaml
+            eth = yaml.safe_load(r.stdout)["network"]["ethernets"]
+            check(eth.get("enp1s0") == {"dhcp4": False, "dhcp6": False, "accept-ra": False, "link-local": [], "optional": True}
+                  and "ppp0" not in eth, "installer netplan: the PPPoE port is link only, no ppp0 stanza")
+        except ImportError:
+            check("    enp1s0:" in r.stdout and "link-local: []" in r.stdout, "installer netplan: PPPoE port link only")
+        r = run("apply", td)
+        check("DECISION reboot | your SSH session uses enp1s0, which becomes the PPPoE port" in r.stdout
+              and "DECISION2 now" in r.stdout, "installer: SSH over the PPPoE port waits for a reboot: " + r.stdout)
+        r = run("setup", td)
+        calls = read(os.path.join(td, "calls")) if os.path.exists(os.path.join(td, "calls")) else ""
+        chap = read(os.path.join(td, "etc/ppp/chap-secrets")) if os.path.exists(os.path.join(td, "etc/ppp/chap-secrets")) else ""
+        check("OK PPPoE login written (u@isp on enp1s0, MTU 1480" in r.stdout and 'pa ss\\"w' in chap
+              and "AFTER_PW=[]" in r.stdout, "installer: pppd files via pppoe.py, password dropped from memory: " + r.stdout)
+        check("enable ppp@tuxwall_wan.service" in calls and "start --no-block ppp@tuxwall_wan.service" in calls
+              and "OK PPPoE connected: ppp0 198.51.100.7/32" in r.stdout, "installer: unit enabled + started, connected\n" + calls)
+        log = read(os.path.join(td, "install.log"))
+        check("pa ss" not in log + calls + r.stdout + r.stderr, "installer: the PPPoE password is never logged or printed")
+    inst = read(INSTALLER)
+    m = re.search(r"\nstep_dns\(\) \{\n(.*?)\n\}\n", inst, re.S)
+    check(m and "--any -i %s:carrier" in m.group(1) and '"$WAN_PORT"' in m.group(1),
+          "installer: wait-online waits for the PPPoE port's carrier (ppp0 is not networkd's)")
+    check('"wan_port": "$WAN_PORT" or None' in inst and '"wan_preset": "$PPPOE_PRESET" or None' in inst,
+          "install profile records the PPPoE port and preset (topology.detect reads them)")
+    check('python3 "$PPPOE_PY" sqm-link "$PPPOE_PRESET" >>/etc/tuxwall/sqm.conf' in inst, "sqm.conf gets the line framing")
+    check(not re.search(r'--pppoe-password\b(?!-file)', inst + read(WIZ)), "no --pppoe-password option anywhere")
+
 
 def check_blocklist_save_race():
     """dnsfilter.save_blocklists (api_server.py before 3.6.0): the first-start seed and the installer's
@@ -868,6 +1013,7 @@ def main():
     check_installer_apt()
     check_installer_bouncer_key()
     check_installer_wait_online()
+    check_installer_pppoe()
     check_blocklist_save_race()
     check_secrets()
     check_macs()

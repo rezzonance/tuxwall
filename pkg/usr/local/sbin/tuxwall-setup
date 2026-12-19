@@ -48,9 +48,13 @@ SYS_NET=${TUXWALL_SETUP_SYSNET:-/sys/class/net}
 FIXTURE=0; [[ $SYS_NET != /sys/class/net ]] && FIXTURE=1
 LAN_CANDIDATES=(192.168.1.1/24 192.168.50.1/24 10.20.30.1/24 172.20.0.1/24)
 INSTALLER_PATHS=(/usr/local/share/tuxwall/tuxwall-install.sh /opt/tuxwall-appliance/src/tuxwall-install.sh)
+# PPPoE (3.7.0): the dashboard's own pppd file writer - installed TuxWall, else the first-boot payload
+PPPOE_PY_PATHS=(/var/www/html/includes/pppoe.py /usr/local/share/tuxwall/pppoe.py /opt/tuxwall-appliance/src/www/includes/pppoe.py)
+PPP_UNIT=ppp@tuxwall_wan.service
 
 # ── Answers (asked, or read from --answers) ─────────────────────────────────
 ROLE=gateway WAN="" WAN_MODE="" WAN_ADDRESS="" WAN_GATEWAY="" WAN_DNS=""
+PPPOE_USER="" PPPOE_PASSWORD="" PPPOE_MTU="" WAN_PRESET=""   # WAN_MODE=pppoe (3.7.0)
 LAN="" LAN_SUBNET="" ADMIN_USER="" ADMIN_PASSWORD="" ADMIN_PASSWORD_FILE="" SOURCE=apt DEB_FILE=""
 EXTRA_ARGS=()
 # ── Options ─────────────────────────────────────────────────────────────────
@@ -323,7 +327,11 @@ check_answers() {   # -> 0, or prints the problem
             valid_cidr4 "$WAN_ADDRESS" || { echo "WAN_ADDRESS must look like 203.0.113.10/24"; return 1; }
             valid_ipv4 "$WAN_GATEWAY" || { echo "WAN_GATEWAY must be an IPv4 address"; return 1; }
             valid_dns_list "$WAN_DNS" || { echo "WAN_DNS must be one or more IPv4 addresses"; return 1; } ;;
-        *) echo "WAN_MODE must be dhcp, static or keep"; return 1 ;;
+        pppoe)
+            local why; why="$(pppoe_check_login)" || { echo "$why"; return 1; }
+            nic_wireless "$WAN" && { echo "PPPoE needs a wired WAN port ($WAN is wireless)"; return 1; }
+            ;;
+        *) echo "WAN_MODE must be dhcp, static, pppoe or keep"; return 1 ;;
     esac
     local r avoid=()
     mapfile -t avoid < <(wan_networks)
@@ -336,6 +344,33 @@ check_answers() {   # -> 0, or prints the problem
     return 0
 }
 
+# PPPoE login checks (the same rules as www/includes/pppoe.py check_user / check_password /
+# check_mtu: the name goes into pppd's option and secrets files, the password only into the
+# 0600 secrets files - quoted there). -> 0, or prints the problem.
+pppoe_why_user() {   # pppoe_why_user NAME -> 0, or prints the problem
+    [[ -n $1 ]] || { echo "PPPOE_USER: enter the PPPoE user name from your ISP"; return 1; }
+    (( ${#1} <= 128 )) || { echo "PPPOE_USER: at most 128 characters"; return 1; }
+    [[ $1 =~ [[:space:]\"\'\\#] || $1 =~ [[:cntrl:]] ]] && { echo "PPPOE_USER may not contain spaces, quotes, backslashes or #"; return 1; }
+    return 0
+}
+pppoe_why_password() {
+    [[ -n $1 ]] || { echo "PPPOE_PASSWORD: enter the PPPoE password from your ISP"; return 1; }
+    (( ${#1} <= 128 )) || { echo "PPPOE_PASSWORD: at most 128 characters"; return 1; }
+    [[ $1 =~ [[:cntrl:]] ]] && { echo "PPPOE_PASSWORD may not contain control characters"; return 1; }
+    return 0
+}
+pppoe_why_mtu() {
+    [[ $1 =~ ^[0-9]{4}$ ]] && (( $1 >= 1280 && $1 <= 1500 )) || { echo "PPPOE_MTU must be 1280-1500 (usually 1492)"; return 1; }
+}
+pppoe_check_login() {
+    [[ -n $PPPOE_MTU ]] || PPPOE_MTU=1492
+    pppoe_why_user "$PPPOE_USER" && pppoe_why_password "$PPPOE_PASSWORD" && pppoe_why_mtu "$PPPOE_MTU" || return 1
+    case "$WAN_PRESET" in ""|fibre-pppoe|vdsl-pppoe|adsl-pppoe|custom) ;; *) echo "WAN_PRESET for PPPoE: fibre-pppoe, vdsl-pppoe, adsl-pppoe or custom"; return 1 ;; esac
+    return 0
+}
+ppp_available() { [[ -x /usr/sbin/pppd ]] && compgen -G "/usr/lib/pppd/*/pppoe.so" >/dev/null; }
+pppoe_py() { local f; for f in "${PPPOE_PY_PATHS[@]}"; do [[ -r $f ]] && { echo "$f"; return 0; }; done; return 1; }
+
 # The tuxwall-install.sh command line (array INSTALL_CMD).
 build_install_cmd() {
     INSTALL_CMD=(bash "$INSTALLER" --source "$SOURCE")
@@ -344,7 +379,14 @@ build_install_cmd() {
     if [[ $ROLE == gateway ]]; then
         local mode=dhcp
         [[ $WAN_MODE == dhcp ]] || mode=keep    # static: this wizard writes the WAN netplan itself
-        INSTALL_CMD+=(--wan "$WAN" --lan "$LAN" --wan-mode "$mode" --subnet "$LAN_SUBNET")
+        if [[ $WAN_MODE == pppoe ]]; then
+            # the login is already up (prepare_wan wrote pppd's files): no password on this line
+            INSTALL_CMD+=(--wan "$WAN" --lan "$LAN" --wan-mode pppoe --pppoe-user "$PPPOE_USER" --pppoe-mtu "${PPPOE_MTU:-1492}")
+            [[ -n $WAN_PRESET ]] && INSTALL_CMD+=(--pppoe-preset "$WAN_PRESET")
+            INSTALL_CMD+=(--subnet "$LAN_SUBNET")
+        else
+            INSTALL_CMD+=(--wan "$WAN" --lan "$LAN" --wan-mode "$mode" --subnet "$LAN_SUBNET")
+        fi
     fi
     INSTALL_CMD+=("${EXTRA_ARGS[@]}" -y)
 }
@@ -362,13 +404,16 @@ read_answers() {
         k=${BASH_REMATCH[1]} v=${BASH_REMATCH[2]}
         v="${v#\"}"; v="${v%\"}"
         case "$k" in
-            ROLE|WAN|WAN_MODE|WAN_ADDRESS|WAN_GATEWAY|WAN_DNS|LAN|LAN_SUBNET|ADMIN_USER|SOURCE|DEB_FILE)
+            ROLE|WAN|WAN_MODE|WAN_ADDRESS|WAN_GATEWAY|WAN_DNS|LAN|LAN_SUBNET|ADMIN_USER|SOURCE|DEB_FILE|PPPOE_USER|PPPOE_MTU|WAN_PRESET|PPPOE_PASSWORD)
                 printf -v "$k" '%s' "$v" ;;
             WAN_MAC|LAN_MAC)   # a port by MAC address (names differ between machines)
                 local p hit=""
                 for p in "${PHYS[@]}"; do [[ "$(nic_mac "$p")" == "${v,,}" ]] && hit=$p; done
                 [[ -n $hit ]] || die "answers: no network port with MAC $v"
                 printf -v "${k%_MAC}" '%s' "$hit" ;;
+            PPPOE_PASSWORD_FILE)
+                [[ -r $v ]] || die "answers: PPPOE_PASSWORD_FILE not readable"
+                PPPOE_PASSWORD="$(head -n1 "$v")" ;;
             ADMIN_PASSWORD_FILE)
                 [[ -r $v ]] || die "answers: ADMIN_PASSWORD_FILE not readable"
                 ADMIN_PASSWORD_FILE=$v
@@ -398,6 +443,15 @@ wan_netplan_yaml() {
     echo "  version: 2"
     echo "  ethernets:"
     echo "    $WAN:"
+    if [[ $WAN_MODE == pppoe ]]; then
+        # the port only carries the PPPoE session: no address of its own (pppd owns ppp0)
+        echo "      dhcp4: false"
+        echo "      dhcp6: false"
+        echo "      accept-ra: false"
+        echo "      link-local: []"
+        echo "      optional: true"
+        return 0
+    fi
     if [[ $WAN_MODE == static ]]; then
         local d dl=()
         IFS=', ' read -r -a dl <<<"$WAN_DNS"
@@ -481,9 +535,44 @@ PY
     return 0
 }
 
+# PPPoE: the port becomes link only, pppd logs in (the dashboard's file writer, password on
+# stdin), the ppp package's ppp@tuxwall_wan unit keeps the line up from now on.
+prepare_pppoe() {   # -> 0 when ppp0 has an IPv4 address
+    local py; py="$(pppoe_py)" || { say "PPPoE: the TuxWall PPPoE helper (pppoe.py) is missing from this image."; return 1; }
+    if ! ppp_available; then
+        # not on the Ubuntu server ISO: fetch it while some other connection still works
+        say "Installing the ppp package (PPPoE client) ..."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q ppp >>"$LOG" 2>&1 || true
+        ppp_available || { say "PPPoE needs the ppp package, which is not on the Ubuntu install media. Connect $WAN to a network with DHCP once (e.g. the ISP router), install it with: sudo apt install ppp - then run this setup again."; return 1; }
+    fi
+    say "Configuring $WAN for PPPoE (user $PPPOE_USER, MTU ${PPPOE_MTU:-1492}) ..."
+    local tmp; tmp="$(mktemp)"
+    wan_netplan_yaml >"$tmp"
+    [[ -e $WAN_NETPLAN ]] && cp -a "$WAN_NETPLAN" "$WAN_NETPLAN.tuxwall-setup-prev" 2>/dev/null
+    install -m 600 "$tmp" "$WAN_NETPLAN"; rm -f "$tmp"
+    if ! netplan generate >>"$LOG" 2>&1; then
+        rm -f "$WAN_NETPLAN"; say "netplan rejected the WAN settings (details in $LOG)."; return 1
+    fi
+    netplan apply >>"$LOG" 2>&1 || say "netplan apply reported an error (see $LOG)"
+    if ! printf '%s\n' "$PPPOE_PASSWORD" | python3 "$py" write "$WAN" "$PPPOE_USER" "${PPPOE_MTU:-1492}" >>"$LOG" 2>&1; then
+        say "Could not write the PPPoE login (details in $LOG)."; return 1
+    fi
+    systemctl enable --now --no-block "$PPP_UNIT" >>"$LOG" 2>&1
+    local i st=""
+    for ((i = 0; i < 60; i++)); do
+        [[ -n "$(nic_v4 ppp0)" ]] && { say "PPPoE connected: $(nic_v4 ppp0)"; return 0; }
+        sleep 1
+    done
+    st="$(python3 "$py" status 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("message") or "")' 2>/dev/null)"
+    say "PPPoE did not connect within 60 s. ${st:-See: journalctl -u $PPP_UNIT}"
+    return 1
+}
+
 prepare_wan() {   # -> 0 when the internet works
     pin_cloud_init_network
-    if [[ $ROLE == gateway ]]; then
+    if [[ $ROLE == gateway && $WAN_MODE == pppoe ]]; then
+        prepare_pppoe || return 1
+    elif [[ $ROLE == gateway ]]; then
         if [[ $WAN_MODE == static ]] || { [[ $WAN_MODE == dhcp ]] && [[ -z "$(nic_v4 "$WAN")" ]]; }; then
             say "Configuring $WAN ($WAN_MODE) ..."
             local tmp; tmp="$(mktemp)"
@@ -580,18 +669,43 @@ Not sure? Choose 'Detect' and plug the modem cable in when asked." "$def" \
     done
 }
 
+step_pppoe() {   # PPPoE login: user, password (hidden), MTU -> rc 1 = back
+    local v why
+    ui_menu v "PPPoE line type" "Which line is it? (sets the shaping overhead; the login is the same)" "${WAN_PRESET:-vdsl-pppoe}" \
+        vdsl-pppoe  "VDSL modem in bridge mode" \
+        fibre-pppoe "Fibre ONT (many need a VLAN tag: set it later in the dashboard)" \
+        adsl-pppoe  "ADSL modem in bridge mode" \
+        custom      "Something else" || return 1
+    WAN_PRESET=$v
+    while true; do
+        ui_input v "PPPoE user name" "User name from your ISP (often name@isp):" "$PPPOE_USER" || return 1
+        why="$(pppoe_why_user "$v")" && { PPPOE_USER=$v; break; }
+        ui_msg "Invalid" "${why#PPPOE_USER: }"
+    done
+    while true; do
+        ui_password v "PPPoE password" "Password from your ISP (stored only in pppd's root-only secrets file):" || return 1
+        why="$(pppoe_why_password "$v")" && { PPPOE_PASSWORD=$v; break; }
+        ui_msg "Invalid" "${why#PPPOE_PASSWORD: }"
+    done
+    while true; do
+        ui_input v "PPPoE MTU" "MTU (1492 for almost every PPPoE line):" "${PPPOE_MTU:-1492}" || return 1
+        why="$(pppoe_why_mtu "$v")" && { PPPOE_MTU=$v; break; }
+        ui_msg "Invalid" "$why"
+    done
+}
+
 step_wan_mode() {
     local c cur
     cur="$(nic_v4 "$WAN")"
     ui_menu c "WAN addressing ($WAN)" \
 "How does this port get its internet address?${cur:+
-Current address: $cur}
-PPPoE is not supported by the installer yet: use your ISP router in
-bridge/DHCP mode or let it do PPPoE." "${WAN_MODE:-dhcp}" \
+Current address: $cur}" "${WAN_MODE:-dhcp}" \
         dhcp   "DHCP from the modem / ISP (most connections)" \
+        pppoe  "PPPoE login (DSL / fibre modem in bridge mode)" \
         static "Static address from your ISP" \
         keep   "Keep the current configuration of $WAN" || return 1
     WAN_MODE=$c
+    [[ $WAN_MODE == pppoe ]] && { step_pppoe; return; }
     [[ $WAN_MODE == static ]] || return 0
     local v
     while true; do
@@ -700,6 +814,7 @@ summary_text() {
         case "$WAN_MODE" in
             dhcp)   printf 'WAN:        %s  DHCP v4 + v6 from the ISP\n' "$WAN" ;;
             static) printf 'WAN:        %s  static %s via %s, DNS %s\n' "$WAN" "$WAN_ADDRESS" "$WAN_GATEWAY" "$WAN_DNS" ;;
+            pppoe)  printf 'WAN:        %s  PPPoE login %s (MTU %s; password set, not shown)\n' "$WAN" "$PPPOE_USER" "${PPPOE_MTU:-1492}" ;;
             keep)   printf 'WAN:        %s  keep current config (%s)\n' "$WAN" "$(nic_v4 "$WAN")" ;;
         esac
         printf 'LAN:        %s  %s  (DHCP pool %s)\n' "$LAN" "$LAN_SUBNET" "$pool"

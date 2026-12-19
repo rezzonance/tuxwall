@@ -7,7 +7,7 @@
 # images. POSIX sh: runs in Ubuntu's live installer as well as on a build host.
 #
 #   --payload DIR            directory with tuxwall-setup, tuxwall-setup@.service,
-#                            tuxwall-install.sh, apt-public.asc,
+#                            tuxwall-install.sh, pppoe.py, apt-public.asc,
 #                            tuxwall-archive-keyring.gpg (default: this script's dir)
 #   --origin NAME            recorded in /etc/tuxwall/setup-pending (netinstall, vm-image)
 #   --console TTY            run the wizard on this console too (repeatable; tty1 always)
@@ -16,7 +16,7 @@
 #
 # What it does to ROOT (nothing else, no services started):
 #   /usr/local/sbin/tuxwall-setup, /usr/local/share/tuxwall/tuxwall-install.sh
-#   (+ apt-public.asc next to it), /etc/systemd/system/tuxwall-setup@.service
+#   (+ pppoe.py and apt-public.asc next to it), /etc/systemd/system/tuxwall-setup@.service
 #   enabled for tty1 (+ serial consoles), /usr/share/keyrings/tuxwall.gpg +
 #   /etc/apt/sources.list.d/tuxwall.list, /etc/tuxwall/setup-pending and a
 #   login hint in /etc/profile.d. TuxWall itself is installed by the wizard.
@@ -47,12 +47,14 @@ if [ "$from_cmdline" = 1 ] && [ -r /proc/cmdline ]; then
     done
 fi
 
-for f in tuxwall-setup tuxwall-setup@.service tuxwall-install.sh apt-public.asc tuxwall-archive-keyring.gpg; do
+for f in tuxwall-setup tuxwall-setup@.service tuxwall-install.sh pppoe.py apt-public.asc tuxwall-archive-keyring.gpg; do
     [ -s "$payload/$f" ] || { echo "install-firstboot.sh: missing $payload/$f" >&2; exit 1; }
 done
 
 install -D -m 0755 "$payload/tuxwall-setup" "$root/usr/local/sbin/tuxwall-setup"
 install -D -m 0755 "$payload/tuxwall-install.sh" "$root/usr/local/share/tuxwall/tuxwall-install.sh"
+# PPPoE login writer for the wizard (the dashboard's own; TuxWall is not installed yet)
+install -D -m 0644 "$payload/pppoe.py" "$root/usr/local/share/tuxwall/pppoe.py"
 install -D -m 0644 "$payload/apt-public.asc" "$root/usr/local/share/tuxwall/apt-public.asc"
 install -D -m 0644 "$payload/tuxwall-setup@.service" "$root/etc/systemd/system/tuxwall-setup@.service"
 

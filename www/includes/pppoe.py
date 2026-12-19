@@ -336,3 +336,99 @@ def status(rec_wan, root="", run=_run):
         state, text = "up", "Connected (%s)." % addr
     st["state"], st["message"] = state or ("starting" if st["unit"] in ("activating", "active") else st["unit"]), text
     return st
+
+
+# ---------------------------------------------------------------- console setup / installer (3.7.0)
+
+def _atomic(path, text, mode):
+    """Write `path` via a temp file created with `mode` (a 0600 secret is never readable by others,
+    not even for a moment), then rename over the old file."""
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".%s.tuxwall-%d" % (os.path.basename(path), os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_files(port, user, password, mtu=MTU_DEFAULT, root=""):
+    """The peer file and TuxWall's block in chap-/pap-secrets (other lines kept) - what Interfaces >
+    Apply writes, for tuxwall-setup and tuxwall-install.sh (which bring the line up before TuxWall
+    runs). Raises ValueError with the reason; returns the paths written."""
+    err = check_user(user) or check_password(password) or check_mtu(mtu)
+    if err:
+        raise ValueError(err)
+    peer = render_peer(port, user, int(mtu), ipv6=False)
+    out = []
+    for path in SECRETS:
+        try:
+            with open(root + path) as f:
+                old = f.read()
+        except OSError:
+            old = ""
+        _atomic(root + path, render_secrets(old, user, password), 0o600)
+        out.append(path)
+    _atomic(root + PEER, peer, 0o640)
+    return out + [PEER]
+
+
+def sqm_link_lines(pid):
+    """sqm.conf framing lines for a connection preset (LINK=, plus OVERHEAD=/MPU= for custom);
+    [] when the preset says nothing about the line."""
+    p = preset(pid) if pid else None
+    if not p or not p.get("link"):
+        return []
+    lines = ["LINK=%s" % p["link"]]
+    if p["link"] == "custom":
+        lines += ["OVERHEAD=%d" % p["overhead"], "MPU=%d" % p["mpu"]]
+    return lines
+
+
+def _cli(argv):
+    """python3 pppoe.py write PORT USER [MTU]   (the password: first line of stdin, never an argument)
+       python3 pppoe.py status                  (JSON: state, message, up, ipv4 - never the password)
+       python3 pppoe.py sqm-link PRESET          (sqm.conf framing lines)
+       python3 pppoe.py check-user USER          (exit 1 + the reason when unusable)
+    TUXWALL_PPP_ROOT prefixes every path (tests)."""
+    import json
+    import sys
+    root = os.environ.get("TUXWALL_PPP_ROOT", "")
+    cmd = argv[0] if argv else ""
+    try:
+        if cmd == "write" and len(argv) in (3, 4):
+            pw = sys.stdin.readline().rstrip("\r\n")
+            write_files(argv[1], argv[2], pw, argv[3] if len(argv) == 4 else MTU_DEFAULT, root=root)
+            print("PPPoE login written for %s on %s (%s)" % (argv[2], argv[1], ", ".join(SECRETS + (PEER,))))
+            return 0
+        if cmd == "status":
+            st = status({"mode": "pppoe"}, root=root)
+            print(json.dumps({k: st.get(k) for k in ("available", "unit", "up", "ipv4", "state", "message")}))
+            return 0
+        if cmd == "sqm-link" and len(argv) == 2:
+            print("\n".join(sqm_link_lines(argv[1])))
+            return 0
+        if cmd == "check-user" and len(argv) == 2:
+            err = check_user(argv[1])
+            if err:
+                print(err)
+                return 1
+            return 0
+    except ValueError as e:
+        print("pppoe: %s" % e, file=sys.stderr)
+        return 1
+    print(_cli.__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    import sys
+    sys.exit(_cli(sys.argv[1:]))

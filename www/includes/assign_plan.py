@@ -1286,15 +1286,9 @@ def r_suricata(ctx, m, res):
 
 
 def _sqm_link_lines(pid):
-    """sqm.conf framing lines for a connection preset (LINK=, plus OVERHEAD=/MPU= for custom);
-    None when the preset says nothing about the line (Custom: keep what sqm.conf has)."""
-    p = PPP.preset(pid) if pid else None
-    if not p or not p.get("link"):
-        return None
-    lines = ["LINK=%s" % p["link"]]
-    if p["link"] == "custom":
-        lines += ["OVERHEAD=%d" % p["overhead"], "MPU=%d" % p["mpu"]]
-    return lines
+    """sqm.conf framing lines for a connection preset; None when the preset says nothing about
+    the line (Custom: keep what sqm.conf has). The same lines the installer writes."""
+    return PPP.sqm_link_lines(pid) or None
 
 
 def _set_sqm_link(text, lines):

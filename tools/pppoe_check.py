@@ -21,6 +21,9 @@ import sqm  # noqa: E402
 PASS = FAIL = 0
 
 
+PPPOE_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "www", "includes", "pppoe.py")
+
+
 def check(cond, msg):
     global PASS, FAIL
     if cond:
@@ -221,7 +224,51 @@ def t_status():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def t_cli():
+    """3.7.0 console setup / installer: pppoe.py write (password on stdin only), status, sqm-link."""
+    tmp = tempfile.mkdtemp(prefix="tw-ppp-cli-")
+    try:
+        os.makedirs(tmp + "/etc/ppp")
+        other = '# Secrets for authentication using CHAP\n"bob" * "bobpw" *\n'
+        with open(tmp + P.CHAP, "w") as f:
+            f.write(other)
+        os.chmod(tmp + P.CHAP, 0o644)
+        env = dict(os.environ, TUXWALL_PPP_ROOT=tmp)
+        pw = 'cli "pw" \\ x'
+        r = subprocess.run([sys.executable, PPPOE_PY, "write", "eth9", "u@isp", "1480"], input=pw + "\n",
+                           env=env, capture_output=True, text=True, timeout=30)
+        check(r.returncode == 0, "cli write: exit 0 (%s)" % r.stderr.strip())
+        check(pw not in r.stdout + r.stderr, "cli write: the password is never printed")
+        chap = open(tmp + P.CHAP).read()
+        check(P.secrets_user(chap) == "u@isp" and P.secrets_password(chap) == pw and '"bob" * "bobpw" *' in chap,
+              "cli write: TuxWall's block added, other secrets kept, password round-trips")
+        for path, mode in ((P.CHAP, 0o600), (P.PAP, 0o600), (P.PEER, 0o640)):
+            check(os.stat(tmp + path).st_mode & 0o777 == mode, "cli write: %s mode %o" % (path, mode))
+        st, u, m, v6 = P.peer_settings(open(tmp + P.PEER).read())
+        check((st, u, m) == ("eth9", "u@isp", 1480) and pw not in open(tmp + P.PEER).read(), "cli write: peer file")
+        check(not [n for n in os.listdir(tmp + "/etc/ppp") if n.startswith(".")], "cli write: no temp files left")
+        r = subprocess.run([sys.executable, PPPOE_PY, "write", "eth9", "bad user"], input="pw\n",
+                           env=env, capture_output=True, text=True, timeout=30)
+        check(r.returncode == 1 and "spaces" in r.stderr, "cli write: a bad user name is refused")
+        r = subprocess.run([sys.executable, PPPOE_PY, "write", "eth9", "u@isp"], input="\n",
+                           env=env, capture_output=True, text=True, timeout=30)
+        check(r.returncode == 1 and "password" in r.stderr, "cli write: an empty password is refused")
+        r = subprocess.run([sys.executable, PPPOE_PY, "write", "eth9", "u@isp", pw], input="pw\n", env=env,
+                           capture_output=True, text=True, timeout=30)
+        check(r.returncode == 1 and "MTU" in r.stderr, "cli write: the 4th argument is the MTU, never a password")
+        r = subprocess.run([sys.executable, PPPOE_PY, "sqm-link", "fibre-pppoe"], capture_output=True, text=True, timeout=30)
+        check(r.stdout.split() == ["LINK=custom", "OVERHEAD=46", "MPU=84"], "cli sqm-link fibre-pppoe (%r)" % r.stdout)
+        r = subprocess.run([sys.executable, PPPOE_PY, "sqm-link", "custom"], capture_output=True, text=True, timeout=30)
+        check(r.returncode == 0 and r.stdout.strip() == "", "cli sqm-link custom: nothing")
+        r = subprocess.run([sys.executable, PPPOE_PY, "check-user", "a b"], capture_output=True, text=True, timeout=30)
+        check(r.returncode == 1 and "spaces" in r.stdout, "cli check-user")
+        check(P.sqm_link_lines("vdsl-pppoe") == ["LINK=pppoe-ptm"], "sqm_link_lines vdsl")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
+    t_cli()
     t_status()
     t_ip_up_hook()
     t_secrets()
