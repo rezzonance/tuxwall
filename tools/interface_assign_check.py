@@ -434,6 +434,10 @@ def t_detect_pppoe():
             f.write(PPP.render_peer("eth0", "u@isp", 1492))
         with open(tmp + "/profile.json", "w") as f:
             json.dump({"wan": "eth0", "wan_mode": "dhcp", "lan": "eth1"}, f)
+        T._default_route_dev = lambda: "ppp0"
+        w = T.detect()["wan"]
+        check(w.get("mode") == "pppoe" and w.get("port") == "eth0" and "preset" not in w,
+              "detect: a stale DHCP profile, default route via ppp0 + the peer file -> PPPoE (postinst before the profile) (%r)" % w)
         T._default_route_dev = lambda: "eth0"
         w = T.detect()["wan"]
         check(w == {"device": "eth0", "mode": "dhcp"}, "detect: a DHCP WAN stays DHCP even with a peer file (%r)" % w)

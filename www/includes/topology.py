@@ -227,10 +227,12 @@ PPP_PEER = pppoe.PEER
 
 
 def _detect_pppoe(wan_dev, prof):
-    """3.7.0: a PPPoE WAN set up by tuxwall-setup / tuxwall-install.sh (the WAN is ppp0, or the
-    install profile says wan_mode pppoe) with TuxWall's peer file -> its record (port, user,
+    """3.7.0: a PPPoE WAN set up by tuxwall-setup / tuxwall-install.sh (the WAN is ppp0, the
+    install profile says wan_mode pppoe, or the default route runs over ppp0) with TuxWall's peer file -> its record (port, user,
     MTU, preset; never the password). None otherwise."""
-    if not (wan_dev == pppoe.IFNAME or prof.get("wan_mode") == "pppoe"):
+    # the default route via ppp0 counts too: the package's postinst records the roles before
+    # the installer rewrites a stale install profile (a re-install switching DHCP -> PPPoE)
+    if not (wan_dev == pppoe.IFNAME or prof.get("wan_mode") == "pppoe" or _default_route_dev() == pppoe.IFNAME):
         return None
     try:
         with open(PPP_PEER) as f:
