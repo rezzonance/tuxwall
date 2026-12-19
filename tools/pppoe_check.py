@@ -5,6 +5,7 @@ Pure checks of www/includes/pppoe.py - nothing touches the host's network or /et
 
     python3 tools/pppoe_check.py
 """
+import json
 import os
 import shutil
 import subprocess
@@ -147,7 +148,71 @@ def t_ip_up_hook():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+DISC_OK = """Access-Concentrator: BRAS-01
+Service-Name: internet
+Got a cookie: 01 02 03
+AC-Ethernet-Address: 00:11:22:33:44:55
+--------------------------------------------------
+Access-Concentrator: BRAS-02
+AC-Ethernet-Address: 00:11:22:33:44:66
+"""
+
+
+def t_status():
+    calls = []
+
+    def runner(answers):
+        def run(argv, timeout=10):
+            calls.append(list(argv))
+            for key, val in answers.items():
+                if list(argv[:len(key)]) == list(key):
+                    return val
+            return 1, "", ""
+        return run
+    found = P.parse_discovery(DISC_OK)
+    check([f["ac"] for f in found] == ["BRAS-01", "BRAS-02"] and found[0]["mac"] == "00:11:22:33:44:55"
+          and found[0]["service"] == "internet", "parse_discovery: two servers (%r)" % found)
+    r = P.discover("eth0", run=runner({(P.DISCOVERY,): (0, DISC_OK, "")}))
+    check(r["ok"] and len(r["found"]) == 2 and "BRAS-01" in r["message"], "discover: servers answered")
+    check(calls[-1] == [P.DISCOVERY, "-I", "eth0", "-t", "3", "-a", "2"], "discover: PADI only on the port (%r)" % calls[-1])
+    r = P.discover("eth0", run=runner({(P.DISCOVERY,): (1, "", "Timeout waiting for PADO packets")}))
+    check(r["ok"] and r["found"] == [] and "VLAN" in r["message"], "discover: no answer -> check cable / VLAN")
+    r = P.discover("eth0", run=runner({}) if False else (lambda argv, timeout=10: (127, "", "No such file")))
+    check(not r["ok"] and "apt install ppp" in r["error"], "discover: no pppoe-discovery -> install hint")
+    n = len(calls)
+    r = P.discover("eth0; reboot", run=runner({}))
+    check(not r["ok"] and len(calls) == n, "discover: a bad port name runs nothing")
+    for lines, state in ((["Plugin pppoe.so loaded.", "PAP authentication failed"], "auth"),
+                         (["Timeout waiting for PADO packets"], "no-server"),
+                         (["PAP authentication failed", "local  IP address 198.51.100.9"], "up"),
+                         (["local  IP address 198.51.100.9", "No response to 6 echo-requests"], "lost"),
+                         (["nothing useful"], "")):
+        check(P.explain_log(lines)[0] == state, "explain_log %r -> %s (%r)" % (lines[-1], state, P.explain_log(lines)))
+    tmp = tempfile.mkdtemp(prefix="tw-ppp-status-")
+    try:
+        os.makedirs(tmp + "/etc/ppp")
+        with open(tmp + P.CHAP, "w") as f:
+            f.write(P.render_secrets("", "u@isp", "sekret"))
+        st = P.status({"device": "eth0", "mode": "dhcp"}, root=tmp, run=runner({}))
+        check(st["active"] is False and "unit" not in st and len(st["presets"]) == len(P.PRESETS),
+              "status, DHCP WAN: presets only, nothing run")
+        js = json.dumps([{"ifname": "ppp0", "addr_info": [{"local": "198.51.100.9"}]}])
+        st = P.status({"device": "ppp0", "mode": "pppoe", "port": "eth0", "user": "u@isp"}, root=tmp, run=runner({
+            ("systemctl", "is-active"): (0, "active\n", ""), ("ip", "-j"): (0, js, ""),
+            ("journalctl",): (0, "PAP authentication failed\nlocal  IP address 198.51.100.9\n", "")}))
+        check(st["active"] and st["password_set"] and st["up"] and st["ipv4"] == "198.51.100.9" and st["state"] == "up",
+              "status, connected: %r" % {k: st[k] for k in ("password_set", "up", "ipv4", "state")})
+        check("sekret" not in json.dumps(st), "status never contains the password")
+        st = P.status({"device": "ppp0", "mode": "pppoe"}, root=tmp, run=runner({
+            ("systemctl", "is-active"): (3, "activating\n", ""), ("ip", "-j"): (1, "", "Device does not exist"),
+            ("journalctl",): (0, "PAP authentication failed\n", "")}))
+        check(not st["up"] and st["state"] == "auth" and "refused the login" in st["message"], "status, login refused: %r" % st)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
+    t_status()
     t_ip_up_hook()
     t_secrets()
     t_peer()

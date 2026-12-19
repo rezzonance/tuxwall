@@ -1041,7 +1041,16 @@ def interfaces_view():
     return {"ok": True, "source": "file" if has_file() else "detected", "path": CONF,
             "apply_locked": apply_locked(t),
             "topology": t, "networks": networks(t), "inventory": inv,
-            "bindings": bindings(t), "validation": validate(t), "ipv6": v6}
+            "bindings": bindings(t), "validation": validate(t), "ipv6": v6,
+            "pppoe": _pppoe_view(t)}
+
+
+def _pppoe_view(t):
+    """The connection wizard's data (presets, pppd installed?, the PPPoE link) - never the password."""
+    try:
+        return pppoe.status((t or {}).get("wan"))
+    except Exception as exc:
+        return {"available": False, "error": str(exc), "presets": [dict(p) for p in pppoe.PRESETS]}
 
 
 def _norm(t):

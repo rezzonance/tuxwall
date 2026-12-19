@@ -6825,6 +6825,10 @@ def route_post_https_settings(self, path, identity, body, raw):
     self._send(*https_post(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
 
 
+def route_post_interfaces_pppoe_test(self, path, identity, body, raw):
+    self._send(*interfaces_pppoe_test(body))
+
+
 def route_post_interfaces_apply(self, path, identity, body, raw):
     self._send(*interfaces_apply(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
 
@@ -6953,6 +6957,7 @@ POST_ROUTES = (
     ("/api/dmz/enable", route_post_dmz_enable),
     ("/api/dmz/disable", route_post_dmz_disable),
     ("/api/interfaces/plan", route_post_interfaces_plan),
+    ("/api/interfaces/pppoe-test", route_post_interfaces_pppoe_test),
     (lambda path: path in ("/api/devices/feeds/update", "/api/devices/feeds/key", "/api/devices/indicators",
              "/api/devices/alerts", "/api/devices/silence", "/api/devices/zeek-checksums",
              "/api/devices/detectors")
@@ -8360,6 +8365,19 @@ def interfaces_plan(body, session_ip=""):
         return (200 if res.get("ok") else 400), res
     except Exception as exc:
         return 500, {"ok": False, "error": str(exc)}
+
+
+def interfaces_pppoe_test(body):
+    """POST /api/interfaces/pppoe-test {"port"} (admin): the connection wizard's PPPoE test -
+    does a PPPoE server answer on that port? Discovery only (no session, no login), so the
+    current WAN keeps working. Changes nothing."""
+    try:
+        import pppoe
+    except Exception:
+        return 503, {"ok": False, "error": "PPPoE support is not installed"}
+    port = (body or {}).get("port") if isinstance(body, dict) else ""
+    res = pppoe.discover(port if isinstance(port, str) else "")
+    return (200 if res.get("ok") else 400), res
 
 
 def _assign_fw_guard(res, client_ip=""):

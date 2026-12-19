@@ -225,3 +225,103 @@ def available(root=""):
         except OSError:
             continue
     return False
+
+
+# ---------------------------------------------------------------- status and the wizard's test
+
+def _run(argv, timeout=10):
+    import subprocess
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout, p.stderr
+    except Exception as exc:          # missing binary, timeout
+        return 127, "", str(exc)
+
+
+def parse_discovery(text):
+    """pppoe-discovery's report -> [{"ac", "mac", "service"}] (one per answering server)."""
+    out, cur = [], None
+    for line in (text or "").splitlines():
+        k, _, v = line.partition(":")
+        k, v = k.strip(), v.strip()
+        if k == "Access-Concentrator":
+            cur = {"ac": v[:64], "mac": "", "service": ""}
+            out.append(cur)
+        elif cur is not None and k == "AC-Ethernet-Address":
+            cur["mac"] = v[:17]
+        elif cur is not None and k == "Service-Name" and v:
+            cur["service"] = v[:64]
+    return out
+
+
+def discover(port, run=_run):
+    """The wizard's test: send PPPoE discovery (PADI) on `port` and list the servers that answer
+    (PADO). Starts no session, so the current WAN keeps working; needs no login."""
+    if not re.match(r"^[A-Za-z0-9_.-]{1,15}$", port or ""):
+        return {"ok": False, "error": "Choose the Ethernet port the line is plugged into."}
+    rc, out, err = run([DISCOVERY, "-I", port, "-t", "3", "-a", "2"], timeout=15)
+    if rc == 127 and not out:
+        return {"ok": False, "error": "pppoe-discovery is missing: install the ppp package (sudo apt install ppp)."}
+    found = parse_discovery(out)
+    if found:
+        names = ", ".join(f["ac"] or "unnamed" for f in found)
+        return {"ok": True, "found": found, "message": "A PPPoE server answered on %s (%s). Enter your login "
+                "and apply; if the ISP refuses it, the change is rolled back by itself." % (port, names)}
+    return {"ok": True, "found": [], "message": "No PPPoE server answered on %s. Check that the modem or fibre box "
+            "is in bridge mode and plugged into %s; some ISPs need a VLAN tag on the WAN." % (port, port)}
+
+
+# pppd's log lines (journal of ppp@tuxwall-wan) -> what the dashboard says; the newest wins
+_LOG_STATES = (
+    (re.compile(r"(PAP|CHAP) authentication failed|authentication failed", re.I), "auth",
+     "The ISP refused the login: check the PPPoE user name and password."),
+    (re.compile(r"Timeout waiting for PADO|Unable to complete PPPoE Discovery|PADO.*timeout", re.I), "no-server",
+     "No PPPoE server answers: check the cable and that the modem is in bridge mode; some ISPs need a VLAN tag."),
+    (re.compile(r"LCP: timeout sending Config-Requests|No response to \d+ echo-requests", re.I), "lost",
+     "The ISP's PPPoE server stopped answering; pppd keeps trying."),
+    (re.compile(r"local\s+IP address\s+(\S+)", re.I), "up", "Connected."),
+    (re.compile(r"Connection terminated|Modem hangup|Terminating on signal", re.I), "down", "Disconnected; pppd reconnects."),
+)
+
+
+def explain_log(lines):
+    """(state, text) from pppd's log lines, newest last; ("", "") when nothing is known."""
+    for line in reversed([str(x) for x in lines or []]):
+        for rx, state, text in _LOG_STATES:
+            if rx.search(line):
+                return state, text
+    return "", ""
+
+
+def status(rec_wan, root="", run=_run):
+    """The PPPoE part of GET /api/interfaces: what the wizard needs (never the password)."""
+    st = {"available": available(root), "presets": [dict(p) for p in PRESETS], "ifname": IFNAME,
+          "mtu_default": MTU_DEFAULT, "mtu_min": MTU_MIN, "mtu_max": MTU_MAX}
+    w = rec_wan if isinstance(rec_wan, dict) else {}
+    st["active"] = w.get("mode") == "pppoe"
+    if not st["active"]:
+        return st
+    try:
+        with open(root + CHAP) as f:
+            chap = f.read()
+    except OSError:
+        chap = ""
+    st["password_set"] = bool(secrets_password(chap))
+    rc, out, _ = run(["systemctl", "is-active", UNIT], timeout=5)
+    st["unit"] = (out or "").strip() or "unknown"
+    rc, out, _ = run(["ip", "-j", "-4", "addr", "show", "dev", IFNAME], timeout=5)
+    addr = ""
+    try:
+        import json
+        for i in json.loads(out or "[]"):
+            for a in i.get("addr_info") or []:
+                addr = addr or a.get("local") or ""
+    except ValueError:
+        pass
+    st["up"], st["ipv4"] = bool(rc == 0 and addr), addr
+    rc, out, _ = run(["journalctl", "-u", UNIT, "-n", "60", "-o", "cat", "--no-pager"], timeout=8)
+    state, text = explain_log((out or "").splitlines())
+    if st["up"]:
+        state, text = "up", "Connected (%s)." % addr
+    st["state"], st["message"] = state or ("starting" if st["unit"] in ("activating", "active") else st["unit"]), text
+    return st

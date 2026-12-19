@@ -493,7 +493,8 @@ def check_interfaces_apply(h, d, res):
     session: the AI assistant's read token, a viewer and no session never
     reach it. The old VLANs page routes are gone (Interfaces > VLANs)."""
     for method, path in (("POST", "/api/interfaces/apply"), ("POST", "/api/interfaces/confirm"),
-                         ("POST", "/api/interfaces/rollback"), ("POST", "/api/interfaces/plan")):
+                         ("POST", "/api/interfaces/rollback"), ("POST", "/api/interfaces/plan"),
+                         ("POST", "/api/interfaces/pppoe-test")):
         res.ok("%s %s" % (method, path) in d.routes, "interfaces", "%s %s is not a discovered route" % (method, path))
         agent = h.request(method, path, origin=h.SAME, body={},
                           headers={"X-TuxWall-Agent-Token": api_harness.AGENT_TOKEN})
