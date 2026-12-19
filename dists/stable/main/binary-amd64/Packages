@@ -1,18 +1,18 @@
 Package: tuxwall
 Architecture: all
-Version: 3.6.0
+Version: 3.6.1
 Priority: optional
 Section: admin
 Maintainer: rezzonance <rezzonance@users.noreply.github.com>
 Depends: python3, nginx, openssl, unbound, unbound-anchor, kea-dhcp4-server, kea-common, radvd, avahi-daemon, suricata, suricata-update, wireguard-tools, ufw, iptables, nftables, curl, jq, gzip, ieee-data, iproute2, rsync, aide
-Recommends: networkd-dispatcher
+Recommends: networkd-dispatcher, ppp
 Suggests: crowdsec, crowdsec-firewall-bouncer-nftables | crowdsec-firewall-bouncer-iptables, python3-maxminddb, vnstat, zeek
-Filename: pool/main/t/tuxwall/tuxwall_3.6.0_all.deb
-Size: 8293508
-MD5sum: 6b9fcafdfcf96ba3188e0b9892be2fa3
-SHA1: 3557ecbb7ea0f0dfd4debf87e87a76c1ff83fbb5
-SHA256: 699d097f265f55288d95d556e5f921f8e445b050eeb9860b0542b78c6d939489
-SHA512: 5108e857d8cb50fac2363652bedfb735f0faa329d5c7574f03671ce265ae04875ecf9e512f912da3da4143cd1f25592aa5a17246647607116ab97f1731879d0c
+Filename: pool/main/t/tuxwall/tuxwall_3.6.1_all.deb
+Size: 8308702
+MD5sum: af2d4eca64d1aab916ddb91e5dea2cbb
+SHA1: 061ba681388a7d24ae4f65417faf6c991398a5a0
+SHA256: e2291d3afa5756cd5104cd1728c87742bd479b810cc69d170970d04aa7708e11
+SHA512: 36d9bd64c9eddff23a34baffa584b1ee75c8fd46e308d74acdd050ad18ef8d32ac7b436f8a288e83f9782d6b292706405b15f60f8244f42db5aae8c28c5cb9d4
 Description: TuxWall Network Firewall Dashboard
  Modern web dashboard for a home/edge router featuring DHCP lease management,
  Unbound DNS and blocklist control, UFW firewall rules, WireGuard VPN status,
