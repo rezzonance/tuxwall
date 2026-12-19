@@ -940,7 +940,8 @@ step_packages() {
                 unbound unbound-anchor dns-root-data radvd wireguard-tools
                 avahi-daemon suricata suricata-update aide nginx python3 curl
                 jq gzip ieee-data rsync gnupg ca-certificates
-                networkd-dispatcher)   # the package Recommends it (WAN/DDNS/Kea hooks); APT_OPTS skip Recommends
+                networkd-dispatcher    # the package Recommends it (WAN/DDNS/Kea hooks); APT_OPTS skip Recommends
+                ppp)                   # PPPoE WAN (3.7.0): a PPPoE-only line cannot download it after switching
     (( WITH_GEOIP )) && pkgs+=(python3-maxminddb)
     run_long "Refreshing package lists" apt-get update -q || die "apt-get update failed: check the internet connection."
     run_long "Installing ${#pkgs[@]} packages (this can take a few minutes)" \

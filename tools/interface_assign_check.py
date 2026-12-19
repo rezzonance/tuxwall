@@ -341,11 +341,14 @@ def t_validation():
         (lambda t: t["lan"].update(device=""), "No LAN"),
         (lambda t: t["lan"].update(address="127.0.0.2/8"), "reserved"),
         (lambda t: t["wan"].update(mode="static", address="nonsense"), "static WAN"),
-        # 3.7.0 step 0: the reserved WAN keys/modes are refused until their renderers exist
-        (lambda t: t["wan"].update(mode="pppoe", port="eth0"), "PPPOE is not supported yet"),
-        (lambda t: t["wan"].update(mode="bogus"), "must be dhcp or static"),
+        # 3.7.0: PPPoE needs ppp0, a port and a usable login; a WAN VLAN is still reserved (step 2)
+        (lambda t: t["wan"].update(device="ppp0", mode="pppoe", port="eth0"), "user name"),
+        (lambda t: t["wan"].update(device="ppp0", mode="pppoe", user="u"), "Ethernet port"),
+        (lambda t: t["wan"].update(device="ppp0", mode="pppoe", port="eth0", user="a b"), "spaces"),
+        (lambda t: t["wan"].update(device="ppp0", mode="pppoe", port="eth0", user="u", mtu=9000), "MTU"),
+        (lambda t: t["wan"].update(preset="satellite"), "unknown connection type"),
+        (lambda t: t["wan"].update(mode="bogus"), "must be dhcp, static or pppoe"),
         (lambda t: t["wan"].update(parent="eth0", vlan=7), "VLAN-tagged WAN is not supported yet"),
-        (lambda t: t["wan"].update(port="eth9"), "only used with PPPoE"),
     ]
     for fn, word in cases:
         t = topo(b)
@@ -373,7 +376,132 @@ def t_wan_schema():
     check(any("eth0 is assigned twice (wan and lan)" in e for e in errs), "port used by the LAN: assigned twice %r" % errs)
     t = {"wan": {"device": "eth0", "mode": "dhcp", "port": "eth0"}, "lan": {"device": "eth1"}, "opt": [], "vpn": []}
     check(not any("assigned twice" in e for e in T.validate(t)["errors"]), "port == device is not 'assigned twice'")
-    check(T.WAN_MODES == ("dhcp", "static") and "pppoe" in T.WAN_MODES_LATER, "modes: dhcp/static now, pppoe reserved")
+    check(T.WAN_MODES == ("dhcp", "static", "pppoe") and T.WAN_MODES_LATER == (), "modes: dhcp/static/pppoe")
+    for w, word in (({"device": "eth0", "mode": "pppoe", "port": "eth0", "user": "u"}, "is the interface ppp0"),
+                    ({"device": "eth0", "mode": "dhcp", "user": "u"}, "only used with PPPoE"),
+                    ({"device": "eth0", "mode": "dhcp", "port": "eth9"}, "only used with PPPoE")):
+        errs = T.validate({"wan": w, "lan": {"device": "eth1"}, "opt": [], "vpn": []})["errors"]
+        check(any(word in e for e in errs), "validate refuses a stored %r: %r" % (w, errs))
+    t = {"wan": {"device": "ppp0", "mode": "pppoe", "port": "eth0", "user": "u@isp", "mtu": 1492, "preset": "vdsl-pppoe"},
+         "lan": {"device": "eth1"}, "opt": [], "vpn": []}
+    check(T.validate(t)["errors"] == [], "a complete PPPoE WAN validates (%r)" % T.validate(t)["errors"])
+
+
+def _fake_ppp(b):
+    """The ppp package in the sandbox: pppd + its kernel-mode PPPoE plugin."""
+    for path in ("/usr/sbin/pppd", "/usr/lib/pppd/2.5.2/pppoe.so"):
+        os.makedirs(os.path.dirname(b.root + path), exist_ok=True)
+        open(b.root + path, "w").close()
+
+
+def t_pppoe():
+    """3.7.0 step 1: DHCP WAN -> PPPoE and back, in the sandbox. The password is write-only (never
+    in the plan, the record or a diff; only in the 0600 secrets block); the port becomes link
+    only, the logical WAN (ufw, NAT, SQM) ppp0; Suricata stays on the port; rollback restores
+    every file and stops pppd."""
+    import pppoe as PPP
+    b = Box("2nic")
+    pw = 'S3cr"et\\pw #x'
+    other = "# Secrets for authentication using CHAP\n\"bob\" * \"bobpw\" *\n"
+    os.makedirs(b.root + "/etc/ppp/peers", exist_ok=True)
+    with open(b.root + PPP.CHAP, "w") as f:
+        f.write(other)
+    t = topo(b)
+    t["wan"] = {"device": "eth0", "mode": "pppoe", "port": "eth0", "user": "u@isp.example", "password": pw,
+                "preset": "vdsl-pppoe"}
+    body = {"topology": t}
+    r = b.plan(body)
+    check(not r["ok"] and "ppp package" in r.get("error", ""), "no pppd: refused with the apt hint (%s)" % r.get("error"))
+    _fake_ppp(b)
+    r = b.plan(body)
+    check(r["ok"], "PPPoE plan: %s" % r.get("error"))
+    dump = json.dumps(r)
+    check(pw not in dump and json.dumps(pw)[1:-1] not in dump and "S3cr" not in dump,
+          "PPPoE plan: the password appears nowhere in the plan response")
+    paths = {f["path"]: f for f in r["files"]}
+    for pth in (PPP.PEER, PPP.CHAP, PPP.PAP, T.CONF):
+        check(pth in paths, "PPPoE plan writes %s" % pth)
+    check(paths[PPP.CHAP]["mode"] == "0o600" and paths[PPP.PAP]["mode"] == "0o600", "secrets 0600 in the plan")
+    check("contents not shown" in r["diffs"][PPP.CHAP] and "contents not shown" in r["diffs"][PPP.PAP],
+          "secrets: diff hidden")
+    acts = [a for g in r["changes"] for a in g["actions"]]
+    check("systemctl enable --now --no-block ppp@tuxwall-wan.service" in acts, "pppd enabled: %r" % acts)
+    check(acts.index("netplan apply") < acts.index("systemctl enable --now --no-block ppp@tuxwall-wan.service"),
+          "netplan (port link-only) before pppd starts")
+    if "systemctl restart tuxwall-sqm" in acts or "systemctl restart --no-block tuxwall-sqm" in acts:
+        check("systemctl restart tuxwall-sqm" not in acts, "SQM restart does not wait for ppp0")
+    # apply in the sandbox, then check what was written
+    h0 = b.digest()
+    run = Runner()
+    code, out = A.apply(dict(body, plan_hash=r["plan_hash"]), root=b.root, runner=run, schedule=lambda *a: None)
+    check(code == 200, "PPPoE apply: %s %s" % (code, out.get("error")))
+    chap = b.read(PPP.CHAP)
+    check(chap.startswith(other) and PPP.secrets_user(chap) == "u@isp.example" and PPP.secrets_password(chap) == pw,
+          "chap-secrets: other lines kept, TuxWall's block holds the login")
+    for pth in PPP.SECRETS:
+        check(oct(os.stat(b.root + pth).st_mode & 0o777) == "0o600", "%s written 0600" % pth)
+    check(oct(os.stat(b.root + PPP.PEER).st_mode & 0o777) == "0o640", "peer file 0640")
+    peer = b.read(PPP.PEER)
+    check("nic-eth0" in peer and "ifname ppp0" in peer and pw not in peer, "peer: port eth0, ppp0, no password")
+    rec = b.read(T.CONF)
+    recj = json.loads(rec)
+    check(pw not in rec and "password" not in recj["wan"], "record: no password")
+    check(recj["wan"]["device"] == "ppp0" and recj["wan"]["port"] == "eth0" and recj["wan"]["user"] == "u@isp.example"
+          and recj["wan"]["mtu"] == 1492 and recj["wan"]["preset"] == "vdsl-pppoe", "record: %r" % recj["wan"])
+    np = T._yaml_load(b.read("/etc/netplan/50-cloud-init.yaml"))["network"]["ethernets"]
+    check(np["eth0"].get("dhcp4") is False and np["eth0"].get("dhcp6") is False and np["eth0"].get("accept-ra") is False
+          and np["eth0"].get("link-local") == [] and "ppp0" not in np, "netplan: eth0 link only, no ppp0 (%r)" % np)
+    ufw = b.read(T.UFW_USER[0])
+    check("-o ppp0" in ufw and "-o eth0" not in ufw, "ufw: LAN -> WAN now out of ppp0")
+    hist = [json.loads(l) for l in open(b.root + A.HISTORY)]
+    check(pw not in json.dumps(hist), "audit log: no password")
+    snaps = b.root + A.SNAP_DIR
+    check(all(pw not in open(os.path.join(d, f), errors="ignore").read()
+              for d, _, fs in os.walk(snaps) for f in fs), "snapshot: no new password (it holds the OLD files only)")
+    # rollback: every file back, pppd stopped (its undo first)
+    run2 = Runner()
+    pend = A._pending[out["id"]]
+    pend["runner"] = run2
+    code, out2 = A.rollback(out["id"])
+    check(code == 200 and b.digest() == h0, "PPPoE rollback: every file restored")
+    check(run2.calls and run2.calls[0] == "systemctl disable --now ppp@tuxwall-wan.service",
+          "PPPoE rollback: pppd stopped first (%r)" % run2.calls[:3])
+    check("netplan apply" in run2.calls, "PPPoE rollback: netplan re-applied (DHCP back on eth0)")
+    # apply + confirm, then: no new password -> the recorded one is kept; then back to DHCP
+    code, out = A.apply(dict(body, plan_hash=r["plan_hash"]), root=b.root, runner=Runner(), schedule=lambda *a: None)
+    A.confirm(out["id"], root=b.root)
+    t2 = json.loads(b.read(T.CONF))
+    t2["wan"]["mtu"] = 1480
+    r2 = b.plan({"topology": {k: t2[k] for k in ("wan", "lan", "opt", "vpn")}})
+    check(r2["ok"] and "pppd reconnects" in json.dumps(r2["changes"]), "MTU change without a password: %s" % r2.get("error"))
+    check(not any(f["path"] in PPP.SECRETS for f in r2["files"]), "MTU change: the secrets stay as they are")
+    t3 = json.loads(b.read(T.CONF))
+    t3["wan"] = {"device": "eth0", "mode": "dhcp", "user": "leftover", "mtu": 1492}
+    r3 = b.plan({"topology": {k: t3[k] for k in ("wan", "lan", "opt", "vpn")}})
+    check(r3["ok"], "PPPoE -> DHCP: %s" % r3.get("error"))
+    acts3 = [a for g in r3["changes"] for a in g["actions"]]
+    check("systemctl disable --now ppp@tuxwall-wan.service" in acts3, "PPPoE -> DHCP: pppd stopped")
+    code, out3 = A.apply(dict({"topology": {k: t3[k] for k in ("wan", "lan", "opt", "vpn")}}, plan_hash=r3["plan_hash"]),
+                         root=b.root, runner=Runner(), schedule=lambda *a: None)
+    check(code == 200, "PPPoE -> DHCP apply: %s" % out3.get("error"))
+    check(b.read(PPP.CHAP) == other and not os.path.exists(b.root + PPP.PEER), "PPPoE -> DHCP: block and peer file gone")
+    w3 = json.loads(b.read(T.CONF))["wan"]
+    check(w3 == {"device": "eth0", "mode": "dhcp", "preset": "vdsl-pppoe"} or
+          {k: v for k, v in w3.items() if k != "preset"} == {"device": "eth0", "mode": "dhcp"},
+          "PPPoE -> DHCP record: no login left (%r)" % w3)
+    np = T._yaml_load(b.read("/etc/netplan/50-cloud-init.yaml"))["network"]["ethernets"]
+    check(np["eth0"].get("dhcp4") is True and "accept-ra" not in np["eth0"] and "link-local" not in np["eth0"],
+          "PPPoE -> DHCP netplan: eth0 is a DHCP client again (%r)" % np["eth0"])
+    A.confirm(out3["id"], root=b.root)
+    # no password and none recorded -> refused
+    b2 = Box("2nic")
+    _fake_ppp(b2)
+    t = topo(b2)
+    t["wan"] = {"mode": "pppoe", "port": "eth0", "user": "u"}
+    r = b2.plan({"topology": t})
+    check(not r["ok"] and "password" in r.get("error", ""), "PPPoE without a password: %s" % r.get("error"))
+    b.close()
+    b2.close()
 
 
 def t_policy_edits():
@@ -785,7 +913,7 @@ def t_radvd_path():
 
 
 def main():
-    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_policy_edits, t_raw_wg,
+    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_pppoe, t_policy_edits, t_raw_wg,
              t_apply_sandbox, t_vlan_tab, t_radvd_path]
     if "--tools" in sys.argv:
         tests.append(t_tools)

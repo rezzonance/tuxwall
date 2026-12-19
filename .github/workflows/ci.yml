@@ -257,6 +257,9 @@ jobs:
       - name: SQM helper packaged, generic, --dry-run equals a real run (stubbed tc/ip in a temp dir)
         run: python3 tools/sqm_check.py
 
+      - name: PPPoE WAN (pppd files, write-only login secrets, wizard presets, ip-up hook; pure + stubbed)
+        run: python3 tools/pppoe_check.py
+
       - name: Graph back ends (vnstat parser + ranges, Security hits history, endpoints; sandboxed harness)
         # sanitised vnstat --json fixture; bucketing, rollover, bounds, persistence, corrupt files, log tails
         run: python3 tools/graphs_check.py

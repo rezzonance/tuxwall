@@ -81,6 +81,7 @@ CONFIG_PATHS=(
   "/etc/cron.d|etc/cron.d"
   "/etc/networkd-dispatcher|etc/networkd-dispatcher"
   "/etc/modules-load.d|etc/modules-load.d"
+  "/etc/ppp|etc/ppp"
   "/var/lib/tuxwall|var/lib/tuxwall"
   "/var/lib/kea|var/lib/kea"
 )

@@ -1973,6 +1973,9 @@ PY
     # systemd fails the whole namespace setup when any listed path is
     # missing (exit 226/NAMESPACE, restart loop) - create them first.
     mkdir -p /etc/cloudflared /etc/wireguard
+    # /etc/ppp (3.7.0, PPPoE WAN): in the drop-in as "-/etc/ppp"; created here so the
+    # dashboard can write pppd's files even when the ppp package arrives after it started
+    mkdir -p /etc/ppp/peers
     # API state dir: the first blocklist download renames
     # blocklists.json.tmp into it and died with ENOENT on fresh
     # installs when it did not exist yet.

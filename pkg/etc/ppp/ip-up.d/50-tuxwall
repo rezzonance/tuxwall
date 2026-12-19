@@ -1,0 +1,20 @@
+#!/bin/sh
+# TuxWall PPPoE WAN (3.7.0): the link to the ISP is up (pppd runs this as root for every
+# link; TuxWall's sets "linkname tuxwall-wan" in /etc/ppp/peers/tuxwall-wan).
+#
+# pppd - not systemd-networkd - creates ppp0, so networkd-dispatcher never reports it.
+# Run TuxWall's routable.d hooks with IFACE=ppp0 (each one only looks at $IFACE: WAN
+# address stamp, DDNS, Kea interfaces, IPv6 PD sync, router solicitation), then apply
+# CAKE again: ppp0 is a new interface on every connect, its qdiscs and the IFB are gone.
+[ "${LINKNAME:-}" = "tuxwall-wan" ] || exit 0
+IFACE="${PPP_IFACE:-${1:-}}"
+[ -n "$IFACE" ] || exit 0
+export IFACE
+for hook in /usr/lib/networkd-dispatcher/routable.d/50-tuxwall-*; do
+    [ -x "$hook" ] || continue
+    "$hook" >/dev/null 2>&1 || true
+done
+if [ -e /etc/tuxwall/sqm.conf ]; then
+    systemctl restart --no-block tuxwall-sqm.service >/dev/null 2>&1 || true
+fi
+exit 0

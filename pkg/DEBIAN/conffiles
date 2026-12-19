@@ -22,3 +22,4 @@
 /etc/systemd/system/tuxwall-setup@.service
 /etc/systemd/system/tuxwall-ddns.service
 /etc/systemd/system/tuxwall-ddns.timer
+/etc/ppp/ip-up.d/50-tuxwall

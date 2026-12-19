@@ -105,6 +105,7 @@ ITEMS = [
     {"arc": "etc/sysctl.d", "path": "/etc/sysctl.d", "label": "Kernel settings (sysctl.d)", "service": "sysctl --system"},
     {"arc": "etc/radvd.conf", "path": "/etc/radvd.conf", "label": "RA/NDP daemon (radvd)", "service": "radvd"},
     {"arc": "etc/wireguard", "path": "/etc/wireguard", "label": "WireGuard VPN", "service": "wg-quick@wg0"},
+    {"arc": "etc/ppp", "path": "/etc/ppp", "label": "PPPoE login (pppd)", "service": None},
     {"arc": "etc/cloudflared", "path": "/etc/cloudflared", "label": "cloudflared", "service": "cloudflared"},
     {"arc": "etc/tuxwall", "path": "/etc/tuxwall", "label": "TuxWall", "service": "tuxwall"},
     {"arc": "etc/crowdsec", "path": "/etc/crowdsec", "label": "CrowdSec", "service": "crowdsec",
@@ -1355,11 +1356,12 @@ STRICT_PREFIXES = (
     ("etc/ssh/", "changes SSH access"),
     ("etc/ufw/", "changes firewall settings"),
     ("etc/netplan/", "changes network interfaces (can cut the LAN on next apply)"),
+    ("etc/ppp/", "changes the PPPoE internet login (can cut the internet)"),
     ("etc/nftables.conf", "changes firewall settings"),
     ("etc/fstab", "changes mounts (a bad fstab can stop boot)"),
 )
 SECRET_DIRS = ("etc/tuxwall/", "etc/wireguard/", "etc/ssh/", "etc/letsencrypt/", "etc/cloudflared/",
-               "var/lib/tuxwall/")
+               "var/lib/tuxwall/", "etc/ppp/")
 SECRETISH_RE = re.compile(r"(?i)(key|token|secret|credential|password|passwd|private|auth\.json|llm\.json|\.pem$)")
 
 

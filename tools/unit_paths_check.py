@@ -147,7 +147,7 @@ BACKUP_DIR_ITEMS = {"/etc/netplan", "/etc/systemd/network", "/etc/kea", "/etc/un
                     "/etc/crowdsec", "/etc/apt/sources.list.d", "/usr/local/bin", "/usr/local/sbin",
                     "/var/www/html", "/etc/ssh", "/etc/letsencrypt", "/etc/suricata", "/etc/opencanaryd",
                     "/etc/chrony", "/etc/sudoers.d", "/etc/cron.d", "/etc/networkd-dispatcher",
-                    "/etc/modules-load.d", "/var/lib/tuxwall", "/var/lib/kea"}
+                    "/etc/modules-load.d", "/var/lib/tuxwall", "/var/lib/kea", "/etc/ppp"}
 
 # Deliberately NOT writable. A temp file directly in /etc (or /etc/systemd)
 # would need all of /etc writable; single-file binds also go stale when the
@@ -200,6 +200,9 @@ READ_ONLY = {
     "/etc/crontab", "/etc/cron.hourly", "/etc/cron.daily", "/etc/NetworkManager/dispatcher.d", "/etc/rc.local",
     "/etc/dhcp/dhclient-exit-hooks.d", "/usr/lib/networkd-dispatcher", "/usr/lib/systemd/system",
     "/usr/share/tuxwall/radvd/10-tuxwall.conf",  # the package's radvd drop-in, copied by the take-over
+    # pppoe.py (3.7.0): pppd, pppoe-discovery and the plugin dirs are only looked for / executed
+    "/usr/sbin/pppd", "/usr/sbin/pppoe-discovery", "/usr/lib/pppd", "/usr/lib/x86_64-linux-gnu/pppd",
+    "/usr/lib/aarch64-linux-gnu/pppd",
 }
 
 PASS = FAIL = 0

@@ -26,6 +26,7 @@ if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kea_conf  # noqa: E402
 import ipv6_pd  # noqa: E402
+import pppoe  # noqa: E402
 
 CONF = "/etc/tuxwall/interfaces.json"
 PROFILE = "/etc/tuxwall/install-profile.json"
@@ -422,13 +423,16 @@ def ensure():
 #   device   the LOGICAL WAN: the interface that carries the WAN address and the default
 #            route - NAT, ufw, CAKE, quarantine/tripwire and the honeypot act on it
 #            (e.g. enp5s0; enp5s0.7 for a tagged WAN; ppp0 for PPPoE)
-#   mode     "dhcp" | "static" (WAN_MODES); "pppoe" is reserved (WAN_MODES_LATER)
+#   mode     "dhcp" | "static" | "pppoe" (WAN_MODES)
+#   PPPoE:   device "ppp0" (pppoe.IFNAME), port = the Ethernet port the session runs on
+#            (link only, no address of its own), user = the login name (the password is only
+#            in pppd's 0600 secrets files, never here), mtu (pppoe.MTU_*)
+#   preset   the connection wizard's choice (pppoe.PRESET_IDS) - also sets sqm.conf LINK=
 #   parent + vlan   a VLAN-tagged WAN (as for OPT networks: device = parent.vlan) - reserved
-#   port     the Ethernet device a PPPoE session runs on (a port or parent.vlan) - reserved
 # Absent keys = a plain WAN (every router before 3.7.0). Reserved keys/modes are refused
-# by validate() until the renderers for them exist (3.7.0 steps 1-2).
-WAN_MODES = ("dhcp", "static")
-WAN_MODES_LATER = ("pppoe",)
+# by validate() until the renderers for them exist (3.7.0 step 2: tagged WAN, also for PPPoE).
+WAN_MODES = ("dhcp", "static", "pppoe")
+WAN_MODES_LATER = ()
 
 
 def wan():
@@ -533,11 +537,23 @@ def validate(topo=None):
     if w.get("mode") in WAN_MODES_LATER:
         errors.append("WAN: %s is not supported yet." % str(w["mode"]).upper())
     elif w.get("mode") not in (None,) + WAN_MODES:
-        errors.append("WAN mode must be dhcp or static.")
+        errors.append("WAN mode must be dhcp, static or pppoe.")
     if w.get("vlan") not in (None, "") or w.get("parent"):
         errors.append("WAN: a VLAN-tagged WAN is not supported yet.")
-    if w.get("port") and w.get("mode") not in WAN_MODES_LATER:
+    if w.get("port") and w.get("mode") != "pppoe":
         errors.append("WAN: 'port' is only used with PPPoE.")
+    if w.get("preset") not in (None, "") and w.get("preset") not in pppoe.PRESET_IDS:
+        errors.append("WAN: unknown connection type %r." % w["preset"])
+    if w.get("mode") == "pppoe":
+        if w.get("device") != pppoe.IFNAME:
+            errors.append("WAN: a PPPoE WAN is the interface %s." % pppoe.IFNAME)
+        if not re.match(r"^[A-Za-z0-9_-]{1,15}$", str(w.get("port") or "")):
+            errors.append("WAN: choose the Ethernet port the PPPoE line is plugged into.")
+        err = pppoe.check_user(w.get("user")) or pppoe.check_mtu(w.get("mtu", pppoe.MTU_DEFAULT))
+        if err:
+            errors.append("WAN: " + err)
+    elif w.get("user") or w.get("mtu") not in (None, ""):
+        errors.append("WAN: a PPPoE login and MTU are only used with PPPoE.")
     if w.get("mode") == "static":
         try:
             ipaddress.ip_interface(str(w.get("address") or ""))
@@ -562,8 +578,9 @@ def validate(topo=None):
             if d in devs:
                 errors.append("%s is assigned twice (%s and %s)." % (d, devs[d], rid))
             devs[d] = rid
-        if present and dev not in present and not e.get("vlan"):
-            warnings.append("%s (%s) does not exist on this machine." % (dev, rid))
+        phys = e.get("port") if rid == "wan" and e.get("mode") == "pppoe" else dev   # ppp0 appears when connected
+        if present and phys and phys not in present and not e.get("vlan"):
+            warnings.append("%s (%s) does not exist on this machine." % (phys, rid))
         vid = e.get("vlan")
         if vid is not None:
             if not (isinstance(vid, int) and 1 <= vid <= 4094):

@@ -12,6 +12,7 @@ plus `tools/stray_files_check.py --deb`.
 """
 import glob
 import os
+import re
 import subprocess
 import sys
 
@@ -123,6 +124,7 @@ REQUIRED = {
     "./etc/systemd/system/tuxwall-ddns.service": "-rw-r--r--",
     "./etc/systemd/system/tuxwall-ddns.timer": "-rw-r--r--",
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-ddns": "-rwxr-xr-x",
+    "./etc/ppp/ip-up.d/50-tuxwall": "-rwxr-xr-x",   # PPPoE WAN up: the WAN hooks with IFACE=ppp0 + SQM (3.7.0)
     # System > Alerts (3.4.2)
     "./var/www/html/includes/alert_history.py": None,
     "./var/www/html/includes/alert_types.py": None,
@@ -181,8 +183,11 @@ def main(argv):
     check(not hooks or "networkd-dispatcher" in rec.replace(",", " ").split(),
           "ships %d networkd-dispatcher hooks and Recommends: networkd-dispatcher" % len(hooks))
     inst = open(os.path.join(ROOT, "tuxwall-install.sh")).read()
-    check("networkd-dispatcher)" in inst.split("step_packages()", 1)[-1].split("}", 1)[0],
-          "the installer installs networkd-dispatcher (it skips Recommends)")
+    pk = re.sub(r"#[^\n]*", "", inst.split("step_packages()", 1)[-1].split("}", 1)[0]).replace("(", " ").replace(")", " ").split()
+    check("networkd-dispatcher" in pk, "the installer installs networkd-dispatcher (it skips Recommends)")
+    # PPPoE (3.7.0): pppd must be there BEFORE the WAN switches to PPPoE (no internet to fetch it after)
+    check("ppp" in rec.replace(",", " ").split() and "ppp" in pk,
+          "Recommends: ppp and the installer installs it (PPPoE WAN)")
     conff = subprocess.run(["dpkg-deb", "-f", argv[0], "Package"], capture_output=True, text=True).stdout.strip()
     check(conff == "tuxwall", "package name tuxwall")
     ctl = subprocess.run(["dpkg-deb", "-I", argv[0], "conffiles"], capture_output=True, text=True).stdout.split()

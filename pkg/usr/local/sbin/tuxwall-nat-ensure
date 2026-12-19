@@ -43,6 +43,25 @@ while [ -z "$WAN" ]; do
   sleep 1
 done
 
+# PPPoE (3.7.0): a ppp WAN carries less than 1500 bytes per packet (the PPPoE header).
+# Clamp the TCP MSS of forwarded connections leaving it to the route's MTU, so LAN hosts
+# are never sent segments that do not fit (sites that drop ICMP "fragmentation needed"
+# would otherwise hang). Only for ppp* WANs; IPv4 and IPv6; never fatal.
+mss_clamp() {
+  for ipt in iptables ip6tables; do
+    command -v "$ipt" >/dev/null 2>&1 || continue
+    "$ipt" -w 10 -t mangle -C FORWARD -o "$WAN" -p tcp --tcp-flags SYN,RST SYN \
+        -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null && continue
+    if "$ipt" -w 10 -t mangle -A FORWARD -o "$WAN" -p tcp --tcp-flags SYN,RST SYN \
+        -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
+      echo "tuxwall-nat-ensure: TCP MSS clamped to the path MTU on $WAN ($ipt)"
+    else
+      echo "tuxwall-nat-ensure: could not clamp the TCP MSS on $WAN ($ipt)" >&2
+    fi
+  done
+}
+case "$WAN" in ppp*) mss_clamp ;; esac
+
 # -w: wait for the xtables lock (ufw/fail2ban/the bouncer may hold it at boot)
 # instead of failing. A failed add exits 1 with the reason on stderr (journal),
 # so tuxwall-nat.service shows "failed" and service monitoring alerts - it

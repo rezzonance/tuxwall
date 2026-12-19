@@ -15,6 +15,7 @@ sandbox copy of /etc instead of the live files.
 import copy
 import difflib
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -26,6 +27,7 @@ import time
 
 import topology as T
 import ipv6_pd as V6
+import pppoe as PPP
 
 NETPLAN_MANAGED = "/etc/netplan/90-tuxwall.yaml"
 NETPLAN_VLANS = "/etc/netplan/99-tuxwall-vlans.yaml"
@@ -37,6 +39,7 @@ TAG = "tuxwall-policy:"
 
 STEPS = [
     ("netplan", "Network interfaces (netplan)"),
+    ("pppoe", "PPPoE login (pppd)"),
     ("ipv6", "IPv6 prefix delegation (systemd-networkd)"),
     ("kea", "DHCP server (Kea)"),
     ("radvd", "IPv6 router advertisements (radvd)"),
@@ -55,6 +58,7 @@ STEP_INDEX = {s: i for i, (s, _) in enumerate(STEPS)}
 # service actions run by assign_apply after the files are written
 ACTIONS = {
     "netplan": [["netplan", "apply"]],
+    "pppoe": [],          # enable / restart / disable come as extra_actions with their undo (r_pppoe)
     # networkd re-reads its drop-ins and reconfigures the links whose files changed;
     # the helper timer keeps the delegation state and the Unbound include in step
     "ipv6": [["networkctl", "reload"], ["systemctl", "enable", "--now", V6.TIMER]],
@@ -207,7 +211,7 @@ class Model(object):
 
     @property
     def wan_changed(self):
-        return self.changed("wan", "device", "mode", "address", "gateway")
+        return self.changed("wan", "device", "mode", "address", "gateway", "port", "user", "mtu")
 
     def subnet_moved(self, i):
         a, b = self.old.get(i), self.nw.get(i)
@@ -255,15 +259,18 @@ class Result(object):
         self.validators = []
         self.record = None
         self.lockout_cells = []
+        self.override = {}   # step -> commands instead of ACTIONS[step] (e.g. SQM without waiting for ppp0)
 
     def change(self, step, text):
         self.changes.append({"step": step, "text": text})
         self.steps.add(step)
 
-    def file(self, step, path, old, new, mode=0o644):
+    def file(self, step, path, old, new, mode=0o644, secret=False):
+        """secret: the contents never leave the server (no diff in the plan; the plan hash
+        covers them with a key that exists only in this process) - PPPoE login secrets."""
         if old == new:
             return False
-        self.files[path] = {"step": step, "old": old, "new": new, "mode": mode}
+        self.files[path] = {"step": step, "old": old, "new": new, "mode": mode, "secret": secret}
         self.steps.add(step)
         return True
 
@@ -413,6 +420,8 @@ def r_netplan(ctx, m, res):
                                                             m.nw[i]["ip"].with_prefixlen))
     if m.changed("wan", "mode", "address", "gateway"):
         res.change("netplan", "WAN becomes %s." % (
+            "a PPPoE port (%s: link only, no address of its own)" % wan_new.get("device")
+            if wan_new.get("mode") == "pppoe" else
             "a DHCP client" if wan_new.get("mode") != "static" else "static %s" % wan_new.get("address")))
     for i in m.added:
         if m.nw[i]["role"] != "vpn":
@@ -423,7 +432,21 @@ def r_netplan(ctx, m, res):
             res.change("netplan", "%s (%s) is unassigned; its addresses are removed." % (m.old[i]["name"], m.old[i]["device"]))
 
 
+PPPOE_PORT = {"dhcp4": False, "dhcp6": False, "accept-ra": False, "link-local": []}
+
+
 def _netplan_wan(cfg, old, new):
+    if new.get("mode") == "pppoe":
+        # the PPPoE port carries the session only: no address, no DHCP, no RA (ppp0 is pppd's)
+        for k in ("addresses", "routes", "nameservers", "dhcp4-overrides", "dhcp6-overrides", "gateway4", "gateway6"):
+            cfg.pop(k, None)
+        cfg.update(copy.deepcopy(PPPOE_PORT))
+        return
+    if old.get("mode") == "pppoe":
+        # back from PPPoE: the port's link-only keys go (netplan's defaults return)
+        for k in PPPOE_PORT:
+            if cfg.get(k) == PPPOE_PORT[k]:
+                cfg.pop(k)
     if new.get("mode") == "static":
         cfg["dhcp4"] = False
         addrs = [a for a in cfg.get("addresses") or [] if ":" in str(a)]
@@ -1692,6 +1715,7 @@ def _norm_topology(cur, want):
                 pass
             e["ra"] = v6["mode"] != "off"
     cw = cur.get("wan") or {}
+    _norm_wan(t["wan"], cw)
     if "ipv6_pd_hint" not in t["wan"] and "ipv6_pd_hint" in cw:
         t["wan"]["ipv6_pd_hint"] = cw["ipv6_pd_hint"]
     if "ipv6_pd_hint" in t["wan"]:
@@ -1702,6 +1726,106 @@ def _norm_topology(cur, want):
     # keep the stored policy; edits arrive separately
     t["policy"] = copy.deepcopy(cur.get("policy"))
     return t
+
+
+def _norm_wan(w, cw):
+    """The WAN entry as recorded. The PPPoE password is never part of it (it goes only into
+    pppd's 0600 secrets files - r_pppoe reads it from the request body). A PPPoE WAN is ppp0;
+    an editor that omits the PPPoE fields keeps the recorded ones; leaving PPPoE drops them."""
+    w.pop("password", None)
+    if w.get("preset") in (None, "") and cw.get("preset") and "preset" not in w:
+        w["preset"] = cw["preset"]
+    if w.get("preset") in ("",):
+        w.pop("preset")
+    if w.get("mode") == "pppoe":
+        w["device"] = PPP.IFNAME
+        same = cw.get("mode") == "pppoe"
+        for k in ("port", "user", "mtu"):
+            if w.get(k) in (None, "") and same and cw.get(k) not in (None, ""):
+                w[k] = cw[k]
+        if w.get("mtu") in (None, ""):
+            w["mtu"] = PPP.MTU_DEFAULT
+        try:
+            w["mtu"] = int(w["mtu"])
+        except (TypeError, ValueError):
+            pass
+        for k in ("address", "gateway"):
+            w.pop(k, None)
+    else:
+        for k in ("port", "user", "mtu"):
+            w.pop(k, None)
+
+
+def _phys(t):
+    """The topology as the links see it: a PPPoE WAN is its Ethernet port (netplan configures
+    the port, link only; IPv6 and Suricata stay on it). ppp0 itself is pppd's."""
+    t = copy.deepcopy(t or {})
+    w = t.get("wan") or {}
+    if w.get("mode") == "pppoe" and w.get("port"):
+        w["device"] = w["port"]
+    return t
+
+
+def r_pppoe(ctx, m, res, body):
+    """pppd's peer file and secrets (TuxWall's block only) + starting/stopping its unit, each
+    with its undo for the confirm timeout. The password comes from the request (write-only);
+    without one the recorded login keeps its password."""
+    nw, ow = m.new.get("wan") or {}, m.cur.get("wan") or {}
+    on, was = nw.get("mode") == "pppoe", ow.get("mode") == "pppoe"
+    if not on and not was:
+        return
+    peer_old = ctx.read(PPP.PEER) or None
+    sec_old = {p: (ctx.read(p) or None) for p in PPP.SECRETS}
+    if not on:
+        res.file("pppoe", PPP.PEER, peer_old, None, 0o640)
+        for path, old in sec_old.items():
+            if old is not None:
+                res.file("pppoe", path, old, PPP.strip_block(old), 0o600, secret=True)
+        res.extra_actions.append({"step": "pppoe", "cmd": ["systemctl", "disable", "--now", PPP.UNIT],
+                                  "undo": ["systemctl", "enable", "--now", "--no-block", PPP.UNIT]})
+        res.change("pppoe", "PPPoE is switched off: pppd stops and TuxWall's login is removed from pppd's secrets.")
+        return
+    if not PPP.available(ctx.root):
+        res.errors.append("PPPoE needs the ppp package. Install it while this connection still works: "
+                          "sudo apt install ppp")
+        return
+    wb = ((body.get("topology") or {}).get("wan") or {}) if isinstance(body, dict) else {}
+    pw = wb.get("password") if isinstance(wb.get("password"), str) and wb.get("password") else ""
+    if not pw:
+        pw = next((PPP.secrets_password(t) for t in sec_old.values() if t and PPP.secrets_user(t)), "")
+    if not pw:
+        res.errors.append("WAN: Enter the PPPoE password from your ISP.")
+        return
+    err = PPP.check_password(pw)
+    if err:
+        res.errors.append("WAN: " + err)
+        return
+    try:
+        peer = PPP.render_peer(nw["port"], nw["user"], nw.get("mtu", PPP.MTU_DEFAULT), ipv6=False)
+        secrets = {p: PPP.render_secrets(t or "", nw["user"], pw) for p, t in sec_old.items()}
+    except ValueError as e:
+        res.errors.append("WAN: %s" % e)
+        return
+    changed = res.file("pppoe", PPP.PEER, peer_old, peer, 0o640)
+    for path, new in secrets.items():
+        changed = res.file("pppoe", path, sec_old[path], new, 0o600, secret=True) or changed
+    if not was:
+        res.extra_actions.append({"step": "pppoe", "cmd": ["systemctl", "enable", "--now", "--no-block", PPP.UNIT],
+                                  "undo": ["systemctl", "disable", "--now", PPP.UNIT]})
+        res.change("pppoe", "TuxWall logs in to the ISP over PPPoE on %s as %s (MTU %s); the WAN becomes %s." % (
+            nw["port"], nw["user"], nw.get("mtu"), PPP.IFNAME))
+        res.warn("Until the PPPoE login succeeds there is no internet. If the ISP refuses the login or does not "
+                 "answer (wrong VLAN, cable), do not confirm: everything is rolled back automatically.")
+    elif changed or m.changed("wan", "port"):
+        res.extra_actions.append({"step": "pppoe", "cmd": ["systemctl", "restart", "--no-block", PPP.UNIT],
+                                  "undo": ["systemctl", "restart", "--no-block", PPP.UNIT]})
+        res.change("pppoe", "pppd reconnects with the new PPPoE settings (a short internet outage).")
+    if not was and any(v.get("mode") == "pd" for v in (m.v6_new or {}).values()):
+        res.warn("IPv6 over PPPoE is not set up by TuxWall yet: the line runs IPv4 only for now "
+                 "(the LAN keeps its IPv6 settings; delegated addresses lapse until IPv6 over PPPoE arrives).")
+    # CAKE: ppp0 appears only after the login - restart SQM without waiting for it; pppd's
+    # ip-up hook (/etc/ppp/ip-up.d/50-tuxwall) applies it again once ppp0 is up
+    res.override["sqm"] = [["systemctl", "restart", "--no-block", "tuxwall-sqm"]]
 
 
 def build(body, session_ip="", ctx=None):
@@ -1735,15 +1859,20 @@ def build(body, session_ip="", ctx=None):
     res.model = m
     if not res.validation["ok"]:
         return res
-    r_netplan(ctx, m, res)
-    r_ipv6(ctx, m, res)
+    # the links' view: a PPPoE WAN is its port for netplan, IPv6 and Suricata (ppp0 is pppd's)
+    mp = Model(_phys(cur), _phys(new))
+    mp.v6_old, mp.v6_new = m.v6_old, m.v6_new
+    r_netplan(ctx, mp, res)
+    r_pppoe(ctx, m, res, body)
+    r_ipv6(ctx, mp, res)
+    m.v6_lan_if = mp.v6_lan_if     # r_radvd reads what r_ipv6 found (the LAN side is the same in both views)
     r_kea(ctx, m, res)
     r_radvd(ctx, m, res)
     r_unbound(ctx, m, res)
     r_ufw(ctx, m, res, body)
     r_nat(ctx, m, res)
     r_avahi(ctx, m, res)
-    r_suricata(ctx, m, res)
+    r_suricata(ctx, mp, res)
     r_sqm(ctx, m, res)
     r_honeypot(ctx, m, res)
     r_vlan_notes(ctx, m, res)
@@ -1815,12 +1944,17 @@ def _ordered(res):
     return sorted(res.files.items(), key=lambda kv: (STEP_INDEX[kv[1]["step"]], kv[0]))
 
 
+_SECRET_KEY = os.urandom(32)   # per process: a plan hash says nothing about a secret file's contents
+
+
 def plan_hash(res):
     h = hashlib.sha256()
     for path, f in _ordered(res):
         txt = f["new"] or ""
         if path == T.CONF:  # its "generated" timestamp is not part of the plan
             txt = re.sub(r'"generated":\s*\{[^}]*\}', "", txt)
+        if f.get("secret"):
+            txt = hmac.new(_SECRET_KEY, txt.encode(), hashlib.sha256).hexdigest()
         h.update(path.encode() + b"\0" + txt.encode() + b"\0")
     for a in res.extra_actions:
         h.update(json.dumps(a["cmd"]).encode())
@@ -1834,7 +1968,7 @@ def actions(res):
         if step not in res.steps:
             continue
         out += [{"step": step, "cmd": a["cmd"], "undo": a.get("undo")} for a in res.extra_actions if a["step"] == step]
-        out += [{"step": step, "cmd": c} for c in ACTIONS[step]]
+        out += [{"step": step, "cmd": c} for c in res.override.get(step, ACTIONS[step])]
     return out
 
 
@@ -1859,6 +1993,8 @@ def plan(body, session_ip="", ctx=None):
     files, diffs = [], {}
     for path, f in _ordered(res):
         d = _udiff(path, f["old"], f["new"])
+        if f.get("secret"):
+            d = "(%s: contents not shown - they hold the PPPoE login)\n" % path
         diffs[path] = d
         files.append({"path": path, "step": f["step"], "title": STEP_TITLE[f["step"]],
                       "action": "create" if f["old"] is None else "delete" if f["new"] is None else "modify",
