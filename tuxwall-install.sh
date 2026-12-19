@@ -405,13 +405,16 @@ pppoe_why_password() {
     return 0
 }
 pppoe_why_mtu() {
-    [[ $1 =~ ^[0-9]{4}$ ]] && (( $1 >= 1280 && $1 <= 1500 )) || { echo "1280-1500 (usually 1492)"; return 1; }
+    if [[ $1 =~ ^[0-9]{4}$ ]] && (( $1 >= 1280 && $1 <= 1500 )); then return 0; fi
+    echo "1280-1500 (usually 1492)"
+    return 1
 }
 # tuxwall-setup already logged in on this port as this user (its peer file + the unit enabled):
 # keep that login, no password needed.
 pppoe_login_in_place() {
     [[ -r $PPP_PEER ]] || return 1
-    grep -qx "nic-$1" "$PPP_PEER" && grep -qx "user \"$2\"" "$PPP_PEER" || return 1
+    grep -qx "nic-$1" "$PPP_PEER" || return 1
+    grep -qx "user \"$2\"" "$PPP_PEER" || return 1
     systemctl is-enabled --quiet "$PPP_UNIT" 2>/dev/null
 }
 iface_exists()   { [[ -e "/sys/class/net/$1" ]]; }
@@ -781,7 +784,7 @@ gather_config() {
                 menu c "WAN addressing ($WAN has no address yet)" 1 \
                     "DHCP from the ISP|let TuxWall configure $WAN for DHCP v4 + v6" \
                     "PPPoE login|DSL / fibre modem in bridge mode (user + password from the ISP)"
-                [[ $c == 1 ]] && WAN_MODE=dhcp || WAN_MODE=pppoe
+                if [[ $c == 1 ]]; then WAN_MODE=dhcp; else WAN_MODE=pppoe; fi
             fi
         fi
         if [[ $WAN_MODE == dhcp ]] && iface_wireless "$WAN"; then

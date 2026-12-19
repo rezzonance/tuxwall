@@ -360,11 +360,15 @@ pppoe_why_password() {
     return 0
 }
 pppoe_why_mtu() {
-    [[ $1 =~ ^[0-9]{4}$ ]] && (( $1 >= 1280 && $1 <= 1500 )) || { echo "PPPOE_MTU must be 1280-1500 (usually 1492)"; return 1; }
+    if [[ $1 =~ ^[0-9]{4}$ ]] && (( $1 >= 1280 && $1 <= 1500 )); then return 0; fi
+    echo "PPPOE_MTU must be 1280-1500 (usually 1492)"
+    return 1
 }
 pppoe_check_login() {
     [[ -n $PPPOE_MTU ]] || PPPOE_MTU=1492
-    pppoe_why_user "$PPPOE_USER" && pppoe_why_password "$PPPOE_PASSWORD" && pppoe_why_mtu "$PPPOE_MTU" || return 1
+    pppoe_why_user "$PPPOE_USER" || return 1
+    pppoe_why_password "$PPPOE_PASSWORD" || return 1
+    pppoe_why_mtu "$PPPOE_MTU" || return 1
     case "$WAN_PRESET" in ""|fibre-pppoe|vdsl-pppoe|adsl-pppoe|custom) ;; *) echo "WAN_PRESET for PPPoE: fibre-pppoe, vdsl-pppoe, adsl-pppoe or custom"; return 1 ;; esac
     return 0
 }
@@ -374,6 +378,7 @@ ppp_install_bundle() {   # offline: the bundled packages not installed yet -> 0 
     for d in "$PPP_BUNDLE"/*.deb; do
         [[ -e $d ]] || continue
         p="$(dpkg-deb -f "$d" Package 2>/dev/null)" || continue
+        # shellcheck disable=SC2016  # ${Status} is dpkg-query's field, not a shell expansion
         [[ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" == "install ok installed" ]] && continue
         todo+=("$d")
     done
