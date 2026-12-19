@@ -341,6 +341,11 @@ def t_validation():
         (lambda t: t["lan"].update(device=""), "No LAN"),
         (lambda t: t["lan"].update(address="127.0.0.2/8"), "reserved"),
         (lambda t: t["wan"].update(mode="static", address="nonsense"), "static WAN"),
+        # 3.7.0 step 0: the reserved WAN keys/modes are refused until their renderers exist
+        (lambda t: t["wan"].update(mode="pppoe", port="eth0"), "PPPOE is not supported yet"),
+        (lambda t: t["wan"].update(mode="bogus"), "must be dhcp or static"),
+        (lambda t: t["wan"].update(parent="eth0", vlan=7), "VLAN-tagged WAN is not supported yet"),
+        (lambda t: t["wan"].update(port="eth9"), "only used with PPPoE"),
     ]
     for fn, word in cases:
         t = topo(b)
@@ -352,6 +357,23 @@ def t_validation():
     r = b.plan({"policy": {"wan": {"lan": "allow"}}})
     check(not r["ok"] and "Port forwarding" in r.get("error", ""), "validation: WAN allow")
     b.close()
+
+
+def t_wan_schema():
+    """3.7.0 step 0: wan_port() / role_of() know the PPPoE port; a port equal to the device or
+    used by another role; no reserved key = exactly the old answers."""
+    t = {"wan": {"device": "eth0", "mode": "dhcp"}, "lan": {"device": "eth1"}, "opt": [], "vpn": []}
+    check(T.wan_port(t) == "eth0" and T.role_of("eth0", t) == "wan" and T.role_of("eth9", t) == "",
+          "plain WAN: wan_port == device, role_of unchanged")
+    t["wan"].update(device="ppp0", mode="pppoe", port="eth0")
+    check(T.wan_port(t) == "eth0" and T.role_of("eth0", t) == "wan" and T.role_of("ppp0", t) == "wan",
+          "PPPoE record: wan_port is the Ethernet port; both are the WAN")
+    t["lan"]["device"] = "eth0"
+    errs = T.validate(t)["errors"]
+    check(any("eth0 is assigned twice (wan and lan)" in e for e in errs), "port used by the LAN: assigned twice %r" % errs)
+    t = {"wan": {"device": "eth0", "mode": "dhcp", "port": "eth0"}, "lan": {"device": "eth1"}, "opt": [], "vpn": []}
+    check(not any("assigned twice" in e for e in T.validate(t)["errors"]), "port == device is not 'assigned twice'")
+    check(T.WAN_MODES == ("dhcp", "static") and "pppoe" in T.WAN_MODES_LATER, "modes: dhcp/static now, pppoe reserved")
 
 
 def t_policy_edits():
@@ -763,7 +785,7 @@ def t_radvd_path():
 
 
 def main():
-    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_policy_edits, t_raw_wg,
+    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_policy_edits, t_raw_wg,
              t_apply_sandbox, t_vlan_tab, t_radvd_path]
     if "--tools" in sys.argv:
         tests.append(t_tools)

@@ -418,8 +418,30 @@ def ensure():
 
 # ---------------------------------------------------------------- accessors
 
+# The WAN entry of interfaces.json:
+#   device   the LOGICAL WAN: the interface that carries the WAN address and the default
+#            route - NAT, ufw, CAKE, quarantine/tripwire and the honeypot act on it
+#            (e.g. enp5s0; enp5s0.7 for a tagged WAN; ppp0 for PPPoE)
+#   mode     "dhcp" | "static" (WAN_MODES); "pppoe" is reserved (WAN_MODES_LATER)
+#   parent + vlan   a VLAN-tagged WAN (as for OPT networks: device = parent.vlan) - reserved
+#   port     the Ethernet device a PPPoE session runs on (a port or parent.vlan) - reserved
+# Absent keys = a plain WAN (every router before 3.7.0). Reserved keys/modes are refused
+# by validate() until the renderers for them exist (3.7.0 steps 1-2).
+WAN_MODES = ("dhcp", "static")
+WAN_MODES_LATER = ("pppoe",)
+
+
 def wan():
     return load().get("wan") or {}
+
+
+def wan_port(topo=None):
+    """The WAN's physical side (carrier, cable): "port" for PPPoE, else the WAN device itself
+    ('' without a record, like wan_device())."""
+    if topo is None and not has_file():
+        return ""
+    w = (topo or load()).get("wan") or {}
+    return str(w.get("port") or w.get("device") or "")
 
 
 def wan_device():
@@ -481,7 +503,8 @@ def role_of(dev, topo=None):
     t = topo or load()
     if not dev:
         return ""
-    if (t.get("wan") or {}).get("device") == dev:
+    w = t.get("wan") or {}
+    if dev in (w.get("device"), w.get("port")):
         return "wan"
     if (t.get("lan") or {}).get("device") == dev:
         return "lan"
@@ -507,8 +530,14 @@ def validate(topo=None):
     if not (t.get("lan") or {}).get("device"):
         errors.append("No LAN interface assigned.")
     w = t.get("wan") or {}
-    if w.get("mode") not in (None, "dhcp", "static"):
+    if w.get("mode") in WAN_MODES_LATER:
+        errors.append("WAN: %s is not supported yet." % str(w["mode"]).upper())
+    elif w.get("mode") not in (None,) + WAN_MODES:
         errors.append("WAN mode must be dhcp or static.")
+    if w.get("vlan") not in (None, "") or w.get("parent"):
+        errors.append("WAN: a VLAN-tagged WAN is not supported yet.")
+    if w.get("port") and w.get("mode") not in WAN_MODES_LATER:
+        errors.append("WAN: 'port' is only used with PPPoE.")
     if w.get("mode") == "static":
         try:
             ipaddress.ip_interface(str(w.get("address") or ""))
@@ -527,9 +556,12 @@ def validate(topo=None):
         dev = e.get("device")
         if not dev:
             continue
-        if dev in devs:
-            errors.append("%s is assigned twice (%s and %s)." % (dev, devs[dev], rid))
-        devs[dev] = rid
+        for d in dict.fromkeys((dev, e.get("port")) if rid == "wan" else (dev,)):
+            if not d:
+                continue
+            if d in devs:
+                errors.append("%s is assigned twice (%s and %s)." % (d, devs[d], rid))
+            devs[d] = rid
         if present and dev not in present and not e.get("vlan"):
             warnings.append("%s (%s) does not exist on this machine." % (dev, rid))
         vid = e.get("vlan")
