@@ -23,6 +23,7 @@ GET /api/security (viewers too); the feed from the real SecurityMonitor
 toolbar (switch replaces "Ban top 25").
 """
 import ipaddress
+import datetime
 import json
 import os
 import subprocess
@@ -339,8 +340,11 @@ def t_feed_from_monitor():
     AB.time = REAL_TIME
     AB._AB = new_ab(enabled=False, threshold=10)
     log = os.path.join(S, "ufw.log")
-    lines = [line("192.0.2.31", 100 + j).replace("2026-12-17T10:00:00", "2026-12-17T10:00:%02d" % j) for j in range(10)]
-    lines += [line("2001:db8:9::1", 200 + j).replace("2026-12-17T10:00:00", "2026-12-17T10:01:%02d" % j) for j in range(10)]
+    # log times just before now: the auto-ban counts the last 24 h (fixed dates expired a day after they were written)
+    t0 = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=10)
+    stamp = lambda m, sec: (t0 + datetime.timedelta(minutes=m, seconds=sec)).strftime("%Y-%m-%dT%H:%M:%S")
+    lines = [line("192.0.2.31", 100 + j).replace("2026-12-17T10:00:00", stamp(0, j)) for j in range(10)]
+    lines += [line("2001:db8:9::1", 200 + j).replace("2026-12-17T10:00:00", stamp(1, j)) for j in range(10)]
     with open(log, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     A.UFW_LOG = log
