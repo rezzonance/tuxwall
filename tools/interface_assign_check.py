@@ -456,6 +456,10 @@ def t_pppoe():
     b = Box("2nic")
     os.makedirs(b.root + "/etc/systemd/system", exist_ok=True)
     open(b.root + "/etc/systemd/system/opencanary.service", "w").write("[Service]\n")
+    wo = b.root + P.WAIT_ONLINE_DROPIN
+    os.makedirs(os.path.dirname(wo), exist_ok=True)
+    wo_dhcp = "[Service]\nExecStart=\nExecStart=/lib/systemd/systemd-networkd-wait-online --any -o routable -i eth0\n"
+    open(wo, "w").write(wo_dhcp)
     pw = 'S3cr"et\\pw #x'
     other = "# Secrets for authentication using CHAP\n\"bob\" * \"bobpw\" *\n"
     os.makedirs(b.root + "/etc/ppp/peers", exist_ok=True)
@@ -510,6 +514,8 @@ def t_pppoe():
           and np["eth0"].get("link-local") == [] and "ppp0" not in np, "netplan: eth0 link only, no ppp0 (%r)" % np)
     ufw = b.read(T.UFW_USER[0])
     check("-o ppp0" in ufw and "-o eth0" not in ufw, "ufw: LAN -> WAN now out of ppp0")
+    check(b.read(P.WAIT_ONLINE_DROPIN) == wo_dhcp.replace("--any -o routable -i eth0", "--any -i eth0:carrier"),
+          "wait-online: waits for the PPPoE port's carrier (ppp0 is not networkd's): %r" % b.read(P.WAIT_ONLINE_DROPIN))
     sq = b.read("/etc/tuxwall/sqm.conf").splitlines()
     check("WAN=ppp0" in sq and "LINK=pppoe-ptm" in sq and "UP_RATE=100mbit" in sq,
           "sqm.conf: shapes ppp0 with the VDSL preset's framing, rate kept (%r)" % sq)

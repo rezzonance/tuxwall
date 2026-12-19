@@ -1251,6 +1251,31 @@ def r_nat(ctx, m, res):
         res.steps.add("nat")
 
 
+WAIT_ONLINE_DROPIN = "/etc/systemd/system/systemd-networkd-wait-online.service.d/tuxwall.conf"
+_WAIT_ONLINE_RE = re.compile(r"^ExecStart=(\S*systemd-networkd-wait-online)\b.*$", re.M)
+
+
+def r_wait_online(ctx, m, res):
+    """The installer's wait-online override (step_dns) names the WAN. pppd's ppp0 is not
+    networkd's: a PPPoE WAN waits for its port's carrier only, any other WAN for its device to
+    be routable (as the installer writes it) - else every boot waits out the timeout."""
+    t = ctx.read(WAIT_ONLINE_DROPIN)
+    if not t or not _WAIT_ONLINE_RE.search(t):
+        return
+    w = m.nw.get("wan") or {}
+    if w.get("mode") == "pppoe" and w.get("port"):
+        args = "--any -i %s:carrier" % w["port"]
+    elif w.get("device"):
+        args = "--any -o routable -i %s" % w["device"]
+    else:
+        return
+    nt = _WAIT_ONLINE_RE.sub(lambda mo: "ExecStart=%s %s" % (mo.group(1), args), t, count=1)
+    if res.file("nat", WAIT_ONLINE_DROPIN, t, nt):
+        res.change("nat", "Boot waits for the WAN link (%s) before network-online." % (
+            w["port"] if w.get("mode") == "pppoe" else w["device"]))
+        res.steps.add("nat")
+
+
 def _text_step(ctx, res, step, path, fn, msg):
     t = ctx.read(path)
     if not t:
@@ -1910,6 +1935,7 @@ def build(body, session_ip="", ctx=None):
     r_unbound(ctx, m, res)
     r_ufw(ctx, m, res, body)
     r_nat(ctx, m, res)
+    r_wait_online(ctx, m, res)
     r_avahi(ctx, m, res)
     r_suricata(ctx, mp, res)
     r_sqm(ctx, m, res)
