@@ -38,6 +38,13 @@ def bind(version, latency_target, latency_monitor, detect_wan_iface, bandwidth_m
 SQM_CONF = "/etc/tuxwall/sqm.conf"
 SQM_SCRIPT = "/usr/local/sbin/tuxwall-sqm.sh"
 SQM_DEFAULTS = {"wan": "", "ifb": "ifb4wan", "up_mbit": 285, "down_mbit": 1850}
+# The line's framing for CAKE (sqm.conf LINK=, 3.7.0): "" = tuxwall-sqm.sh's default
+# "overhead 18 mpu 64" (DOCSIS cable, the only value before 3.7.0); one of CAKE's link
+# keywords (tc-cake(8)); or "custom" with OVERHEAD= (-64..256) and MPU= (0..256).
+# Must match the case list in tuxwall-sqm.sh (tools/sqm_check.py compares them).
+SQM_LINK_TYPES = ("docsis", "ethernet", "bridged-ptm", "pppoe-ptm", "pppoe-vcmux", "pppoe-llcsnap",
+                  "bridged-vcmux", "bridged-llcsnap", "pppoa-vcmux", "pppoa-llc", "ipoa-vcmux",
+                  "ipoa-llcsnap", "conservative", "raw", "custom")
 
 
 # The guided test runs on the built-in engine (Cloudflare's speed test
@@ -160,6 +167,13 @@ def load_sqm_conf():
                     if m:
                         key = "up_mbit" if k.startswith("up") else "down_mbit"
                         conf[key] = max(1, min(10000, int(m.group(1))))
+                elif k == "link":
+                    if v in SQM_LINK_TYPES:
+                        conf["link"] = v
+                elif k in ("overhead", "mpu"):
+                    lo = -64 if k == "overhead" else 0
+                    if re.match(r"^-?\d{1,3}$", v) and lo <= int(v) <= 256:
+                        conf[k] = int(v)
     except OSError:
         pass
     return conf
@@ -173,6 +187,13 @@ def save_sqm_conf(conf):
         f.write("WAN=%s\n" % (conf.get("wan") or ""))    # the pin as loaded (or given), never a detected WAN
         f.write("UP_RATE=%dmbit\n" % int(conf["up_mbit"]))
         f.write("DOWN_RATE=%dmbit\n" % int(conf["down_mbit"]))
+        # the line's framing: written only when set (a file without it stays as it was)
+        if conf.get("link") in SQM_LINK_TYPES:
+            f.write("LINK=%s\n" % conf["link"])
+            if conf["link"] == "custom":
+                for k in ("overhead", "mpu"):
+                    if isinstance(conf.get(k), int) and not isinstance(conf.get(k), bool):
+                        f.write("%s=%d\n" % (k.upper(), conf[k]))
     os.replace(tmp, SQM_CONF)
     os.chmod(SQM_CONF, 0o644)
 

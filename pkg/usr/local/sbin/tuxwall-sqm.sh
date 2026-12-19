@@ -6,7 +6,8 @@
 # Shipped in the package since 3.3.5 (before: tuxwall-install.sh only, so
 # apt installs had no script and the dashboard said "SQM script missing").
 # Every per-box value comes from config, never from this file:
-#   /etc/tuxwall/sqm.conf        WAN=, UP_RATE=, DOWN_RATE= (Bandwidth > Traffic Shaping)
+#   /etc/tuxwall/sqm.conf        WAN=, UP_RATE=, DOWN_RATE= (Bandwidth > Traffic Shaping),
+#                                LINK= / OVERHEAD= / MPU= (the line's framing, see below)
 #   /etc/tuxwall/interfaces.json the WAN role, when sqm.conf names no WAN
 #
 # Usage: tuxwall-sqm.sh [--dry-run]
@@ -69,6 +70,30 @@ if [ -z "$WAN" ]; then
     exit 1
 fi
 
+# The line's framing (3.7.0). CAKE must know the per-packet overhead of the link
+# that is the real bottleneck, or it shapes a little too fast (bloat returns):
+#   LINK=            unset/empty: "overhead 18 mpu 64" (DOCSIS cable - what every
+#                    TuxWall used before 3.7.0; the command stays byte-identical)
+#   LINK=<keyword>   one of CAKE's own link keywords below (tc-cake(8))
+#   LINK=custom      OVERHEAD=<-64..256> MPU=<0..256> from sqm.conf
+# Anything else falls back to the default with a warning (never a broken tc call).
+OH_ARGS=(overhead 18 mpu 64)
+case "${LINK:-}" in
+    "") ;;
+    docsis|ethernet|bridged-ptm|pppoe-ptm|pppoe-vcmux|pppoe-llcsnap|bridged-vcmux|bridged-llcsnap|\
+    pppoa-vcmux|pppoa-llc|ipoa-vcmux|ipoa-llcsnap|conservative|raw)
+        OH_ARGS=("$LINK") ;;
+    custom)
+        if [[ "${OVERHEAD:-}" =~ ^-?[0-9]{1,3}$ ]] && (( OVERHEAD >= -64 && OVERHEAD <= 256 )) &&
+           [[ "${MPU:-0}" =~ ^[0-9]{1,3}$ ]] && (( ${MPU:-0} <= 256 )); then
+            OH_ARGS=(overhead "$OVERHEAD" mpu "${MPU:-0}")
+        else
+            echo "warning: LINK=custom needs OVERHEAD=-64..256 and MPU=0..256 in $SQM_CONF - using overhead 18 mpu 64"
+        fi ;;
+    *)
+        echo "warning: unknown LINK=${LINK} in $SQM_CONF - using overhead 18 mpu 64" ;;
+esac
+
 # Wait up to 30s for the WAN port (reboot ordering)
 n=0
 while ! ip link show "$WAN" >/dev/null 2>&1; do
@@ -90,10 +115,10 @@ run ip link del "$IFB" 2>/dev/null || true
 # dual-srchost = fair split between LAN hosts while contending
 # ack-filter   = reclaim upload wasted on TCP ACK floods (asymmetric links)
 # nat          = see through NAT so fairness applies per real host
-# overhead/mpu = DOCSIS framing compensation
+# overhead/mpu = the line's framing (OH_ARGS above; DOCSIS by default)
 run tc qdisc replace dev "$WAN" root cake \
     bandwidth "$UP_RATE" diffserv3 nat dual-srchost ack-filter \
-    overhead 18 mpu 64
+    "${OH_ARGS[@]}"
 
 # --- Phase 2: download ---
 # Can't queue what already arrived, so redirect ingress to a virtual IFB
@@ -105,7 +130,7 @@ run tc qdisc add dev "$WAN" handle ffff: ingress
 run tc filter add dev "$WAN" parent ffff: matchall action mirred egress redirect dev "$IFB"
 run tc qdisc replace dev "$IFB" root cake \
     bandwidth "$DOWN_RATE" diffserv3 nat dual-dsthost \
-    overhead 18 mpu 64
+    "${OH_ARGS[@]}"
 
 if [ "$DRY_RUN" = 1 ]; then
     echo "SQM dry run: up=$UP_RATE down=$DOWN_RATE on $WAN (+$IFB) - nothing changed"

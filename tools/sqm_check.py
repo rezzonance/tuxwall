@@ -33,21 +33,22 @@ def check(cond, msg):
         print("FAIL:", msg)
 
 
-def expected(wan, up, down, ifb="ifb4wan"):
-    """The command sequence of the 3.3.4-era script (live router reference)."""
+def expected(wan, up, down, ifb="ifb4wan", oh="overhead 18 mpu 64"):
+    """The command sequence of the 3.3.4-era script (live router reference); oh = the
+    framing words (3.7.0 LINK=; the default is the pre-3.7.0 DOCSIS value)."""
     return [
         "tc qdisc del dev {} root".format(wan),
         "tc qdisc del dev {} ingress".format(wan),
         "ip link del {}".format(ifb),
         "tc qdisc replace dev {} root cake bandwidth {} diffserv3 nat dual-srchost ack-filter "
-        "overhead 18 mpu 64".format(wan, up),
+        "{}".format(wan, up, oh),
         "modprobe ifb",
         "ip link add name {} type ifb".format(ifb),
         "ip link set {} up".format(ifb),
         "tc qdisc add dev {} handle ffff: ingress".format(wan),
         "tc filter add dev {} parent ffff: matchall action mirred egress redirect dev {}".format(wan, ifb),
         "tc qdisc replace dev {} root cake bandwidth {} diffserv3 nat dual-dsthost "
-        "overhead 18 mpu 64".format(ifb, down),
+        "{}".format(ifb, down, oh),
     ]
 
 
@@ -163,6 +164,84 @@ def t_conf_roundtrip():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def t_link():
+    """3.7.0 LINK= (the line's framing): the script's keyword list == sqm.SQM_LINK_TYPES; each
+    setting gives the right CAKE words on both qdiscs; bad values fall back to the pre-3.7.0
+    default with a warning (never a broken tc call); the dashboard's save keeps the lines and
+    leaves a file without them byte-identical."""
+    import re
+    sys.path.insert(0, os.path.join(ROOT, "www", "includes"))
+    import sqm
+    with open(SCRIPT) as f:
+        src = f.read()
+    seg = src.split('case "${LINK:-}" in', 1)[-1].split('OH_ARGS=("$LINK")', 1)[0]
+    words = re.findall(r"[a-z][a-z-]+", seg.split('"") ;;', 1)[-1]) if 'OH_ARGS=("$LINK")' in src else []
+    check(sorted(words + ["custom"]) == sorted(sqm.SQM_LINK_TYPES),
+          "script keyword list == sqm.SQM_LINK_TYPES (%r)" % words)
+    base = "WAN=eth1\nUP_RATE=40mbit\nDOWN_RATE=300mbit\n"
+    for name, extra, oh, warn in (
+            ("no LINK (pre-3.7.0 file)", "", "overhead 18 mpu 64", False),
+            ("LINK= empty", "LINK=\n", "overhead 18 mpu 64", False),
+            ("LINK=docsis", "LINK=docsis\n", "docsis", False),
+            ("LINK=pppoe-ptm", "LINK=pppoe-ptm\n", "pppoe-ptm", False),
+            ("LINK=ethernet", "LINK=ethernet\n", "ethernet", False),
+            ("LINK=pppoe-vcmux", "LINK=pppoe-vcmux\n", "pppoe-vcmux", False),
+            ("LINK=custom", "LINK=custom\nOVERHEAD=44\nMPU=96\n", "overhead 44 mpu 96", False),
+            ("LINK=custom negative", "LINK=custom\nOVERHEAD=-4\n", "overhead -4 mpu 0", False),
+            ("LINK=custom no OVERHEAD", "LINK=custom\n", "overhead 18 mpu 64", True),
+            ("LINK=custom too big", "LINK=custom\nOVERHEAD=300\nMPU=64\n", "overhead 18 mpu 64", True),
+            ("LINK=custom bad MPU", "LINK=custom\nOVERHEAD=30\nMPU=x\n", "overhead 18 mpu 64", True),
+            ("LINK unknown", "LINK=fibre\n", "overhead 18 mpu 64", True)):
+        sb = Sandbox()
+        try:
+            sb.write("sqm.conf", base + extra)
+            want = expected("eth1", "40mbit", "300mbit", oh=oh)
+            rc, out, calls = sb.run()
+            check(rc == 0 and calls == want, "link %s: real run uses %r\n  got  %s" % (name, oh, calls))
+            check(("warning:" in out) == warn, "link %s: warning %s (%r)" % (name, "printed" if warn else "absent", out[-160:]))
+            rc, out, calls = sb.run("--dry-run")
+            check(rc == 0 and calls == [] and dry_commands(out) == want, "link %s: --dry-run prints the same" % name)
+        finally:
+            sb.close()
+
+    tmp = tempfile.mkdtemp(prefix="tw-sqm-link-")
+    real = (sqm.SQM_CONF, sqm.SQM_SCRIPT, sqm.subprocess.run, sqm._detect_wan_iface)
+    try:
+        sqm.SQM_CONF = os.path.join(tmp, "sqm.conf")
+        sqm.SQM_SCRIPT = os.path.join(tmp, "tuxwall-sqm.sh")
+        with open(sqm.SQM_SCRIPT, "w") as f:
+            f.write("exit 0\n")
+        sqm.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(argv, 0, "", "")
+        sqm._detect_wan_iface = lambda: "wan9"
+
+        def body():
+            with open(sqm.SQM_CONF) as f:
+                return f.read()
+        dash = ("# TuxWall SQM rates (Mbit). Managed by dashboard Bandwidth > Traffic Shaping.\n"
+                "WAN=eth1\nUP_RATE=40mbit\nDOWN_RATE=300mbit\n")
+        with open(sqm.SQM_CONF, "w") as f:
+            f.write(dash)
+        sqm.save_sqm_conf(sqm.load_sqm_conf())
+        check(body() == dash, "save(load()) of a file without LINK is byte-identical")
+        check("link" not in sqm.load_sqm_conf(), "no LINK -> no link key (status and stats unchanged)")
+        for extra, want_lines in (("LINK=pppoe-ptm\n", ["LINK=pppoe-ptm"]),
+                                  ("LINK=custom\nOVERHEAD=-4\nMPU=0\n", ["LINK=custom", "OVERHEAD=-4", "MPU=0"]),
+                                  ("LINK=pppoe-ptm\nOVERHEAD=44\n", ["LINK=pppoe-ptm"]),
+                                  ("LINK=fibre\n", []),
+                                  ("LINK=ethernet;reboot\n", []),
+                                  ("LINK=custom\nOVERHEAD=999\nMPU=-1\n", ["LINK=custom"])):
+            with open(sqm.SQM_CONF, "w") as f:
+                f.write(dash + extra)
+            sqm.sqm_apply(250, 1900)
+            got = [ln for ln in body().splitlines() if ln.split("=")[0] in ("LINK", "OVERHEAD", "MPU")]
+            conf = sqm.load_sqm_conf()
+            check(got == want_lines and (conf["up_mbit"], conf["down_mbit"]) == (250, 1900),
+                  "dashboard apply keeps the framing %r -> %r (want %r)" % (extra, got, want_lines))
+    finally:
+        sqm.SQM_CONF, sqm.SQM_SCRIPT, sqm.subprocess.run, sqm._detect_wan_iface = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def t_status_unpinned():
     """Gap 4 (3.6.0): an empty WAN= means "the WAN" for the script - the status, the speed test
     and the CAKE stats look at that device too (was: no device, always "inactive")."""
@@ -224,6 +303,7 @@ def main():
     check(subprocess.run(["bash", "-n", SCRIPT]).returncode == 0, "bash -n")
     t_conf_roundtrip()
     t_status_unpinned()
+    t_link()
     with open(os.path.join(ROOT, "tuxwall-install.sh")) as f:
         inst = f.read()
     check("scripts/tuxwall-sqm.sh" not in inst, "installer no longer uses scripts/tuxwall-sqm.sh")
