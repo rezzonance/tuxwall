@@ -432,7 +432,7 @@ def _devices_local_context():
     """(router addresses, networks of every non-WAN interface) - a local
     indicator there could never match (only device <-> outside traffic is
     checked), so adding one is refused with an explanation."""
-    wan = _wan.primary_wan()
+    wans = _wan.wan_devices_all()          # every WAN and WAN port (PPPoE: ppp0 + its port)
     ips, nets = set(), []
     try:
         data = json.loads(subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True,
@@ -446,7 +446,7 @@ def _devices_local_context():
             if not loc:
                 continue
             ips.add(loc)
-            if name in ("lo", wan) or a.get("scope") in ("link", "host"):
+            if name == "lo" or name in wans or a.get("scope") in ("link", "host"):
                 continue
             try:
                 n = str(ipaddress.ip_network("%s/%s" % (loc, a.get("prefixlen")), strict=False))
@@ -1147,8 +1147,9 @@ def _quar_map():
 
 
 def _quar_wan():
-    w = _wan.primary_wan()
-    return [w] if w else []
+    """Every WAN the quarantine's internet block covers (wan.wan_interfaces: the logical WANs,
+    e.g. ppp0 for PPPoE; one today)."""
+    return _wan.wan_interfaces()
 
 
 def _devices_wg_peers():

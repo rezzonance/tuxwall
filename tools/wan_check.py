@@ -54,11 +54,14 @@ class Fake:
 
 
 class Topo:
-    def __init__(self, wan_device=""):
-        self.dev = wan_device
+    def __init__(self, wan_device="", port=""):
+        self.dev, self.port = wan_device, port
 
     def wan_device(self):
         return self.dev
+
+    def wan_port(self):
+        return self.port or self.dev
 
 
 ROUTE_TXT = ("ip", "route", "show", "default")
@@ -207,6 +210,20 @@ def t_api(tmp):
           "primary follows the configuration, active follows the default route")
     setup(tmp)
     check(wan.wan_interfaces() == [] and wan.primary_wan() == "" and not wan.is_wan("wan0"), "no WAN -> empty")
+    check(wan.wan_ports() == [] and wan.wan_devices_all() == [], "no WAN -> no ports")
+    # 3.7.0: the WAN's physical side
+    setup(tmp, answers={ROUTE_TXT: txt})
+    check(wan.wan_ports() == ["wan0"] and wan.wan_devices_all() == ["wan0"], "route WAN: the port is the WAN itself")
+    setup(tmp, role="role0", answers={ROUTE_TXT: txt})
+    check(wan.wan_ports() == ["role0"] and wan.wan_devices_all() == ["role0"],
+          "a role without a port: wan_ports == wan_interfaces (every router before 3.7.0)")
+    setup(tmp, answers={ROUTE_TXT: "default dev ppp0 scope link\n"})
+    wan._topology = Topo("ppp0", port="eth9")
+    check(wan.wan_interfaces() == ["ppp0"] and wan.wan_ports() == ["eth9"] and wan.wan_devices_all() == ["ppp0", "eth9"],
+          "PPPoE record: the WAN is ppp0, its port eth9, both excluded from 'LAN'")
+    setup(tmp, conf={"wan_iface": "wan5"})
+    wan._topology = Topo("ppp0", port="eth9")
+    check(wan.wan_ports() == ["wan5"], "a wan_iface setting that is not the record's WAN: no port borrowed from the record")
 
 
 def t_callers(tmp):
@@ -262,6 +279,7 @@ def t_callers(tmp):
         # owner review: the never-ban list must not shrink without a WAN, and "" must not
         # match interface-less ufw rules
         t_no_wan_lan_nets(A, W)
+        t_pppoe_port(A, W)
         t_no_wan_rule_present(A, real_rule_present, W, tmp)
         # a WAN: the rules name it
         W._topology = Topo("wan9")
@@ -307,6 +325,43 @@ IP_O_ADDR = (
     "4: lan0.39@lan0    inet 192.168.39.1/24 brd 192.168.39.255 scope global lan0.39\n"
     "5: opt1    inet 172.16.5.1/24 brd 172.16.5.255 scope global opt1\n"
     "6: wg0    inet 10.8.0.1/24 scope global wg0\n")
+
+
+def t_pppoe_port(A, W):
+    """3.7.0: with a PPPoE record (ppp0 on eth9, a modem address on eth9) the modem's network is
+    not LAN (_lan_subnets, the devices' local context) and the quarantine blocks ppp0; without
+    the port key eth9 counts as before."""
+    import ipaddress
+    addrs = IP_O_ADDR + ("7: eth9    inet 192.168.100.2/24 brd 192.168.100.255 scope global eth9\n"
+                         "8: ppp0    inet 198.51.100.9 peer 203.0.113.1/32 scope global ppp0\n")
+    js = json.dumps([{"ifname": "lan0", "addr_info": [{"local": "10.0.0.1", "prefixlen": 24, "scope": "global"}]},
+                     {"ifname": "eth9", "addr_info": [{"local": "192.168.100.2", "prefixlen": 24, "scope": "global"}]},
+                     {"ifname": "ppp0", "addr_info": [{"local": "198.51.100.9", "prefixlen": 32, "scope": "global"}]}])
+    modem, lan = ipaddress.ip_network("192.168.100.0/24"), ipaddress.ip_network("10.0.0.0/24")
+    real = (W.subprocess.run, W._topology, W.NETWORK_CONF, A._net_conf)
+
+    def fake(argv, **k):
+        argv = list(argv)
+        if argv == ["ip", "-o", "addr", "show"]:
+            return subprocess.CompletedProcess(argv, 0, addrs, "")
+        if argv == ["ip", "-j", "addr"]:
+            return subprocess.CompletedProcess(argv, 0, js, "")
+        if argv == list(ROUTE_TXT):
+            return subprocess.CompletedProcess(argv, 0, "default dev ppp0 scope link\n", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    try:
+        W.subprocess.run, W.NETWORK_CONF, A._net_conf = fake, "/nonexistent/network.json", lambda: {}
+        W._topology = Topo("ppp0", port="eth9")
+        nets = set(A._lan_subnets())
+        check(lan in nets and modem not in nets, "PPPoE: the modem network on the port is not LAN (%s)" % sorted(map(str, nets)))
+        _ips, lnets = A._devm._devices_local_context()
+        check("10.0.0.0/24" in lnets and "192.168.100.0/24" not in lnets and "198.51.100.9/32" not in lnets,
+              "PPPoE: local context leaves out ppp0 and its port (%r)" % lnets)
+        check(A._devm._quar_wan() == ["ppp0"], "PPPoE: the quarantine blocks ppp0 (the logical WAN)")
+        W._topology = Topo("ppp0")
+        check(modem in set(A._lan_subnets()), "no port key: eth9 counts as before (no behaviour change)")
+    finally:
+        W.subprocess.run, W._topology, W.NETWORK_CONF, A._net_conf = real
 
 
 def t_no_wan_lan_nets(A, W):

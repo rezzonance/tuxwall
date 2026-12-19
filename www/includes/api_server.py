@@ -1762,8 +1762,9 @@ def _lan_subnets():
     if conf.get("lan_subnets"):
         return [ipaddress.ip_network(str(n))
                 for n in conf["lan_subnets"] if n]
-    # dynamic: every private subnet on every non-WAN interface
-    wan = _wan.primary_wan()
+    # dynamic: every private subnet on every non-WAN interface (every WAN and WAN port,
+    # and VLANs on them: a modem's address on the PPPoE port is not LAN)
+    wans = _wan.wan_devices_all()
     nets = []
     try:
         out = subprocess.run(["ip", "-o", "addr", "show"],
@@ -1773,7 +1774,7 @@ def _lan_subnets():
             if len(parts) < 4:
                 continue
             iface = parts[1]
-            if iface == "lo" or iface == wan or iface.startswith(wan + "."):
+            if iface == "lo" or iface in wans or any(iface.startswith(w + ".") for w in wans):
                 continue
             cidr = parts[3]
             try:

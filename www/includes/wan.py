@@ -38,6 +38,9 @@ The API for multi-WAN failover / PPPoE later returns the single WAN today:
   wan_interfaces()  all WANs (a list of one, or empty)
   is_wan(iface)     iface is one of wan_interfaces()
   wan_role(iface)   "primary" | None ("backup" later)
+  wan_ports()       the physical side of each WAN (3.7.0): the interfaces.json "port"
+                    (PPPoE runs on it; ppp0 is the WAN) else the WAN itself
+  wan_devices_all() wan_interfaces() + wan_ports(): what "not LAN" excludes
 
 Stdlib + topology.py only. Never caches an interface index; wan_ipv4() caches an
 address for at most WAN_IPV4_TTL seconds.
@@ -278,6 +281,20 @@ def wan_interfaces():
     """Every WAN, primary first (today: at most one)."""
     p = primary_wan()
     return [p] if p else []
+
+
+def wan_ports():
+    """The physical side of each WAN, in wan_interfaces() order: the interfaces.json "port" when
+    the record's WAN is that WAN (PPPoE: the Ethernet device under ppp0), else the WAN itself.
+    Today, without a port in the record, the same list as wan_interfaces()."""
+    rec = _topo("wan_device")
+    return [(_topo("wan_port") or w) if w == rec else w for w in wan_interfaces()]
+
+
+def wan_devices_all():
+    """Every WAN interface and WAN port, without repeats: what a "not the WAN" test excludes
+    (LAN subnets, local networks) - a modem's address on the PPPoE port is never LAN."""
+    return list(dict.fromkeys(wan_interfaces() + wan_ports()))
 
 
 def is_wan(iface):
