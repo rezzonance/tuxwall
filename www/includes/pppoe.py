@@ -285,12 +285,23 @@ _LOG_STATES = (
 
 
 def explain_log(lines):
-    """(state, text) from pppd's log lines, newest last; ("", "") when nothing is known."""
+    """(state, text) from pppd's log lines, newest last; ("", "") when nothing is known.
+    A disconnect is explained by its cause (login refused, no server, server gone) when the
+    log names one after the last time the link was up (lab: "CHAP authentication failed" is
+    followed by "Connection terminated." - the cause, not the hang-up, is what helps)."""
+    down = None
     for line in reversed([str(x) for x in lines or []]):
         for rx, state, text in _LOG_STATES:
-            if rx.search(line):
+            if not rx.search(line):
+                continue
+            if state == "down":
+                down = down or (state, text)
+            elif state == "up":
+                return down or (state, text)
+            else:
                 return state, text
-    return "", ""
+            break
+    return down or ("", "")
 
 
 def status(rec_wan, root="", run=_run):

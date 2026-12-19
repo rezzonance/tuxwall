@@ -189,7 +189,14 @@ def t_status():
                          (["Timeout waiting for PADO packets"], "no-server"),
                          (["PAP authentication failed", "local  IP address 198.51.100.9"], "up"),
                          (["local  IP address 198.51.100.9", "No response to 6 echo-requests"], "lost"),
-                         (["nothing useful"], "")):
+                         (["nothing useful"], ""),
+                         # lab VM, wrong password: the cause precedes the hang-up
+                         (["Connect: ppp0 <--> ens18", "CHAP authentication failed: Access denied",
+                           "CHAP authentication failed", "Connection terminated.", "Sent PADT"], "auth"),
+                         (["Timeout waiting for PADO packets", "Unable to complete PPPoE Discovery phase 1",
+                           "Connection terminated."], "no-server"),
+                         (["PAP authentication failed", "local  IP address 198.51.100.9", "Connection terminated."], "down"),
+                         (["Connection terminated.", "Modem hangup"], "down")):
         check(P.explain_log(lines)[0] == state, "explain_log %r -> %s (%r)" % (lines[-1], state, P.explain_log(lines)))
     tmp = tempfile.mkdtemp(prefix="tw-ppp-status-")
     try:
