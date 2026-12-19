@@ -453,6 +453,9 @@ def t_pppoe():
           and np["eth0"].get("link-local") == [] and "ppp0" not in np, "netplan: eth0 link only, no ppp0 (%r)" % np)
     ufw = b.read(T.UFW_USER[0])
     check("-o ppp0" in ufw and "-o eth0" not in ufw, "ufw: LAN -> WAN now out of ppp0")
+    sq = b.read("/etc/tuxwall/sqm.conf").splitlines()
+    check("WAN=ppp0" in sq and "LINK=pppoe-ptm" in sq and "UP_RATE=100mbit" in sq,
+          "sqm.conf: shapes ppp0 with the VDSL preset's framing, rate kept (%r)" % sq)
     hist = [json.loads(l) for l in open(b.root + A.HISTORY)]
     check(pw not in json.dumps(hist), "audit log: no password")
     snaps = b.root + A.SNAP_DIR
@@ -493,6 +496,24 @@ def t_pppoe():
     check(np["eth0"].get("dhcp4") is True and "accept-ra" not in np["eth0"] and "link-local" not in np["eth0"],
           "PPPoE -> DHCP netplan: eth0 is a DHCP client again (%r)" % np["eth0"])
     A.confirm(out3["id"], root=b.root)
+    # a DHCP line: the preset alone sets CAKE's framing; Custom leaves sqm.conf as it is
+    b3 = Box("2nic")
+    t = topo(b3)
+    t["wan"]["preset"] = "fibre-dhcp"
+    r = b3.plan({"topology": t})
+    sqf = (dict((f["path"], f) for f in r["files"]).get("/etc/tuxwall/sqm.conf"))
+    check(r["ok"] and sqf and "+LINK=ethernet" in r["diffs"]["/etc/tuxwall/sqm.conf"], "preset fibre-dhcp -> LINK=ethernet")
+    t["wan"]["preset"] = "custom"
+    r = b3.plan({"topology": t})
+    check(r["ok"] and "/etc/tuxwall/sqm.conf" not in r["diffs"], "preset custom: sqm.conf untouched")
+    t["wan"]["preset"] = "fibre-pppoe"
+    t["wan"].update(mode="pppoe", port="eth0", user="u", password="p")
+    _fake_ppp(b3)
+    r = b3.plan({"topology": t})
+    d = r["diffs"].get("/etc/tuxwall/sqm.conf", "")
+    check(r["ok"] and "+LINK=custom" in d and "+OVERHEAD=46" in d and "+MPU=84" in d and "+WAN=ppp0" in d,
+          "preset fibre-pppoe: custom framing numbers + WAN=ppp0 (%r)" % d)
+    b3.close()
     # no password and none recorded -> refused
     b2 = Box("2nic")
     _fake_ppp(b2)

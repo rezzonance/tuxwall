@@ -1285,11 +1285,37 @@ def r_suricata(ctx, m, res):
             res.warn("suricata.yaml is not test-loaded by the plan (suricata -T takes minutes); Apply restarts it.")
 
 
+def _sqm_link_lines(pid):
+    """sqm.conf framing lines for a connection preset (LINK=, plus OVERHEAD=/MPU= for custom);
+    None when the preset says nothing about the line (Custom: keep what sqm.conf has)."""
+    p = PPP.preset(pid) if pid else None
+    if not p or not p.get("link"):
+        return None
+    lines = ["LINK=%s" % p["link"]]
+    if p["link"] == "custom":
+        lines += ["OVERHEAD=%d" % p["overhead"], "MPU=%d" % p["mpu"]]
+    return lines
+
+
+def _set_sqm_link(text, lines):
+    keep = [ln for ln in text.splitlines() if not re.match(r"^\s*(LINK|OVERHEAD|MPU)=", ln)]
+    return "\n".join(keep + lines) + "\n"
+
+
 def r_sqm(ctx, m, res):
     if m.dev_map:
         _text_step(ctx, res, "sqm", T.SQM_CONF,
                    lambda t: re.sub(r"(?m)^(WAN=)(\S+)", lambda x: x.group(1) + m.dev_map.get(x.group(2), x.group(2)), t),
                    "SQM shapes the new WAN.")
+    if m.changed("wan", "preset"):
+        lines = _sqm_link_lines((m.nw.get("wan") or {}).get("preset"))
+        if lines is not None:
+            path = T.SQM_CONF
+            cur = (res.files.get(path) or {}).get("new") if path in res.files else ctx.read(path)
+            if cur:
+                old = ctx.read(path)
+                if res.file("sqm", path, old, _set_sqm_link(cur, lines)):
+                    res.change("sqm", "CAKE accounts for the line's framing: %s." % " ".join(lines))
 
 
 def r_honeypot(ctx, m, res):
