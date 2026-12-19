@@ -117,7 +117,9 @@
     var wanIp = wanInv ? (wanInv.addresses.filter(function (a) { return a.family === "inet"; })[0] || {}).cidr : "";
     var phys = inv.filter(function (i) { return i.kind === "ethernet"; });
     $("#if-stat-wan").textContent = wanDev;
-    $("#if-stat-wan-sub").textContent = (t.wan || {}).mode === "static" ? "static " + (wanIp || "") : "DHCP " + (wanIp || "(no address)");
+    var pp = d.pppoe || {};
+    $("#if-stat-wan-sub").textContent = (t.wan || {}).mode === "static" ? "static " + (wanIp || "") : (t.wan || {}).mode === "pppoe" ?
+      "PPPoE " + (pp.ipv4 || (pp.state === "auth" ? "(login refused)" : pp.state === "no-server" ? "(no server)" : "(not connected)")) : "DHCP " + (wanIp || "(no address)");
     $("#if-stat-lan").textContent = ((t.lan || {}).address || "—");
     $("#if-stat-lan-sub").textContent = (t.lan || {}).device || "";
     $("#if-stat-opt").textContent = String((t.opt || []).length);
@@ -166,7 +168,8 @@
     var w = t.wan || {};
     cards.push('<div class="if-role-card">' + roleChip("wan", "WAN") + toActions() +
       '<div class="if-role-dev">' + esc(w.device || "unassigned") + "</div>" +
-      '<div class="if-role-meta">' + esc(w.mode === "static" ? "Static " + (w.address || "") : "DHCP client") + v6Wan() + "</div></div>");
+      '<div class="if-role-meta">' + esc(w.mode === "static" ? "Static " + (w.address || "") : w.mode === "pppoe" ? "PPPoE on " + (w.port || "?") +
+        (ppp0().message ? " · " + ppp0().message.replace(/\.$/, "") : "") : "DHCP client") + v6Wan() + "</div></div>");
     nets.forEach(function (n) {
       var lab = n.role === "lan" ? "LAN" : n.role === "vpn" ? "VPN" : (n.id || "opt").toUpperCase();
       var meta = [];
@@ -378,6 +381,133 @@
     $("#if-mx-notes").parentNode.appendChild(pp);
   }
 
+  /* ---------------------------------------------- WAN connection wizard (PPPoE, 3.7.0) */
+  // Line type (presets from GET /api/interfaces .pppoe) -> port -> login; "Use these settings"
+  // fills the draft, then the usual Plan / Apply / Confirm. The password is write-only: it
+  // lives in the draft until the plan is sent and is never shown again.
+  var WZ = {};
+  function ppp0() { return (state.data && state.data.pppoe) || {}; }
+  function ppp0Mtu() { return ppp0().mtu_default || 1492; }
+  function wanMode(w, mode) {
+    if (!w) return;
+    var was = w.mode === "pppoe";
+    w.mode = mode;
+    if (mode === "pppoe" && !was) {
+      w.port = w.device && w.device !== (ppp0().ifname || "ppp0") ? w.device : w.port;
+      w.device = ppp0().ifname || "ppp0"; if (!w.mtu) w.mtu = ppp0Mtu();
+      setTimeout(wzOpen, 0);       // a login is needed: open the wizard on the PPPoE step
+    } else if (mode !== "pppoe" && was) {
+      w.device = w.port || w.device;
+      delete w.port; delete w.user; delete w.mtu; delete w.password;
+    }
+    if (mode !== "static") { delete w.address; delete w.gateway; }
+  }
+  function wzModal() {
+    var m = $("#if-wz-modal");
+    if (m) return m;
+    m = document.createElement("div");
+    m.className = "modal"; m.id = "if-wz-modal"; m.hidden = true;
+    m.innerHTML = '<div class="modal-box modal-m" role="dialog" aria-modal="true" aria-labelledby="if-wz-title">' +
+      '<button type="button" class="modal-close" id="if-wz-close" aria-label="Close">&times;</button>' +
+      '<h3 id="if-wz-title">WAN connection</h3>' +
+      '<div class="modal-body if-v6to if-wz" id="if-wz-body" aria-live="polite"></div><div class="modal-actions" id="if-wz-actions"></div></div>';
+    view.appendChild(m);
+    return m;
+  }
+  function wzPreset(id) { return (ppp0().presets || []).filter(function (p) { return p.id === id; })[0] || null; }
+  function wzOpen() {
+    var w = draft().wan || {};
+    var mode = w.mode || "dhcp";
+    var pre = wzPreset(w.preset);
+    if (pre && pre.id !== "custom" && pre.mode !== mode) pre = null;   // the mode was changed in the row
+    pre = pre || (ppp0().presets || []).filter(function (p) { return p.mode === mode && p.id !== "custom"; })[0];
+    WZ = { preset: pre ? pre.id : "custom", mode: mode, port: mode === "pppoe" ? w.port : w.device, user: w.user || "", pw: "",
+           mtu: w.mtu || ppp0Mtu(), address: w.address || "", gateway: w.gateway || "", test: null, testing: false };
+    wzModal().hidden = false; wzRender();
+    var f = $("#if-wz-preset"); if (f) f.focus();
+  }
+  function wzClose() { var m = $("#if-wz-modal"); if (m) m.hidden = true; WZ.pw = ""; }
+  function wzRead() {
+    [["#if-wz-user", "user"], ["#if-wz-pw", "pw"], ["#if-wz-mtu", "mtu"], ["#if-wz-addr", "address"], ["#if-wz-gw", "gateway"], ["#if-wz-port", "port"]]
+      .forEach(function (x) { var el = $(x[0]); if (el) WZ[x[1]] = x[1] === "pw" ? el.value : el.value.trim(); });
+  }
+  function wzRender() {
+    var P = ppp0(), pre = wzPreset(WZ.preset), h = [];
+    var types = (P.presets || []).map(function (p) {
+      return '<option value="' + esc(p.id) + '"' + (p.id === WZ.preset ? " selected" : "") + ">" + esc(p.label) + "</option>"; }).join("");
+    h.push('<div class="if-wz-grid">' + field("Line type", '<select class="tw-select if-in" id="if-wz-preset">' + types + "</select>") +
+      field(WZ.mode === "pppoe" ? "Port the modem / ONT is plugged into" : "WAN port", '<select class="tw-select if-in" id="if-wz-port">' + nicOptions(WZ.port, false) + "</select>") + "</div>");
+    if (pre && pre.hint) h.push('<p class="if-sub">' + esc(pre.hint) + "</p>");
+    if (WZ.preset === "custom") {
+      h.push('<div class="if-wz-grid">' + field("Mode", '<select class="tw-select if-in" id="if-wz-mode">' + [["dhcp", "DHCP client"], ["static", "Static address"], ["pppoe", "PPPoE login"]]
+        .map(function (o) { return '<option value="' + o[0] + '"' + (WZ.mode === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>") + "</div>");
+    }
+    if (WZ.mode === "pppoe") {
+      if (P.available === false) h.push('<p class="if-warn">PPPoE needs the ppp package. Install it while this connection still works: <code>sudo apt install ppp</code></p>');
+      var keep = P.active && P.password_set && WZ.user === ((draft().wan || {}).user || "");
+      h.push('<div class="if-wz-grid">' +
+        field("User name (from the ISP)", '<input type="text" class="if-in" id="if-wz-user" value="' + esc(WZ.user) + '" spellcheck="false" autocomplete="off" placeholder="name@isp">') +
+        field("Password", '<input type="password" class="if-in" id="if-wz-pw" value="" autocomplete="new-password" placeholder="' + (keep ? "unchanged - leave empty to keep it" : "from the ISP") + '">') +
+        field("MTU", '<input type="number" class="if-in" id="if-wz-mtu" value="' + esc(WZ.mtu) + '" min="' + (P.mtu_min || 1280) + '" max="' + (P.mtu_max || 1500) + '" title="1492 for most PPPoE lines; 1500 only if the ISP supports RFC 4638 (baby jumbo frames)">') + "</div>");
+      var t = WZ.test;
+      h.push('<p><button type="button" class="btn btn-sm" id="if-wz-test"' + (WZ.testing || P.available === false ? " disabled" : "") + ">" + (WZ.testing ? "Testing" : "Test line") + "</button> " +
+        '<span class="if-sub">' + (WZ.testing ? "Asking for a PPPoE server on " + esc(WZ.port) + " (a few seconds; the current connection keeps working)" :
+          t ? esc(t.message || t.error || "") : "Checks that a PPPoE server answers on this port - no login, nothing changes.") + "</span></p>");
+      if (P.active && P.message) h.push('<p class="if-sub">Now: ' + esc(P.message) + "</p>");
+    } else if (WZ.mode === "static") {
+      h.push('<div class="if-wz-grid">' + field("Address / prefix", '<input type="text" class="if-in" id="if-wz-addr" value="' + esc(WZ.address) + '" placeholder="203.0.113.2/24" spellcheck="false" autocomplete="off">') +
+        field("Gateway", '<input type="text" class="if-in" id="if-wz-gw" value="' + esc(WZ.gateway) + '" placeholder="203.0.113.1" spellcheck="false" autocomplete="off">') + "</div>");
+    } else {
+      h.push('<p class="if-sub">TuxWall gets its address from the ISP by DHCP.</p>');
+    }
+    h.push('<p class="if-sub">Nothing changes until you review the plan and apply it; a WAN change that is not confirmed within 60 s is rolled back by itself.</p>');
+    $("#if-wz-body").innerHTML = h.join("");
+    $("#if-wz-actions").innerHTML = '<button type="button" class="btn btn-sm" id="if-wz-cancel">Cancel</button>' +
+      '<button type="button" class="btn btn-sm btn-primary" id="if-wz-use"' + (WZ.mode === "pppoe" && P.available === false ? " disabled" : "") + ">Use these settings</button>";
+  }
+  function wzField(el) {
+    wzRead();
+    if (el.id === "if-wz-preset") {
+      WZ.preset = el.value; var p = wzPreset(el.value);
+      if (p && p.mode && p.id !== "custom") WZ.mode = p.mode;
+      if (p && p.mtu) WZ.mtu = p.mtu;
+      WZ.test = null; wzRender();
+    } else if (el.id === "if-wz-mode") { WZ.mode = el.value; wzRender(); }
+    else if (el.id === "if-wz-port") { WZ.test = null; wzRender(); }
+  }
+  function wzTest() {
+    wzRead(); WZ.testing = true; WZ.test = null; wzRender();
+    postJSON("/api/interfaces/pppoe-test", { port: WZ.port }).then(function (r) { WZ.testing = false; WZ.test = r; wzRender(); })
+      .catch(function (e) { WZ.testing = false; WZ.test = { error: "Test failed: " + e.message }; wzRender(); });
+  }
+  function wzUse() {
+    wzRead();
+    var w = draft().wan || {}, P = ppp0(), err = "";
+    if (!WZ.port) err = "Choose the port.";
+    else if (WZ.mode === "pppoe") {
+      var keep = P.active && P.password_set && WZ.user === (w.user || "");
+      var mtu = +WZ.mtu;
+      if (!WZ.user) err = "Enter the PPPoE user name from your ISP.";
+      else if (!WZ.pw && !keep) err = "Enter the PPPoE password from your ISP.";
+      else if (!(mtu >= (P.mtu_min || 1280) && mtu <= (P.mtu_max || 1500))) err = "MTU must be " + (P.mtu_min || 1280) + "-" + (P.mtu_max || 1500) + ".";
+    } else if (WZ.mode === "static" && (!WZ.address || !WZ.gateway)) err = "Enter the address and the gateway.";
+    if (err) { WZ.test = { error: err }; wzRender(); return; }
+    var keepKeys = {};
+    ["ipv6_pd_hint"].forEach(function (k) { if (w[k] != null) keepKeys[k] = w[k]; });
+    var nw = { mode: WZ.mode, preset: WZ.preset };
+    if (WZ.mode === "pppoe") {
+      nw.device = P.ifname || "ppp0"; nw.port = WZ.port; nw.user = WZ.user; nw.mtu = +WZ.mtu;
+      if (WZ.pw) nw.password = WZ.pw;
+    } else {
+      nw.device = WZ.port;
+      if (WZ.mode === "static") { nw.address = WZ.address; nw.gateway = WZ.gateway; }
+    }
+    Object.keys(keepKeys).forEach(function (k) { nw[k] = keepKeys[k]; });
+    draft().wan = nw;
+    wzClose(); renderEdit();
+    setStatus("WAN settings are in the draft: review the plan, then apply.", false);
+  }
+
   function draft() {
     if (!state.draft) {
       var t = clone(state.data.topology || {});
@@ -501,12 +631,17 @@
     var head = function (role, label, sub, extra) {
       return '<span class="if-ed-net">' + roleChip(role, label) + (sub ? ' <span class="if-sub">' + esc(sub) + "</span>" : "") + (extra || "") + "</span>";
     };
-    var mode = ariaIn('<select class="tw-select if-in" data-k="wan.mode" data-rerender="1"><option value="dhcp"' + (w.mode !== "static" ? " selected" : "") +
-      '>DHCP client</option><option value="static"' + (w.mode === "static" ? " selected" : "") + ">Static address</option></select>", "WAN mode");
-    rows.push(edRow([head("wan", "WAN", "uplink"),
-      ariaIn('<select class="tw-select if-in" data-k="wan.device">' + nicOptions(w.device, false) + "</select>", "WAN port"), NONE,
+    var ppp = w.mode === "pppoe";
+    var mode = ariaIn('<select class="tw-select if-in" data-k="wan.mode" data-rerender="1">' + [["dhcp", "DHCP client"], ["static", "Static address"], ["pppoe", "PPPoE login"]]
+      .map(function (o) { return '<option value="' + o[0] + '"' + ((w.mode || "dhcp") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>", "WAN mode");
+    var wzLink = toAdmin() ? ' <a href="#" role="button" class="if-v6to-link" id="if-wz-open" title="Choose the line type (cable, fibre, DSL, PPPoE login...): the wizard fills in the WAN settings; nothing changes until you apply">Connection type…</a>' : "";
+    rows.push(edRow([head("wan", "WAN", "uplink", wzLink),
+      ariaIn('<select class="tw-select if-in" data-k="' + (ppp ? "wan.port" : "wan.device") + '">' + nicOptions(ppp ? w.port : w.device, false) + "</select>", ppp ? "PPPoE port" : "WAN port"), NONE,
       w.mode === "static" ? '<span class="if-ed-pair">' + mode + ariaIn(inp("wan.address", w.address, "203.0.113.2/24"), "WAN address / prefix") +
-        ariaIn(inp("wan.gateway", w.gateway, "203.0.113.1", ' title="Gateway"'), "WAN gateway") + "</span>" : mode,
+        ariaIn(inp("wan.gateway", w.gateway, "203.0.113.1", ' title="Gateway"'), "WAN gateway") + "</span>" :
+      ppp ? '<span class="if-ed-pair">' + mode + '<a href="#" role="button" class="if-v6to-link if-wz-sum" id="if-wz-edit" title="' +
+        esc("PPPoE login" + (w.user ? " " + w.user : "") + ", MTU " + (w.mtu || ppp0Mtu()) + ": change the login, password or MTU") + '">' +
+        esc(w.user ? w.user : "set the login") + "</a></span>" : mode,
       NONE, NONE, v6WanField(w) || NONE, NONE, NONE, ""], "", ' data-ed-row="wan"'));
     var notes = v6WanNotes();
     if (notes) rows.push('<tr class="if-ed-note"><td colspan="' + ED_COLS.length + '">' + notes + "</td></tr>");
@@ -534,6 +669,7 @@
       o = o[/^\d+$/.test(parts[i]) ? +parts[i] : parts[i]]; if (!o) return;
     }
     var last = parts[parts.length - 1];
+    if (k === "wan.mode") { wanMode(d.wan, val); return; }
     if (last === "vlan") { val = val === "" ? "" : (/^\d+$/.test(val) ? +val : val); }
     if (last === "ipv6_pd_hint") val = +val;
     o[last] = val;
@@ -1167,6 +1303,13 @@
   /* ------------------------------------------------------------ events */
   view.addEventListener("click", function (e) {
     if (e.target.id === "if-v6to-modal") { toClose(); return; }
+    if (e.target.id === "if-wz-modal") { wzClose(); return; }
+    var wb = e.target.closest("#if-wz-open, #if-wz-edit, #if-wz-close, #if-wz-cancel, #if-wz-test, #if-wz-use");
+    if (wb) {
+      e.preventDefault();
+      ({ "if-wz-open": wzOpen, "if-wz-edit": wzOpen, "if-wz-close": wzClose, "if-wz-cancel": wzClose, "if-wz-test": wzTest, "if-wz-use": wzUse })[wb.id]();
+      return;
+    }
     var tb = e.target.closest("#if-v6to-open, #if-v6to-undo, #if-v6to-close, #if-v6to-cancel, #if-v6to-apply, #if-v6to-confirm, #if-v6to-rollback, #if-v6to-recheck");
     if (tb) {
       e.preventDefault();
@@ -1231,6 +1374,7 @@
   function onField(e) {
     var el = e.target;
     if (el.id === "if-v6to-hint" || (el.classList && el.classList.contains("if-v6to-net"))) { toPreview(); return; }
+    if (el.id && el.id.indexOf("if-wz-") === 0) { if (e.type === "change") wzField(el); return; }
     if (el.id === "if-cell-sel" && state.sel) {
       setCell(state.sel.r, state.sel.c, el.value); renderPolicy(); renderPolicyBar(); return;
     }
@@ -1255,6 +1399,7 @@
 
   view.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && $("#if-v6to-modal") && !$("#if-v6to-modal").hidden) { toClose(); return; }
+    if (e.key === "Escape" && $("#if-wz-modal") && !$("#if-wz-modal").hidden) { wzClose(); return; }
     var cell = e.target.closest && e.target.closest(".if-mx-cell");
     if (!cell || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();
