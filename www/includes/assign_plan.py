@@ -70,7 +70,7 @@ ACTIONS = {
     "avahi": [["systemctl", "restart", "avahi-daemon"]],
     "suricata": [["systemctl", "restart", "suricata"]],
     "sqm": [["systemctl", "restart", "tuxwall-sqm"]],
-    "honeypot": [["systemctl", "restart", "opencanary"]],
+    "honeypot": [["systemctl", "try-restart", "opencanary"]],   # r_honeypot decides (only if installed)
     "record": [],
 }
 
@@ -1318,10 +1318,29 @@ def r_sqm(ctx, m, res):
                     res.change("sqm", "CAKE accounts for the line's framing: %s." % " ".join(lines))
 
 
+OPENCANARY_UNITS = ("/etc/systemd/system/opencanary.service", "/lib/systemd/system/opencanary.service",
+                    "/usr/lib/systemd/system/opencanary.service")
+
+
 def r_honeypot(ctx, m, res):
-    if m.wan_changed:
-        res.change("honeypot", "Canary/honeypot rules follow the WAN; opencanary re-renders its listen address on restart.")
-        res.steps.add("honeypot")
+    """OpenCanary binds the WAN address, so it restarts when the WAN changes - but only when
+    it is on: try-restart keeps its last state (a stopped OpenCanary stays off; one waiting
+    for the WAN address restarts). OpenCanary is optional (deploy-opencanary.sh installs the
+    unit): without it there is nothing to restart, and a missing unit no longer fails the apply.
+    On a PPPoE switch the restart is queued: ppp0 gets its address only after the login (and
+    the port only after its DHCP lease when PPPoE is switched off); opencanary's own
+    Restart=always retries every 5 s until the address is there (lab finding, step 1d)."""
+    if not m.wan_changed:
+        return
+    res.steps.add("honeypot")
+    if not any(os.path.exists(ctx.p(u)) for u in OPENCANARY_UNITS):
+        res.override["honeypot"] = []
+        res.change("honeypot", "The honeypot listeners follow the WAN (OpenCanary is not installed).")
+        return
+    ppp = "pppoe" in ((m.new.get("wan") or {}).get("mode"), (m.cur.get("wan") or {}).get("mode"))
+    res.override["honeypot"] = [["systemctl", "try-restart"] + (["--no-block"] if ppp else []) + ["opencanary"]]
+    res.change("honeypot", "Canary/honeypot rules follow the WAN; OpenCanary, if it is on, restarts and listens "
+                           "on the new WAN address (if it is off, it stays off).")
 
 
 def r_record(ctx, m, res, cur, body):
@@ -1800,11 +1819,6 @@ def r_pppoe(ctx, m, res, body):
     on, was = nw.get("mode") == "pppoe", ow.get("mode") == "pppoe"
     if not on and not was:
         return
-    # the honeypot binds the WAN's public IPv4, which ppp0 gets only after the login (and the port
-    # only after its DHCP lease when PPPoE is switched off): queue the restart - opencanary's own
-    # Restart=always retries every 5 s until the address is there - instead of failing the apply
-    # (lab finding: a blocking restart failed every PPPoE switch and rolled it back)
-    res.override["honeypot"] = [["systemctl", "restart", "--no-block", "opencanary"]]
     peer_old = ctx.read(PPP.PEER) or None
     sec_old = {p: (ctx.read(p) or None) for p in PPP.SECRETS}
     if not on:

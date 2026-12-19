@@ -314,6 +314,15 @@ def t_swap():
     check("-i eth1 -j DROP" in res.files["/etc/ufw/before.rules"]["new"], "swap: WAN drop follows")
     check(res.files["/etc/tuxwall/sqm.conf"]["new"].startswith("WAN=eth1"), "swap: sqm")
     check("deny-interfaces=eth1" in res.files["/etc/avahi/avahi-daemon.conf"]["new"], "swap: avahi")
+    acts = [" ".join(a["cmd"]) for a in P.actions(res)]
+    check(not [a for a in acts if "opencanary" in a],
+          "swap without OpenCanary installed: no opencanary action (a missing unit failed the apply) %r" % acts)
+    os.makedirs(b.root + "/etc/systemd/system", exist_ok=True)
+    open(b.root + "/etc/systemd/system/opencanary.service", "w").write("[Service]\n")
+    res = P.build({"topology": t}, "", b.ctx())
+    acts = [" ".join(a["cmd"]) for a in P.actions(res)]
+    check([a for a in acts if "opencanary" in a] == ["systemctl try-restart opencanary"],
+          "swap with OpenCanary: try-restart - restarted only if it is on, a stopped one stays off %r" % acts)
     np = T._yaml_load(res.files["/etc/netplan/50-cloud-init.yaml"]["new"])["network"]["ethernets"]
     check(np["eth1"].get("dhcp4") is True and "addresses" not in np["eth1"], "swap: netplan WAN %s" % np["eth1"])
     check("10.10.1.1/24" in np["eth0"].get("addresses", []), "swap: netplan LAN %s" % np["eth0"])
@@ -401,6 +410,8 @@ def t_pppoe():
     every file and stops pppd."""
     import pppoe as PPP
     b = Box("2nic")
+    os.makedirs(b.root + "/etc/systemd/system", exist_ok=True)
+    open(b.root + "/etc/systemd/system/opencanary.service", "w").write("[Service]\n")
     pw = 'S3cr"et\\pw #x'
     other = "# Secrets for authentication using CHAP\n\"bob\" * \"bobpw\" *\n"
     os.makedirs(b.root + "/etc/ppp/peers", exist_ok=True)
@@ -425,8 +436,8 @@ def t_pppoe():
     check("contents not shown" in r["diffs"][PPP.CHAP] and "contents not shown" in r["diffs"][PPP.PAP],
           "secrets: diff hidden")
     acts = [a for g in r["changes"] for a in g["actions"]]
-    check("systemctl restart --no-block opencanary" in acts and "systemctl restart opencanary" not in acts,
-          "honeypot restart queued (ppp0 has no address yet; lab finding): %r" % acts)
+    check([a for a in acts if "opencanary" in a] == ["systemctl try-restart --no-block opencanary"],
+          "honeypot: try-restart (only if on), queued (ppp0 has no address yet; lab finding): %r" % acts)
     check("systemctl enable --now --no-block ppp@tuxwall_wan.service" in acts, "pppd enabled: %r" % acts)
     check(acts.index("netplan apply") < acts.index("systemctl enable --now --no-block ppp@tuxwall_wan.service"),
           "netplan (port link-only) before pppd starts")
@@ -485,7 +496,7 @@ def t_pppoe():
     r3 = b.plan({"topology": {k: t3[k] for k in ("wan", "lan", "opt", "vpn")}})
     check(r3["ok"], "PPPoE -> DHCP: %s" % r3.get("error"))
     acts3 = [a for g in r3["changes"] for a in g["actions"]]
-    check("systemctl restart --no-block opencanary" in acts3, "PPPoE -> DHCP: honeypot restart queued too")
+    check("systemctl try-restart --no-block opencanary" in acts3, "PPPoE -> DHCP: honeypot try-restart queued too")
     check("systemctl disable --now ppp@tuxwall_wan.service" in acts3, "PPPoE -> DHCP: pppd stopped")
     code, out3 = A.apply(dict({"topology": {k: t3[k] for k in ("wan", "lan", "opt", "vpn")}}, plan_hash=r3["plan_hash"]),
                          root=b.root, runner=Runner(), schedule=lambda *a: None)
