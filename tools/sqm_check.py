@@ -89,7 +89,8 @@ class Sandbox:
 
     def run(self, *args):
         open(self.log, "w").close()
-        env = {"PATH": self.stub + ":/usr/bin:/bin", "SQM_LOG": self.log, "TUXWALL_LIB_DIR": LIB_DIR}
+        env = {"PATH": self.stub + ":/usr/bin:/bin", "SQM_LOG": self.log, "TUXWALL_LIB_DIR": LIB_DIR,
+               "TUXWALL_SQM_STATE": os.path.join(self.dir, "sqm.wan")}
         p = subprocess.run(["bash", self.script, *args], capture_output=True, text=True, env=env, timeout=60)
         with open(self.log) as f:
             calls = [line.rstrip("\n") for line in f]
@@ -117,6 +118,37 @@ def scenario(name, files, want, route=""):
         check(dry_commands(out) == want, name + ": --dry-run prints the same commands\n  got  {}".format(
             dry_commands(out)))
         check("nothing changed" in out, name + ": --dry-run says nothing changed")
+    finally:
+        sb.close()
+
+
+def t_prev_wan():
+    """3.7.0 (lab finding): the WAN moved (PPPoE: port -> ppp0; a port swap) - the previous WAN's
+    CAKE and ingress redirect into the recreated IFB are removed first, or every frame arriving
+    on that port is dropped. Only the device this script shaped last (state in /run)."""
+    sb = Sandbox()
+    try:
+        state = os.path.join(sb.dir, "sqm.wan")
+        sb.write("sqm.conf", "WAN=ppp0\n")
+        rc, out, calls = sb.run()
+        check(rc == 0 and calls == expected("ppp0", "95mbit", "920mbit"), "no state: nothing else touched (%r)" % calls)
+        check(open(state).read().strip() == "ppp0", "state records the shaped WAN")
+        with open(state, "w") as f:
+            f.write("eth0\n")
+        rc, out, calls = sb.run("--dry-run")
+        check(rc == 0 and calls == [] and dry_commands(out)[:2] == ["tc qdisc del dev eth0 root", "tc qdisc del dev eth0 ingress"],
+              "dry run: shows freeing eth0, runs nothing (%r)" % dry_commands(out)[:3])
+        check(open(state).read().strip() == "eth0", "dry run leaves the state alone")
+        rc, out, calls = sb.run()
+        check(rc == 0 and calls == ["tc qdisc del dev eth0 root", "tc qdisc del dev eth0 ingress"]
+              + expected("ppp0", "95mbit", "920mbit"), "previous WAN eth0 freed before ppp0 is shaped (%r)" % calls[:3])
+        check("previous WAN eth0" in out and open(state).read().strip() == "ppp0", "says so; state = ppp0")
+        rc, out, calls = sb.run()
+        check(calls == expected("ppp0", "95mbit", "920mbit"), "same WAN again: no extra commands")
+        with open(state, "w") as f:
+            f.write("eth0; reboot\n")
+        rc, out, calls = sb.run()
+        check(calls == expected("ppp0", "95mbit", "920mbit"), "a malformed state is ignored")
     finally:
         sb.close()
 
@@ -301,6 +333,7 @@ def main():
     check(idx.startswith("100755"), "git records the script as 0755 (the .deb installs it 0755)")
     check(not os.path.exists(os.path.join(ROOT, "scripts/tuxwall-sqm.sh")), "one script: scripts/ copy is gone")
     check(subprocess.run(["bash", "-n", SCRIPT]).returncode == 0, "bash -n")
+    t_prev_wan()
     t_conf_roundtrip()
     t_status_unpinned()
     t_link()

@@ -94,6 +94,19 @@ case "${LINK:-}" in
         echo "warning: unknown LINK=${LINK} in $SQM_CONF - using overhead 18 mpu 64" ;;
 esac
 
+# A previous WAN (this boot) still has CAKE and an ingress redirect into $IFB, which is
+# deleted and recreated below: once it is gone, everything arriving on that port is dropped -
+# a PPPoE port carries the session (lab finding, 3.7.0), a swapped-out WAN port may now be a
+# LAN. Free it first, before waiting for the new WAN (ppp0 appears only after the login).
+SQM_STATE="${TUXWALL_SQM_STATE:-/run/tuxwall-sqm.wan}"
+_old="$(cat "$SQM_STATE" 2>/dev/null || true)"
+if [[ "$_old" =~ ^[A-Za-z0-9_.@-]{1,15}$ ]] && [ "$_old" != "$WAN" ]; then
+    run tc qdisc del dev "$_old" root 2>/dev/null || true
+    run tc qdisc del dev "$_old" ingress 2>/dev/null || true
+    echo "SQM: the previous WAN $_old is no longer shaped"
+    [ "$DRY_RUN" = 1 ] || rm -f "$SQM_STATE"
+fi
+
 # Wait up to 30s for the WAN port (reboot ordering)
 n=0
 while ! ip link show "$WAN" >/dev/null 2>&1; do
@@ -135,5 +148,6 @@ run tc qdisc replace dev "$IFB" root cake \
 if [ "$DRY_RUN" = 1 ]; then
     echo "SQM dry run: up=$UP_RATE down=$DOWN_RATE on $WAN (+$IFB) - nothing changed"
 else
+    echo "$WAN" > "$SQM_STATE" 2>/dev/null || true
     echo "SQM active: up=$UP_RATE down=$DOWN_RATE on $WAN (+$IFB)"
 fi
