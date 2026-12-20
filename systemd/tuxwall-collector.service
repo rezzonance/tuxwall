@@ -61,8 +61,8 @@ SystemCallFilter=~@privileged @resources
 CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-MemoryHigh=384M
-MemoryMax=512M
+MemoryHigh=768M
+MemoryMax=1G
 TasksMax=256
 
 [Install]

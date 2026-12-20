@@ -93,7 +93,7 @@ PUBLIC_BANS_MAX = 5000
 # headroom while bounding the cost: ~330 B/row of JSON (about 16 MB at the
 # cap, paged 5000 rows per request; installs in Automatic mode pull it every
 # 10 minutes, the plain-text list is ~15 B/row), and each cached view holds
-# its rows in memory (~30 MB at the cap; MemoryMax is 512M). Installs page
+# its rows in memory (~30 MB at the cap; MemoryMax is 1G). Installs page
 # through up to 10 x 5000 = 50k rows - keep the two in step.
 INTERNAL_BANS_MAX = 50000
 PUBLIC_CACHE_SECONDS = 60
