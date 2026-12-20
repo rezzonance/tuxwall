@@ -64,6 +64,10 @@ jobs:
         # pure tests: temp root, subprocess + collector transport stubbed, loopback-only load test
         run: python3 tools/deception_check.py
 
+      - name: Install canaries (shipped OpenCanary files, deploy script failure cleanup, install job state machine; fake script)
+        # pure tests: temp dir, stub systemctl/ufw, fake deploy script run without systemd-run, fixtures for the preconditions
+        run: python3 tools/canary_install_check.py
+
       - name: Custom banlist sync (diff, refresh, guards, add/remove; fake cscli in a temp root)
         # pure tests: banlist file in a temp dir, cscli answered from an in-memory decision table
         run: python3 tools/custom_blocklist_check.py

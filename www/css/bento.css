@@ -3660,6 +3660,64 @@ body.light-theme .is-allowed .fw-legend-pct { color: #18762b; }
 #view-security .dec-pane .dec-guard-since { font-size: 11.5px; }
 
 
+/* Honeypot prompt + Install canaries (shown while a trap is off / not installed) */
+#view-security .dec-pane .dec-prompt-body,
+#view-security .dec-pane .dec-install-body { padding: 4px 16px 14px; font-size: 13px; line-height: 1.55; }
+#view-security .dec-pane .dec-prompt-body .dec-chips { padding: 4px 0 0; }
+#view-security .dec-pane .dec-prompt-lead { margin: 8px 0 0; color: var(--text); max-width: 80ch; }
+#view-security .dec-pane .dec-prompt-list { margin: 10px 0 0; padding-left: 18px; color: color-mix(in srgb, var(--text) 85%, var(--muted)); max-width: 90ch; }
+#view-security .dec-pane .dec-prompt-list li + li { margin-top: 4px; }
+#view-security .dec-pane .dec-prompt-list code,
+#view-security .dec-pane .dec-install-body code {
+  font-family: var(--mono); font-size: 11.5px; padding: 1px 5px; border-radius: 5px;
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text);
+}
+#view-security .dec-pane .dec-prompt-note { margin: 10px 0 0; font-size: 12.5px; }
+#view-security .dec-pane .dec-install { border-top: 1px solid var(--border); }
+#view-security .dec-pane .dec-install-body .dec-panel-h { margin: 16px 0 0; }
+#view-security .dec-pane .dec-install-actions { border-top: 1px solid var(--border); }
+#view-security .dec-pane .dec-install-note { font-size: 12px; color: var(--muted); margin-right: auto; }
+#view-security .dec-pane .dec-install-actions > .btn { margin-left: 0; }
+#view-security .dec-pane .dec-install-result {
+  margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 13px;
+  border: 1px solid color-mix(in srgb, var(--dec-k, var(--accent)) 35%, var(--border));
+  background: color-mix(in srgb, var(--dec-k, var(--accent)) 8%, transparent);
+}
+#view-security .dec-pane .dec-install-result[data-kind="ok"] { --dec-k: var(--green); }
+#view-security .dec-pane .dec-install-result[data-kind="bad"] { --dec-k: var(--red); }
+#view-security .dec-pane .dec-install-result[data-kind="warn"] { --dec-k: var(--amber); }
+#view-security .dec-pane .dec-install-result[data-kind="run"] { --dec-k: var(--accent); }
+#view-security .dec-pane .dec-install-result b { color: color-mix(in srgb, var(--dec-k) 70%, var(--text)); }
+#view-security .dec-pane .dec-install-undo { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+#view-security .dec-pane .dec-steps,
+#view-security .dec-pane .dec-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+#view-security .dec-pane .dec-steps li,
+#view-security .dec-pane .dec-checks li { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+#view-security .dec-pane .dec-step-n,
+#view-security .dec-pane .dec-check-i {
+  flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+  font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; transform: translateY(5px);
+  border: 1px solid var(--border); color: var(--muted);
+}
+#view-security .dec-pane .dec-step-l { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
+#view-security .dec-pane .dec-steps li[data-st="done"] .dec-step-n { border-color: color-mix(in srgb, var(--green) 50%, var(--border)); color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
+#view-security .dec-pane .dec-steps li[data-st="done"] .dec-step-l { color: var(--text); }
+#view-security .dec-pane .dec-steps li[data-st="active"] .dec-step-n { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+#view-security .dec-pane .dec-steps li[data-st="active"] .dec-step-l { color: var(--text); font-weight: 600; }
+#view-security .dec-pane .dec-steps li[data-st="failed"] .dec-step-n { border-color: var(--red); color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+#view-security .dec-pane .dec-steps li[data-st="failed"] .dec-step-l { color: color-mix(in srgb, var(--red) 75%, var(--text)); font-weight: 600; }
+#view-security .dec-pane .dec-checks li[data-ok="1"] .dec-check-i { border-color: color-mix(in srgb, var(--green) 50%, var(--border)); color: var(--green); }
+#view-security .dec-pane .dec-checks li[data-ok="0"] .dec-check-i { border-color: var(--amber); color: var(--amber); background: color-mix(in srgb, var(--amber) 10%, transparent); }
+#view-security .dec-pane .dec-checks li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+#view-security .dec-pane .dec-checks b { color: var(--text); font-weight: 600; }
+#view-security .dec-pane .dec-install-out { margin: 12px 0 0; }
+#view-security .dec-pane .dec-install-out summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+#view-security .dec-pane .dec-install-out pre {
+  margin: 8px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto; border-radius: 8px;
+  font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--text) 5%, transparent); border: 1px solid var(--border);
+}
+
 @media (max-width: 1100px) {
   #view-security .dec-pane .dec-activity-grid { grid-template-columns: minmax(0, 1fr); }
   #view-security .dec-pane .dec-panel + .dec-panel { border-left: 0; border-top: 1px solid var(--border); }
@@ -3674,7 +3732,10 @@ body.light-theme .is-allowed .fw-legend-pct { color: #18762b; }
   #view-security .dec-pane .dec-meta,
   #view-security .dec-pane .dec-hint,
   #view-security .dec-pane .dec-panel,
+  #view-security .dec-pane .dec-prompt-body,
+  #view-security .dec-pane .dec-install-body,
   #view-security .dec-pane .dec-guard { padding-left: 12px; padding-right: 12px; }
+  #view-security .dec-pane .dec-install-note { flex: 1 1 100%; }
 }
 
 /* ============================================================================

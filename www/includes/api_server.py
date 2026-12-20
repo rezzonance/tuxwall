@@ -2096,6 +2096,8 @@ ADMIN_GET_PREFIXES = (
     # config view shows the API key's first/last 4 characters (3.3.6).
     "/api/security/ai-summary",
     "/api/security/ai-config",
+    # Install canaries (3.7.x): the job's output tail names paths and the WAN address
+    "/api/security/canary/install",
     # device monitoring: the local indicator list and the device alert
     # settings (3.3.7; device detail is admin-only in devices_get)
     "/api/devices/indicators",
@@ -4969,6 +4971,11 @@ def route_get_security_canary(self, path, identity):
     self._send(200, _dec.build_canary())
 
 
+def route_get_security_canary_install(self, path, identity):
+    # admin only (ADMIN_GET_PREFIXES): the job's output tail names paths and the WAN address
+    self._send(200, _dec.canary_install_status())
+
+
 def route_get_security_tripwire(self, path, identity):
     self._send(200, _tw.tripwire_status())
 
@@ -5592,6 +5599,7 @@ GET_ROUTES = (
     ("/api/security/honeypot", route_get_security_honeypot),
     ("/api/security/deception", route_get_security_deception),
     ("/api/security/canary", route_get_security_canary),
+    ("/api/security/canary/install", route_get_security_canary_install),
     ("/api/security/tripwire", route_get_security_tripwire),
     ("/api/security/tripwire/history", route_get_security_tripwire_history),
     ("/api/security/tripwire/recovery", route_get_security_tripwire_recovery),
@@ -6175,6 +6183,17 @@ def route_post_crowdsec_blocklist_remove(self, path, identity, body, raw):
 def route_post_security_canary_config(self, path, identity, body, raw):
     result = _dec.set_canary_enabled(bool(body.get("enabled")))
     self._send(200 if result.get("ok") else 400, result)
+
+
+def route_post_security_canary_install(self, path, identity, body, raw):
+    # Install canaries (admin + same Origin, the POST default): runs the shipped
+    # deploy-opencanary.sh as root in a transient unit; the body only confirms
+    who = (identity or {}).get("username") or "?"
+    try:
+        code, result = _dec.canary_install_post(body, who)
+    except Exception as exc:
+        code, result = 500, {"ok": False, "error": str(exc)[:200]}
+    self._send(code, result)
 
 
 def route_post_security_canary_libs_check(self, path, identity, body, raw):
@@ -6942,6 +6961,7 @@ POST_ROUTES = (
     ("/api/crowdsec/blocklist/add", route_post_crowdsec_blocklist_add),
     ("/api/crowdsec/blocklist/remove", route_post_crowdsec_blocklist_remove),
     ("/api/security/canary/config", route_post_security_canary_config),
+    ("/api/security/canary/install", route_post_security_canary_install),
     (("/api/security/canary/libs/check", "/api/security/canary/libs/update"), route_post_security_canary_libs_check),
     (("/api/security/tripwire/config", "/api/security/tripwire/resolve", "/api/security/tripwire/checks", "/api/security/tripwire/test", "/api/security/tripwire/recovery/start", "/api/security/tripwire/recovery/extend", "/api/security/tripwire/recovery/end", "/api/security/tripwire/recovery/brief"), route_post_security_tripwire_config),
     ("/api/security/honeypot/config", route_post_security_honeypot_config),

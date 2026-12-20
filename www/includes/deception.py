@@ -839,7 +839,8 @@ def build_canary():
     # next poll after its background refresh, the library job as it runs
     ban_count, last_ban_ip, bans_at = _canary_ban_snapshot()
     return dict(data, bans_active=ban_count, last_ban_ip=last_ban_ip, bans_checked_at=bans_at,
-                bans_pending=ban_count is None, libs=canary_libs_status())
+                bans_pending=ban_count is None, libs=canary_libs_status(),
+                installed=_canary_can_manage(), install=_canary_install_snapshot(admin=False))
 
 
 def _build_canary():
@@ -1195,6 +1196,407 @@ def _canary_service_active():
                               capture_output=True, timeout=5).returncode == 0
     except Exception:
         return True
+
+
+# --- Install canaries (Security > Deception, admin; 3.7.x) --------------------
+# The package ships the OpenCanary deployment inactive under
+# CANARY_INSTALL_DIR; nothing runs it at package install. POST
+# /api/security/canary/install (admin, same Origin, {"confirm": true}; nothing
+# from the body reaches a command line) checks the preconditions, then runs the
+# fixed script with no arguments as root in the transient unit
+# CANARY_INSTALL_UNIT (outside the API sandbox: apt writes /usr, the script
+# writes /etc/systemd/system, /opt, ufw), streams its output in a background
+# thread and keeps the job state here and in CANARY_INSTALL_STATE_FILE.
+# One job at a time (lock + fixed unit name); a POST while one runs returns it.
+# The script's own preflight stays the authority; it undoes a failed run itself
+# (service disabled, its WAN rules removed, the unit removed again).
+CANARY_INSTALL_DIR = "/usr/local/share/tuxwall/scripts/opencanary"
+CANARY_INSTALL_SCRIPT = CANARY_INSTALL_DIR + "/deploy-opencanary.sh"
+CANARY_INSTALL_TMPL = CANARY_INSTALL_DIR + "/opencanary.conf.tmpl"
+CANARY_INSTALL_UNIT = "tuxwall-canary-install"
+CANARY_INSTALL_SYSTEMD_RUN = "/usr/bin/systemd-run"
+CANARY_INSTALL_BASH = "/bin/bash"
+CANARY_INSTALL_TIMEOUT = 1200
+CANARY_INSTALL_STATE_FILE = "/var/lib/tuxwall/canary-install.json"
+CANARY_INSTALL_PYPI = ("pypi.org", 443)
+CANARY_INSTALL_PREFLIGHT_TTL = 30
+CANARY_INSTALL_TAIL = 40
+# (n, the script's "== n/6 <title> ==" title (its start), label shown on the page);
+# tools/canary_install_check.py keeps this table and the script in step
+CANARY_INSTALL_STEPS = (
+    (1, "system user + directories", "Create the opencanary system user"),
+    (2, "venv + opencanary", "Download OpenCanary and scapy from PyPI"),
+    (3, "config template + renderer + webhook handler", "Install the config, renderer and webhook handler"),
+    (4, "dashboard receiver", "Connect the canary to the dashboard"),
+    (5, "systemd unit + start the canary", "Install the service and start the canary"),
+    (6, "firewall: open WAN IPv4 rules", "Open WAN IPv4 rules for the ports it bound"),
+)
+_CANARY_INSTALL_STEP_RE = re.compile(r"^== ([1-6])/6 (.*?) ==\s*$")
+_CANARY_INSTALL_PHASE_RE = re.compile(r"^== (preflight|egress containment|cleanup)\b")
+_CANARY_INSTALL_LOCK = threading.Lock()
+_CANARY_INSTALL_JOB = {"loaded": False}
+_CANARY_INSTALL_PRE = {"ts": 0.0, "data": None}
+
+
+def _canary_install_versions():
+    """{"opencanary": X, "scapy": Y} from the shipped script's pinned
+    versions (the one place they are set)."""
+    out = {}
+    try:
+        with open(CANARY_INSTALL_SCRIPT, encoding="utf-8", errors="replace") as f:
+            text = f.read(65536)
+    except OSError:
+        return out
+    for key, name in (("OPENCANARY_VERSION", "opencanary"), ("SCAPY_VERSION", "scapy")):
+        m = re.search(r"^%s=([0-9][0-9A-Za-z.]*)\s*$" % key, text, re.M)
+        if m:
+            out[name] = m.group(1)
+    return out
+
+
+def _canary_install_ports():
+    """[{"name", "port"}] TCP decoys the shipped template enables (the
+    retired SNMP/UDP module never counts), sorted by port."""
+    try:
+        with open(CANARY_INSTALL_TMPL, encoding="utf-8") as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        return []
+    out = []
+    for k, v in conf.items() if isinstance(conf, dict) else ():
+        if not (isinstance(k, str) and k.endswith(".enabled") and v is True):
+            continue
+        name = k[:-len(".enabled")]
+        if name in CANARY_UDP_MODULES:
+            continue
+        try:
+            port = int(conf.get(name + ".port"))
+        except (TypeError, ValueError):
+            continue
+        if 1 <= port <= 65535:
+            out.append({"name": name, "port": port})
+    return sorted(out, key=lambda m: m["port"])
+
+
+def _canary_install_conflicts(ports, wan_ip, ss_out):
+    """{port: program} for decoy ports another listener blocks: anything but
+    twistd on 0.0.0.0 / [::] / * / the WAN IPv4 (the script's preflight rule)."""
+    taken = {}
+    want = {int(p) for p in ports}
+    for line in (ss_out or "").splitlines():
+        f = line.split()
+        if len(f) < 4 or "twistd" in line:
+            continue
+        addr, _, port = f[3].rpartition(":")
+        try:
+            port = int(port)
+        except ValueError:
+            continue
+        if port not in want or port in taken:
+            continue
+        if addr in ("0.0.0.0", "[::]", "*") or (wan_ip and addr == wan_ip):
+            m = re.search(r'\(\("([^"]+)"', line)
+            taken[port] = m.group(1) if m else "another program"
+    return taken
+
+
+def _canary_install_reachable():
+    try:
+        socket.create_connection(CANARY_INSTALL_PYPI, timeout=5).close()
+        return True
+    except OSError:
+        return False
+
+
+def _canary_install_preflight(force=False):
+    """The preconditions, each {"id", "ok", "label", "message"}; cached for
+    CANARY_INSTALL_PREFLIGHT_TTL (one DNS lookup + TCP connect to PyPI)."""
+    now = time.time()
+    with _CANARY_INSTALL_LOCK:
+        cached = _CANARY_INSTALL_PRE["data"]
+        if cached is not None and not force and now - _CANARY_INSTALL_PRE["ts"] < CANARY_INSTALL_PREFLIGHT_TTL:
+            return [dict(c) for c in cached]
+    checks = []
+    sysd = os.path.exists(CANARY_INSTALL_SYSTEMD_RUN) and os.path.isdir("/run/systemd/system")
+    checks.append({"id": "systemd", "ok": sysd, "label": "systemd",
+                   "message": "systemd-run is available" if sysd else
+                   "This system does not run systemd - the install needs systemd-run"})
+    wan = _honey_wan_iface()
+    wan_ip = _canary_wan_ip(wan) if wan else None
+    checks.append({"id": "wan", "ok": bool(wan_ip), "label": "Public WAN IPv4",
+                   "message": ("The WAN has a public IPv4 address" if wan_ip else
+                               "No public IPv4 address on the WAN%s. The canary binds the WAN IPv4 only; "
+                               "behind CGNAT or double NAT it cannot run." % (" (%s)" % wan if wan else ""))})
+    mods = _canary_install_ports()
+    ports = [m["port"] for m in mods]
+    ssh_port = next((m["port"] for m in mods if m["name"] == "ssh"), None)
+    taken = {}
+    skipped = []
+    ss_ok = True
+    try:
+        ss = subprocess.run(["ss", "-Htlnp"], capture_output=True, text=True, timeout=10)
+        ss_ok = ss.returncode == 0
+        taken = _canary_install_conflicts(ports, wan_ip, ss.stdout) if ss_ok else {}
+    except Exception:
+        ss_ok = False
+    if not ports:
+        msg = "The canary template is missing - update TuxWall"
+    elif not ss_ok:
+        msg = "Could not list the listening ports (ss failed)"
+    else:
+        # The router's own SSH server on the SSH decoy's port does not block the
+        # install: the script leaves that one decoy out (same rule there).
+        if ssh_port in taken:
+            skipped = [{"name": "ssh", "port": ssh_port, "by": taken.pop(ssh_port)}]
+        left = [p for p in ports if p != ssh_port] if skipped else ports
+        if not left:
+            taken[ssh_port] = skipped.pop()["by"]      # nothing else to install: it blocks after all
+        if taken:
+            msg = "Taken: %s. Stop or move that program, then check again." % ", ".join(
+                "%d/tcp by %s" % (p, who) for p, who in sorted(taken.items()))
+        else:
+            msg = "Ports %s are free on the WAN IPv4" % ", ".join(str(p) for p in left)
+        if skipped:
+            msg += ("%sPort %d is used by this router's own SSH server (%s), so the SSH decoy is left out."
+                    % (" " if taken else ". ", ssh_port, skipped[0]["by"]))
+    checks.append({"id": "ports", "ok": bool(ports) and ss_ok and not taken, "label": "Decoy ports free",
+                   "message": msg, "skipped": [{"name": s["name"], "port": s["port"]} for s in skipped]})
+    net = _canary_install_reachable()
+    checks.append({"id": "internet", "ok": net, "label": "PyPI reachable",
+                   "message": "pypi.org answers on port 443" if net else
+                   "pypi.org is not reachable on port 443 - the install downloads OpenCanary from PyPI"})
+    with _CANARY_INSTALL_LOCK:
+        _CANARY_INSTALL_PRE.update(ts=time.time(), data=[dict(c) for c in checks])
+    return checks
+
+
+def _canary_install_save_locked():
+    job = {k: v for k, v in _CANARY_INSTALL_JOB.items() if k != "loaded" and not k.startswith("_")}
+    try:
+        os.makedirs(os.path.dirname(CANARY_INSTALL_STATE_FILE), exist_ok=True)
+        tmp = CANARY_INSTALL_STATE_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(job, f)
+        os.chmod(tmp, 0o600)        # the output tail names the WAN address
+        os.replace(tmp, CANARY_INSTALL_STATE_FILE)
+    except OSError as exc:
+        print("[canary-install] cannot save %s: %s" % (CANARY_INSTALL_STATE_FILE, exc), flush=True)
+
+
+def _canary_unit_active(unit):
+    try:
+        return subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                              capture_output=True, timeout=5).returncode == 0
+    except Exception:
+        return False
+
+
+def _canary_install_load_locked():
+    """First use after an API start: the last job from the state file. A job
+    saved as running whose thread died with the previous API process is
+    followed through its transient unit until that ends."""
+    if _CANARY_INSTALL_JOB.get("loaded"):
+        return
+    _CANARY_INSTALL_JOB["loaded"] = True
+    try:
+        with open(CANARY_INSTALL_STATE_FILE) as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = None
+    if isinstance(saved, dict):
+        _CANARY_INSTALL_JOB.update(saved)
+        if saved.get("running"):
+            _CANARY_INSTALL_JOB["orphan"] = True
+
+
+def _canary_install_orphan_locked():
+    """A job left running by a previous API process: still running while its
+    unit is; when the unit is gone, judged by the result on the box."""
+    if not (_CANARY_INSTALL_JOB.get("running") and _CANARY_INSTALL_JOB.get("orphan")):
+        return
+    if _canary_unit_active(CANARY_INSTALL_UNIT):
+        _CANARY_INSTALL_JOB["message"] = ("The dashboard restarted during the install - it is still running; "
+                                          "the result shows when it ends")
+        return
+    ok = _canary_can_manage() and _canary_service_active()
+    _CANARY_INSTALL_JOB.update(
+        running=False, orphan=False, finished=int(time.time()), ok=ok,
+        failed_step=0 if ok else int(_CANARY_INSTALL_JOB.get("step") or 0),
+        message="OpenCanary is installed and running" if ok else
+        "The install was interrupted (the dashboard restarted while it ran). Full output: "
+        "journalctl -u %s" % CANARY_INSTALL_UNIT)
+    _canary_install_save_locked()
+
+
+def _canary_install_snapshot(admin=True):
+    """Job state for the page: step n of 6, its label, ok / failed and the
+    reason; the output tail (it names paths and the WAN address) for admins only."""
+    with _CANARY_INSTALL_LOCK:
+        _canary_install_load_locked()
+        _canary_install_orphan_locked()
+        job = dict(_CANARY_INSTALL_JOB)
+    step = int(job.get("step") or 0)
+    label = next((s[2] for s in CANARY_INSTALL_STEPS if s[0] == step), "")
+    out = {"running": bool(job.get("running")), "started": job.get("started"), "finished": job.get("finished"),
+           "ok": job.get("ok"), "step": step, "of": len(CANARY_INSTALL_STEPS), "label": label,
+           "phase": job.get("phase") or "", "failed_step": int(job.get("failed_step") or 0),
+           "message": job.get("message") or ""}
+    if admin:
+        out["by"] = job.get("by") or ""
+        out["tail"] = list(job.get("tail") or [])
+        out["errors"] = list(job.get("errors") or [])
+    return out
+
+
+def _canary_install_cmd():
+    """Fixed command, no request data: bash + the shipped script, as root in a
+    transient unit (systemd-run --wait --pipe passes output and exit code
+    through; the fixed unit name makes a second run fail instead of racing).
+    Without systemd (tests) the script runs directly."""
+    cmd = [CANARY_INSTALL_BASH, CANARY_INSTALL_SCRIPT]
+    if os.path.exists(CANARY_INSTALL_SYSTEMD_RUN) and os.path.isdir("/run/systemd/system"):
+        return [CANARY_INSTALL_SYSTEMD_RUN, "--wait", "--pipe", "--collect", "--quiet",
+                "--unit=" + CANARY_INSTALL_UNIT, "--description=TuxWall: install OpenCanary",
+                "-p", "RuntimeMaxSec=%d" % CANARY_INSTALL_TIMEOUT] + cmd
+    return cmd
+
+
+def _canary_install_line(line):
+    """One output line -> job state (step, phase, errors, tail)."""
+    line = line.rstrip("\r\n")
+    with _CANARY_INSTALL_LOCK:
+        job = _CANARY_INSTALL_JOB
+        tail = job.setdefault("tail", [])
+        tail.append(line[:300])
+        del tail[:-CANARY_INSTALL_TAIL]
+        m = _CANARY_INSTALL_STEP_RE.match(line)
+        p = _CANARY_INSTALL_PHASE_RE.match(line)
+        if m:
+            job.update(step=int(m.group(1)), phase="", _in_error=False)
+            _canary_install_save_locked()
+        elif p:
+            job.update(phase=p.group(1), _in_error=False)
+        elif line.startswith("ERROR:"):
+            job.setdefault("errors", []).append(line[6:].strip()[:300])
+            job["_in_error"] = True
+        elif job.get("_in_error") and line.startswith("       ") and len(job.get("errors") or []) < 8:
+            job["errors"].append(line.strip()[:300])
+        else:
+            job["_in_error"] = False
+
+
+def _canary_install_result(rc, job):
+    """(ok, message) of a finished run."""
+    errors = list(job.get("errors") or [])
+    step = int(job.get("step") or 0)
+    label = next((s[2] for s in CANARY_INSTALL_STEPS if s[0] == step), "")
+    tail = "\n".join(job.get("tail") or [])
+    if rc == 0:
+        return True, "OpenCanary is installed and running"
+    if rc is None:
+        return False, "The install could not be started: %s" % (job.get("_exc") or "unknown error")
+    if not step and CANARY_INSTALL_UNIT in tail and "already" in tail:
+        return False, "Another canary install is already running"
+    where = ("step %d of %d (%s)" % (step, len(CANARY_INSTALL_STEPS), label)) if step else "the start"
+    if step == 3 and job.get("preflight_seen"):
+        where = "the preflight check after step 3"
+    if errors:
+        return False, "Failed at %s: %s" % (where, errors[0])
+    if rc in (143, 137) or rc < 0:
+        return False, "Failed at %s: the install was stopped (time limit %d min)" % (
+            where, CANARY_INSTALL_TIMEOUT // 60)
+    return False, "Failed at %s (exit %s) - see the output below" % (where, rc)
+
+
+def _canary_install_run(who):
+    rc = None
+    try:
+        proc = subprocess.Popen(_canary_install_cmd(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+        for line in proc.stdout:
+            if line.startswith("== preflight"):
+                with _CANARY_INSTALL_LOCK:
+                    _CANARY_INSTALL_JOB["preflight_seen"] = True
+            _canary_install_line(line)
+        rc = proc.wait()
+    except Exception as exc:
+        with _CANARY_INSTALL_LOCK:
+            _CANARY_INSTALL_JOB["_exc"] = exc.__class__.__name__
+    with _CANARY_INSTALL_LOCK:
+        job = _CANARY_INSTALL_JOB
+        ok, msg = _canary_install_result(rc, job)
+        job.update(running=False, finished=int(time.time()), ok=ok, rc=rc, message=msg[:500],
+                   failed_step=0 if ok else int(job.get("step") or 0), phase="")
+        job.pop("_in_error", None)
+        job.pop("_exc", None)
+        _canary_install_save_locked()
+    print("[canary-install] by %s: %s" % (who, msg), flush=True)
+    _honey_log("canary %s by %s" % ("installed" if ok else "install failed", who))
+    with _CANARY_VIEW_LOCK:
+        _CANARY_VIEW.update(ts=0.0, data=None)
+    if ok:
+        try:
+            start_canary_fw_watchdog()      # its WAN rules follow the live listeners from now on
+        except Exception as exc:
+            print("[canary-install] watchdog not started: %r" % (exc,), flush=True)
+
+
+def _canary_install_start(who):
+    """Start the job unless one runs; (started, snapshot)."""
+    with _CANARY_INSTALL_LOCK:
+        _canary_install_load_locked()
+        _canary_install_orphan_locked()
+        if _CANARY_INSTALL_JOB.get("running"):
+            started = False
+        else:
+            _CANARY_INSTALL_JOB.clear()
+            _CANARY_INSTALL_JOB.update(loaded=True, running=True, started=int(time.time()), finished=None,
+                                       ok=None, step=0, phase="", message="", by=who, tail=[], errors=[])
+            _canary_install_save_locked()
+            started = True
+    if started:
+        threading.Thread(target=_canary_install_run, args=(who,), name="canary-install", daemon=True).start()
+    return started, _canary_install_snapshot()
+
+
+def canary_install_status():
+    """GET /api/security/canary/install (admin): what Install canaries would
+    do (versions, ports, steps), its preconditions and the job."""
+    installed = _canary_can_manage()
+    job = _canary_install_snapshot()
+    shipped = os.path.isfile(CANARY_INSTALL_SCRIPT)
+    return {
+        "ok": True,
+        "installed": installed,
+        "shipped": shipped,
+        "versions": _canary_install_versions(),
+        "ports": _canary_install_ports(),
+        "steps": [{"n": n, "label": label} for n, _t, label in CANARY_INSTALL_STEPS],
+        "job": job,
+        "preflight": None if (installed or job["running"] or not shipped) else _canary_install_preflight(),
+    }
+
+
+def canary_install_post(body, who):
+    """POST /api/security/canary/install (admin): (status, result). The body
+    only confirms; it never reaches the command."""
+    if not isinstance(body, dict) or body.get("confirm") is not True:
+        return 400, {"ok": False, "error": "confirm must be true"}
+    job = _canary_install_snapshot()
+    if job["running"]:
+        return 200, {"ok": True, "started": False, "running": True, "job": job}
+    if _canary_can_manage():
+        return 409, {"ok": False, "error": "OpenCanary is already installed on this router"}
+    if not os.path.isfile(CANARY_INSTALL_SCRIPT):
+        return 409, {"ok": False, "error": "The canary files are not on this router - update TuxWall"}
+    pre = _canary_install_preflight(force=True)
+    bad = [c for c in pre if not c["ok"]]
+    if bad:
+        return 409, {"ok": False, "error": " ".join(c["message"] for c in bad), "preflight": pre}
+    started, job = _canary_install_start(who)
+    if started:
+        print("[canary-install] started by %s" % who, flush=True)
+    return (202 if started else 200), {"ok": True, "started": started, "running": True, "job": job}
 
 
 # --- Canary firewall watchdog ------------------------------------------------

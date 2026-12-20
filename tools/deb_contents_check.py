@@ -103,6 +103,13 @@ REQUIRED = {
     # the OpenCanary config renderer (opencanary.service ExecStartPre): in the package from 3.6.0,
     # before only deploy-opencanary.sh installed it (a router could keep an old copy for months)
     "./usr/local/sbin/opencanary-render-conf": "-rwxr-xr-x",
+    # the OpenCanary deployment (3.7.x): shipped inactive (postinst never runs it), was scripts/opencanary/;
+    # Security > Deception > Install canaries runs the deploy script (tools/canary_install_check.py)
+    "./usr/local/share/tuxwall/scripts/opencanary/deploy-opencanary.sh": "-rwxr-xr-x",
+    "./usr/local/share/tuxwall/scripts/opencanary/opencanary.conf.tmpl": "-rw-r--r--",
+    "./usr/local/share/tuxwall/scripts/opencanary/opencanary.logrotate": "-rw-r--r--",
+    "./usr/local/share/tuxwall/scripts/opencanary/opencanary.service": "-rw-r--r--",
+    "./usr/local/share/tuxwall/scripts/opencanary/tuxwall_canary_handler.py": "-rw-r--r--",
     "./var/www/html/includes/canary_libs.py": None,
     # SSH over IPv6 + WAN blips (3.4.1)
     "./usr/local/sbin/tuxwall-sshd-listen": "-rwxr-xr-x",
@@ -147,6 +154,11 @@ ABSENT = (
     "./var/lib/tuxwall/",                        # runtime state (device monitoring, feeds) never shipped
     "./etc/unbound/unbound.conf.d/tuxwall-freebind.conf",   # postinst-managed (unbound transaction)
     "./etc/sudoers.d/",                          # the agent's sudoers is generated on the box (agent_commands.py)
+    # OpenCanary is installed only by Install canaries (3.7.x): the package never ships it active
+    "./etc/systemd/system/opencanary.service",
+    "./usr/lib/systemd/system/opencanary.service",
+    "./etc/opencanaryd/",
+    "./etc/logrotate.d/opencanary",
 )
 
 
@@ -178,6 +190,12 @@ def main(argv):
     check(not repo_mods - deb_mods, "every www/includes/*.py is in the package (missing: {})".format(sorted(repo_mods - deb_mods)))
     check(not deb_mods - repo_mods, "no module in the package that the repo does not have (extra: {})".format(sorted(deb_mods - repo_mods)))
     check(all(entries[pre + m][1] == "root/root" for m in deb_mods), "every module owned root/root")
+    # the OpenCanary deployment (3.7.x): the package has exactly the repo's files (one source of truth)
+    oc_rel = "usr/local/share/tuxwall/scripts/opencanary/"
+    repo_oc = set(os.listdir(os.path.join(ROOT, "pkg", oc_rel))) - {"__pycache__"}
+    deb_oc = {p[len("./" + oc_rel):] for p in entries if p.startswith("./" + oc_rel) and p != "./" + oc_rel}
+    check(len(repo_oc) >= 5 and repo_oc == deb_oc,
+          "the package ships exactly pkg/%s (repo %s, package %s)" % (oc_rel, sorted(repo_oc), sorted(deb_oc)))
     # the routable.d hooks need networkd-dispatcher (3.6.0: Recommends, the installer adds it too)
     hooks = [p for p in entries if p.startswith("./usr/lib/networkd-dispatcher/") and not p.endswith("/")]
     rec = subprocess.run(["dpkg-deb", "-f", argv[0], "Recommends"], capture_output=True, text=True).stdout

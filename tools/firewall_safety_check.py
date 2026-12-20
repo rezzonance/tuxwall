@@ -1059,7 +1059,7 @@ def t_canary():
     check(n == 2 and CE.copies(new, "v4") == 1, "canary: dedupe keeps the first copy")
     # regression (3.3.1): the installer's marker never matched its own comment
     check("Tuxwall canary egress" not in CE.MARK, "canary: old marker string is not in the comment")
-    for rel in ("tuxwall-install.sh", "pkg/DEBIAN/postinst", "scripts/opencanary/deploy-opencanary.sh"):
+    for rel in ("tuxwall-install.sh", "pkg/DEBIAN/postinst", "pkg/usr/local/share/tuxwall/scripts/opencanary/deploy-opencanary.sh"):
         txt = open(os.path.join(REPO, rel)).read()
         check("canary_egress.py" in txt and 'grep -q "Tuxwall canary egress"' not in txt,
               "canary: %s uses canary_egress.py" % rel)

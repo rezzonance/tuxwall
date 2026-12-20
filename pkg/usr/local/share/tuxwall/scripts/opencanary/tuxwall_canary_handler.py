@@ -6,7 +6,8 @@ emulator. This subclass sends the same Slack-style payload with a short
 timeout and never raises, so a slow or restarting API costs at most a few
 seconds and one lost webhook (the event is still in opencanary.log).
 
-Installed into the canary venv by scripts/opencanary/deploy-opencanary.sh
+Installed into the canary venv by deploy-opencanary.sh (shipped in the package
+under /usr/local/share/tuxwall/scripts/opencanary/, run by Install canaries)
 and referenced from opencanary.conf.tmpl
 ("()": "tuxwall_canary_handler.TimeoutSlackHandler").
 """

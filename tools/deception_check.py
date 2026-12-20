@@ -1089,15 +1089,21 @@ def load_render_conf():
 
 def t_canary_renderer_shipped():
     """Gap 1 (3.6.0): the renderer is a package file - one copy in the repo, the one
-    deploy-opencanary.sh installs; opencanary.service runs the installed path."""
+    deploy-opencanary.sh installs; opencanary.service runs the installed path. 3.7.x:
+    the deployment itself ships in the package (pkg/usr/local/share/tuxwall/scripts/
+    opencanary/, was scripts/opencanary/) and finds the renderer at the same relative
+    path in a checkout and on a router."""
     pkg = os.path.join(ROOT_DIR, "pkg", "usr", "local", "sbin", "opencanary-render-conf")
     check(os.access(pkg, os.X_OK), "renderer in pkg/usr/local/sbin, executable")
-    check(not os.path.exists(os.path.join(ROOT_DIR, "scripts", "opencanary", "opencanary-render-conf")),
-          "no second copy in scripts/opencanary")
-    dep = open(os.path.join(ROOT_DIR, "scripts", "opencanary", "deploy-opencanary.sh")).read()
-    check('"$HERE/../../pkg/usr/local/sbin/opencanary-render-conf" /usr/local/sbin/opencanary-render-conf' in dep,
+    oc = os.path.join(ROOT_DIR, "pkg", "usr", "local", "share", "tuxwall", "scripts", "opencanary")
+    check(not os.path.exists(os.path.join(oc, "opencanary-render-conf")), "no second copy next to the deploy script")
+    check(not os.path.exists(os.path.join(ROOT_DIR, "scripts", "opencanary")), "no second copy in scripts/opencanary")
+    dep = open(os.path.join(oc, "deploy-opencanary.sh")).read()
+    check('RENDER_SRC="$HERE/../../../../sbin/opencanary-render-conf"' in dep
+          and os.path.samefile(os.path.join(oc, "../../../../sbin/opencanary-render-conf"), pkg)
+          and 'install -o root -g root -m 0755 "$RENDER_SRC" /usr/local/sbin/opencanary-render-conf' in dep,
           "deploy-opencanary.sh installs the package file")
-    unit = open(os.path.join(ROOT_DIR, "scripts", "opencanary", "opencanary.service")).read()
+    unit = open(os.path.join(oc, "opencanary.service")).read()
     check("ExecStartPre=+/usr/local/sbin/opencanary-render-conf" in unit, "opencanary.service renders at every start")
 
 

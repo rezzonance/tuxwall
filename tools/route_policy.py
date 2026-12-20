@@ -151,6 +151,11 @@ VIEWER_OK = {
     # advisory ids, plan - no paths). POST /api/security/canary/libs/check (outbound OSV/PyPI query) and
     # POST /api/security/canary/libs/update (root runs canary-libs-update.py: backup, test copy, apply,
     # opencanary restart, rollback) keep the default: admin + same Origin.
+    # Install canaries (3.7.x): GET /api/security/canary/install (versions, decoy ports, preconditions, the
+    # job with its output tail - paths and the WAN address) is admin-only (ADMIN_GET_PREFIXES); POST
+    # /api/security/canary/install (root runs the shipped deploy-opencanary.sh in a transient unit, fixed
+    # command, body only {"confirm": true}) keeps the default: admin + same Origin. Viewers see the job's
+    # step/result without the output on GET /api/security/canary ("installed", "install").
     "GET /api/devices": "device list: identity, health, generic reason, today's traffic totals "
                         "(no findings, indicators or destinations for viewers)",
     "GET /api/devices/summary": "device-threat counts for the Security card / Overview / Home Assistant",

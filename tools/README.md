@@ -129,6 +129,25 @@ the canary firewall plan (IPv4 only, grace before closing) and the cached
 tail read of `opencanary.log`. A loopback load test (127.0.0.2, never the
 WAN) proves one client cannot exceed the per-IP cap and fds stay bounded.
 
+## canary_install_check.py — Install canaries (CI)
+
+```bash
+python3 tools/canary_install_check.py
+```
+
+The OpenCanary deployment shipped in the package
+(`pkg/usr/local/share/tuxwall/scripts/opencanary/`, exactly five files, no
+copy left in `scripts/`) and the dashboard's install job. Static checks of
+`deploy-opencanary.sh` (pinned versions set once, the six `== n/6` steps in
+step with `deception.CANARY_INSTALL_STEPS`, unit installed only after the
+preflight, traps); its failure cleanup runs with stub `systemctl`/`ufw`
+(disables only what it started, deletes only the WAN rules it added, removes
+only a unit it created). The job runs a fake script in a temp dir (no
+systemd-run): steps, success, failed preflight with its reason, failure
+without ERROR, the one-job lock, the POST gates, the viewer snapshot, a job
+orphaned by an API restart, the fixed systemd-run command; the preconditions
+from fixtures. Nothing is installed, started or opened.
+
 ## allowlist_check.py — CrowdSec allowlists (CI)
 
 ```bash

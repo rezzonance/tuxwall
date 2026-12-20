@@ -300,7 +300,8 @@
         "The **honeypot** holds connections to classic scan ports on the WAN addresses (IPv4 + IPv6): at most 8 per source and 256 in total, 4 h each. The **canary** emulates SSH, VNC, MSSQL and Redis on the WAN IPv4; its firewall rules are open only while it listens.",
         "A catch is banned locally in CrowdSec for 1 year (honeypot: at the hit threshold, with auto-ban on; canary: any TCP interaction).",
         "**Community reporting is on by default**: catches go to tuxwall.org with the attacker IP, port/service and evidence only (the honeypot reports even with auto-ban off). Switch off **Report catches to the community** to keep them on this router.",
-        "Never banned or reported: your LAN, VLAN and WireGuard addresses, the router's own and recent WAN addresses, protected infrastructure, and the DNS, NTP, gateway and mirror hosts the router depends on."
+        "Never banned or reported: your LAN, VLAN and WireGuard addresses, the router's own and recent WAN addresses, protected infrastructure, and the DNS, NTP, gateway and mirror hosts the router depends on.",
+        "**Both start off.** Turn the honeypot on from its card; an administrator installs the canary from its card (**Install canaries** downloads OpenCanary from PyPI and opens the decoy ports only after you confirm)."
       ],
       "ask": "Summarise what my honeypot and canary caught recently, and tell me whether my deception settings are sensible.",
       "a": "t-honeypot"

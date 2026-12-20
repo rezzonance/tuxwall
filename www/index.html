@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=202612200530">
   <link rel="stylesheet" href="/css/polish.css?v=202612200500">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202612200530">
+  <link rel="stylesheet" href="/css/bento.css?v=202612200620">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
@@ -2229,6 +2229,20 @@
       </div>
       <p class="bk-sr" id="dec-live" role="status" aria-live="polite"></p>
 
+      <!-- Honeypot prompt: shown while the honeypot is off (dashboard.js renderHoneyPrompt);
+           the button runs the honeypot card's own Enable (same confirm + firewall snapshot) -->
+      <div class="card dec-card dec-prompt" id="dec-honey-prompt" hidden>
+        <div class="card-head card-head-ico">
+          <span class="card-head-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg></span>
+          <div class="card-head-copy">
+            <h2>The honeypot is off</h2>
+            <span class="muted">Built in, switched off until you turn it on</span>
+          </div>
+          <button id="dec-honey-prompt-on" class="btn btn-sm btn-primary" type="button" hidden>Turn on the honeypot</button>
+        </div>
+        <div class="dec-prompt-body" id="dec-honey-prompt-body"></div>
+      </div>
+
       <div class="card dec-card dec-community" id="dec-community-card">
         <div class="card-head card-head-ico">
           <span class="card-head-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3Z"/></svg></span>
@@ -2281,15 +2295,25 @@
           </div>
           <button id="sec-canary-toggle" class="btn btn-sm btn-act" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/></svg><span>Enable</span></button>
         </div>
+        <!-- Install canaries: shown while OpenCanary is not installed (dashboard.js renderCanaryInstall;
+             GET/POST /api/security/canary/install, admin) -->
+        <div class="dec-install" id="sec-canary-install" hidden>
+          <div class="dec-install-body" id="sec-canary-install-body"></div>
+          <div class="card-toolbar dec-form dec-install-actions" id="sec-canary-install-actions" hidden>
+            <span class="dec-install-note" id="sec-canary-install-note"></span>
+            <button id="sec-canary-install-recheck" class="btn btn-sm" type="button">Check again</button>
+            <button id="sec-canary-install-go" class="btn btn-primary" type="button">Install canaries</button>
+          </div>
+        </div>
         <div class="dec-chips" id="sec-canary-chips" hidden></div>
         <div class="dec-meta" id="sec-canary-meta" hidden></div>
-        <div class="table-wrap">
+        <div class="table-wrap" id="sec-canary-table-wrap">
           <table id="sec-canary-table" data-tw-cap="10">
             <thead><tr><th class="dec-col-time">Time</th><th>Source</th><th class="dec-col-svc">Service</th><th class="dec-col-port">Port</th><th>Detail</th></tr></thead>
             <tbody id="sec-canary-body"></tbody>
           </table>
         </div>
-        <p class="dec-hint">The SSH canary records the usernames and passwords scanners spray (Detail column) &mdash; attacker guesses, not your credentials. Full record: <code>/var/log/opencanary/opencanary.log</code>.</p>
+        <p class="dec-hint" id="sec-canary-log-hint">The SSH canary records the usernames and passwords scanners spray (Detail column) &mdash; attacker guesses, not your credentials. Full record: <code>/var/log/opencanary/opencanary.log</code>.</p>
         <div id="sec-canary-libs" hidden>
           <div class="card-toolbar dec-form">
             <div class="dec-meta" id="sec-canary-libs-meta"></div>
@@ -4284,14 +4308,14 @@
 <script src="/scripts/devices.js?v=202612051347"></script>
 <script src="/scripts/suricata-suppress.js?v=202612051347"></script>
 <script src="/scripts/twchart.js?v=202612051744"></script>
-<script src="/scripts/dashboard.js?v=202612200610"></script>
+<script src="/scripts/dashboard.js?v=202612200905"></script>
 <script src="/scripts/enhance.js?v=202612192330"></script>
 <script src="/scripts/netmap.js?v=202612200500"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
 <script src="/scripts/interfaces.js?v=202612200135"></script>
 <script src="/scripts/firewall-plus.js?v=202612192330"></script>
 <script src="/scripts/ai-panel.js?v=202612051347"></script>
-<script src="/scripts/help-notes.js?v=202612200500"></script>
+<script src="/scripts/help-notes.js?v=202612200620"></script>
 <script src="/scripts/ai-models.js?v=202612051347"></script>
 <script src="/scripts/buttons.js?v=202612200500"></script>
 <!-- IP hover card (global, positioned by JS) -->

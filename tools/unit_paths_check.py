@@ -187,6 +187,10 @@ READ_ONLY = {
     # executed by Update honeypot libraries (3.4.1) via systemd-run, outside the
     # sandbox: it writes /opt/opencanary and restarts opencanary (t_canary_libs)
     "/usr/local/share/tuxwall/scripts/canary-libs-update.py",
+    # Install canaries (3.7.x): the shipped OpenCanary deployment is only read here (template ports,
+    # pinned versions); deploy-opencanary.sh runs via systemd-run, outside the sandbox (writes /usr via
+    # apt, /opt/opencanary, /etc/systemd/system, ufw)
+    "/usr/local/share/tuxwall/scripts/opencanary",
     # Zeek checksum switch (3.3.8): the API only reads these site dirs; the
     # script that edits them (and zeekctl deploy, spool, logs) runs as a
     # transient unit via systemd-run, outside the sandbox (t_zeek_switch)

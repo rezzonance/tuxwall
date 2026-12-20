@@ -4389,7 +4389,13 @@
     // 5. canary
     if (c && c.ok) {
       const l = decCanaryListening(c);
-      if (!c.active) decStat("canary", "Stopped", "no emulators listening", "amber", c.hint || "");
+      const inst = c.install || {};
+      if (c.installed === false) {
+        decStat("canary", inst.running ? `Step ${inst.step || 0}/${inst.of || 6}` : "Off",
+          inst.running ? "installing OpenCanary" : "not installed · see the canary card", "amber",
+          inst.running ? `Installing OpenCanary: step ${inst.step || 0} of ${inst.of || 6}` : "OpenCanary is not installed on this router");
+      }
+      else if (!c.active) decStat("canary", "Stopped", "no emulators listening", "amber", c.hint || "");
       else if (l.of && l.n < l.of) decStat("canary", "Partial", `${l.n} of ${l.of} services listening`, "amber");
       else decStat("canary", "Running", `${l.n} of ${l.of} services listening`, "green");
     } else {
@@ -4536,6 +4542,7 @@
     });
     els.secHoneyBody.innerHTML = rows.join("")
       || `<tr><td colspan="5" class="empty">${hstate === "on" ? "Listening — no scanners trapped since the last restart." : "The honeypot is not listening."}</td></tr>`;
+    renderHoneyPrompt();
     renderDecStats();
     renderDecActivity();
   }
@@ -4551,6 +4558,28 @@
     }
     dec.canary = c;
     dec.canaryErr = "";
+    const notInstalled = c.installed === false;
+    ["sec-canary-table-wrap", "sec-canary-log-hint"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = notInstalled;
+    });
+    els.secCanaryToggle.hidden = notInstalled;
+    if (notInstalled) {
+      if (els.secCanaryChips) els.secCanaryChips.hidden = true;
+      if (els.secCanaryMeta) els.secCanaryMeta.hidden = true;
+      const libs = document.getElementById("sec-canary-libs");
+      if (libs) libs.hidden = true;
+      const inst = c.install || {};
+      els.secCanaryHint.textContent = inst.running
+        ? `Installing · step ${inst.step || 0} of ${inst.of || 6}`
+        : "Not installed — OpenCanary is not on this router yet";
+      const dot = document.getElementById("canary-status-dot");
+      if (dot) dot.dataset.status = inst.running ? "unknown" : "inactive";
+      renderCanaryInstall(c);
+      renderDecStats();
+      return;
+    }
+    renderCanaryInstall(c);
     const mods = c.modules || [];
     const l = decCanaryListening(c);
     els.secCanaryHint.textContent = c.active
@@ -4647,6 +4676,189 @@
     if (job.running) canaryLibsTimer = setTimeout(refreshCanary, 4000);
   }
 
+  // Honeypot prompt (Deception only): while the honeypot is off, a card at the
+  // top says what it is and offers the honeypot card's own Enable.
+  function renderHoneyPrompt() {
+    const card = document.getElementById("dec-honey-prompt");
+    if (!card) return;
+    const d = dec.honey;
+    const conf = (d && d.conf) || {};
+    if (!d || conf.enabled) { card.hidden = true; return; }
+    const admin = isAdminUser();
+    const ports = (conf.ports || []).map((p) => parseInt(p, 10)).filter((p) => p > 0);
+    const thr = conf.ban_threshold || 1;
+    const r = dec.community && dec.community.reporting;
+    const rep = r ? (r.enabled ? "it is on now" : "it is off right now") : "";
+    const chips = decPortChips(ports, false, "Decoy ports");
+    document.getElementById("dec-honey-prompt-body").innerHTML =
+      `<p class="dec-prompt-lead">A tarpit on unused WAN ports. Nothing legitimate connects to them, so whatever does is a scanner: ` +
+      `the honeypot holds the connection open to waste its time.</p>` +
+      (chips ? `<div class="dec-chips">${chips}</div>` : "") +
+      `<ul class="dec-prompt-list">` +
+      `<li>Listens on the WAN addresses only (IPv4 + IPv6) and opens WAN allow rules only for the ports it binds. Your LAN, VLANs and WireGuard are never trapped.</li>` +
+      `<li>${conf.auto_ban ? `Catches are banned locally in CrowdSec for 1 year (after ${thr} hit${thr === 1 ? "" : "s"}).` : "Auto-ban is off: catches are not banned locally until you switch it on."}</li>` +
+      `<li>Catches are reported to the tuxwall.org community ban list while community reporting is on${rep ? ` — ${esc(rep)}` : ""}.</li>` +
+      `</ul>` +
+      (admin ? "" : `<p class="dec-prompt-note muted">An administrator can turn it on.</p>`);
+    document.getElementById("dec-honey-prompt-on").hidden = !admin;
+    card.hidden = false;
+  }
+
+  // Install canaries (Deception only, admin): OpenCanary ships with the package
+  // but inactive. GET /api/security/canary/install -> what it does,
+  // preconditions, the job; POST starts the job (one at a time).
+  const canaryInstall = { data: null, fetchedAt: 0, timer: null, busy: false, done: null };
+  function canaryInstallSteps(steps, job) {
+    const cur = job.running ? job.step || 0 : 0;
+    const failed = job.ok === false ? job.failed_step || 0 : 0;
+    return `<ol class="dec-steps">${(steps || []).map((s) => {
+      let st = "todo";
+      if (job.ok === true) st = "done";
+      else if (failed && s.n === failed) st = "failed";
+      else if (failed && s.n < failed) st = "done";
+      else if (cur && s.n < cur) st = "done";
+      else if (cur && s.n === cur) st = "active";
+      const word = { done: "done", failed: "failed", active: "running", todo: "" }[st];
+      const phase = st === "active" && job.phase
+        ? ` <span class="muted">· ${esc(job.phase === "preflight" ? "checking the WAN address and decoy ports" : job.phase)}</span>` : "";
+      return `<li data-st="${st}"><span class="dec-step-n" aria-hidden="true">${s.n}</span>` +
+        `<span class="dec-step-l">${esc(s.label)}${phase}</span>${word ? `<span class="bk-sr"> (${word})</span>` : ""}</li>`;
+    }).join("")}</ol>`;
+  }
+  // decoys the install will set up: the template's, minus any the pre-check leaves out
+  // (the SSH decoy when this router's own SSH server holds its port)
+  function canaryInstallPorts(d) {
+    const pc = (d.preflight || []).find((p) => p.id === "ports") || {};
+    const skip = new Set((pc.skipped || []).map((m) => m.name));
+    return (d.ports || []).filter((m) => !skip.has(m.name)).map((m) => `${String(m.name).toUpperCase()} ${m.port}`).join(", ");
+  }
+  function canaryInstallWhat(d) {
+    const v = d.versions || {};
+    const ports = esc(canaryInstallPorts(d));
+    return `<ul class="dec-prompt-list">` +
+      `<li>Downloads OpenCanary${v.opencanary ? " " + esc(v.opencanary) : ""} and scapy${v.scapy ? " " + esc(v.scapy) : ""} from PyPI into <code>/opt/opencanary</code>.</li>` +
+      `<li>Creates the <code>opencanary</code> system user and the <code>opencanary</code> service (sandboxed, never root).</li>` +
+      `<li>Opens the decoy ports${ports ? ` <b>${ports}</b>` : ""} on the WAN IPv4 address only, and only the ones the canary really binds. IPv6 and the LAN stay closed.</li>` +
+      `<li>Bans every source that touches them for 1 year and reports it to tuxwall.org while community reporting is on.</li>` +
+      `</ul>`;
+  }
+  function renderCanaryInstall(c) {
+    const box = document.getElementById("sec-canary-install");
+    if (!box) return;
+    const body = document.getElementById("sec-canary-install-body");
+    const actions = document.getElementById("sec-canary-install-actions");
+    const d = canaryInstall.data;
+    const job = (d && d.job) || (c && c.install) || {};
+    if (c && c.installed !== false) {
+      box.hidden = !canaryInstall.done;
+      actions.hidden = true;
+      if (canaryInstall.done) {
+        body.innerHTML = `<p class="dec-install-result" data-kind="ok"><b>Canaries installed.</b> The emulators run on the WAN IPv4; their firewall rules follow the ports they bind.</p>`;
+      }
+      canaryInstallTimerStop();
+      return;
+    }
+    box.hidden = false;
+    const admin = isAdminUser();
+    const lead = `<p class="dec-prompt-lead">OpenCanary is not installed. Its decoy services answer on the WAN IPv4 address, ` +
+      `and any internet source that touches one is a scanner or an attacker.</p>`;
+    if (!admin) {
+      actions.hidden = true;
+      body.innerHTML = lead + (job.running
+        ? `<p class="dec-install-result" data-kind="run">An administrator is installing it: step ${job.step || 0} of ${job.of || 6}${job.label ? ` (${esc(job.label)})` : ""}.</p>`
+        : `<p class="dec-prompt-note muted">An administrator can install it here. It downloads OpenCanary from PyPI and opens the decoy ports on the WAN IPv4 address.</p>`);
+      return;
+    }
+    const age = Date.now() - canaryInstall.fetchedAt;
+    const stale = !d || age > 60000 || (age > 3000 && c && c.install && c.install.running && !(d.job || {}).running);
+    if (stale && !canaryInstall.busy) refreshCanaryInstall();
+    if (!d) {
+      body.innerHTML = lead + `<p class="dec-prompt-note muted">Loading what the install would do…</p>`;
+      actions.hidden = true;
+      return;
+    }
+    let html = lead;
+    if (!d.shipped) {
+      html += `<p class="dec-install-result" data-kind="warn">The canary files are not on this router. Update TuxWall to a release that ships them, then come back here.</p>`;
+      body.innerHTML = html;
+      actions.hidden = true;
+      return;
+    }
+    if (job.running) {
+      html += `<p class="dec-install-result" data-kind="run"><b>Installing</b> — step ${job.step || 0} of ${job.of || 6}. ` +
+        `This takes a few minutes; you can leave this page, it keeps running.</p>` + canaryInstallSteps(d.steps, job);
+      if (job.message) html += `<p class="dec-prompt-note muted">${esc(job.message)}</p>`;
+    } else {
+      if (job.ok === false && job.finished) {
+        html += `<div class="dec-install-result" data-kind="bad"><b>The last install failed</b> (${esc(formatDateTime(job.finished))}). ${esc(job.message || "")}` +
+          `<span class="dec-install-undo">It undid itself: no WAN port was left open and the service is not enabled.</span></div>` +
+          canaryInstallSteps(d.steps, job);
+      }
+      html += `<h3 class="dec-panel-h">What Install canaries does</h3>` + canaryInstallWhat(d);
+      const pre = d.preflight || [];
+      if (pre.length) {
+        html += `<h3 class="dec-panel-h">Before it starts</h3><ul class="dec-checks">` + pre.map((p) =>
+          `<li data-ok="${p.ok ? "1" : "0"}"><span class="dec-check-i" aria-hidden="true">${p.ok ? "✓" : "!"}</span>` +
+          `<span><b>${esc(p.label)}</b><span class="bk-sr">${p.ok ? " (met)" : " (not met)"}</span> <span class="muted">${esc(p.message)}</span></span></li>`).join("") + `</ul>`;
+      }
+    }
+    if ((job.tail || []).length) {
+      html += `<details class="dec-install-out"${job.ok === false ? " open" : ""}><summary>Install output (last ${job.tail.length} lines)</summary>` +
+        `<pre class="mono">${esc(job.tail.join("\n"))}</pre></details>`;
+    }
+    body.innerHTML = html;
+    const pre = d.preflight || [];
+    const blocked = pre.some((p) => !p.ok);
+    actions.hidden = !!job.running;
+    const go = document.getElementById("sec-canary-install-go");
+    go.disabled = blocked || canaryInstall.busy;
+    document.getElementById("sec-canary-install-note").textContent = blocked
+      ? "Fix the points marked above, then check again."
+      : "Asks for confirmation first.";
+    canaryInstallTimerStop();
+    if (job.running) canaryInstall.timer = setTimeout(refreshCanaryInstall, 2500);
+  }
+  function canaryInstallTimerStop() {
+    if (canaryInstall.timer) { clearTimeout(canaryInstall.timer); canaryInstall.timer = null; }
+    return false;
+  }
+  async function refreshCanaryInstall() {
+    if (!isAdminUser()) return;
+    canaryInstall.busy = true;
+    try {
+      const d = await fetchJSON("/api/security/canary/install");
+      const prev = canaryInstall.data && canaryInstall.data.job;
+      canaryInstall.data = d;
+      canaryInstall.fetchedAt = Date.now();
+      const job = d.job || {};
+      // the stat card and the card head follow the fast install poll, not only the canary poll
+      if (dec.canary && dec.canary.installed === false) {
+        dec.canary.install = Object.assign({}, dec.canary.install || {}, job);
+        if (els.secCanaryHint) {
+          els.secCanaryHint.textContent = job.running
+            ? `Installing · step ${job.step || 0} of ${job.of || 6}` : "Not installed — OpenCanary is not on this router yet";
+        }
+        renderDecStats();
+      }
+      if (prev && prev.running && !job.running) {
+        if (job.ok) {
+          canaryInstall.done = job;
+          decSay("Canaries installed.");
+        } else {
+          decSay("Canary install failed: " + (job.message || ""));
+        }
+        canaryInstall.busy = false;
+        await refreshCanary();
+        return;
+      }
+    } catch (err) {
+      canaryInstall.fetchedAt = Date.now();     // no retry storm: the next try comes with a later poll
+      showBanner(true, "Install canaries: " + err.message);
+    }
+    canaryInstall.busy = false;
+    renderCanaryInstall(dec.canary);
+  }
+
   async function refreshHoneypot() {
     try {
       renderHoneypot(await fetchJSON("/api/security/honeypot"));
@@ -4676,6 +4888,7 @@
 
   document.addEventListener("tw:community-settings", (e) => {
     dec.community = e.detail || null;
+    renderHoneyPrompt();
     renderDecStats();
   });
 
@@ -6089,6 +6302,34 @@
       }
       await refreshCanary();
     });
+    const instGo = document.getElementById("sec-canary-install-go");
+    const instRecheck = document.getElementById("sec-canary-install-recheck");
+    if (instRecheck) instRecheck.addEventListener("click", async () => {
+      instRecheck.disabled = true;
+      try { await refreshCanaryInstall(); } finally { instRecheck.disabled = false; }
+    });
+    if (instGo) instGo.addEventListener("click", async () => {
+      const d = canaryInstall.data || {};
+      const v = d.versions || {};
+      const ports = canaryInstallPorts(d);
+      if (!(await window.twConfirm(
+        `This downloads OpenCanary ${v.opencanary || ""} and scapy ${v.scapy || ""} from PyPI, creates the opencanary system user and the opencanary service, ` +
+        `and opens the decoy ports ${ports || "of the canary"} on the WAN IPv4 address only (IPv6 and the LAN stay closed).\n\n` +
+        `Every internet source that touches them is banned for 1 year and reported to tuxwall.org while community reporting is on.\n\n` +
+        `It takes a few minutes. If a step fails, the install undoes itself: no WAN port stays open and the service is not enabled.`,
+        { title: "Install the canaries?", ok: "Install canaries" }))) return;
+      instGo.disabled = true;
+      canaryInstall.busy = true;
+      try {
+        const r = await postJSON("/api/security/canary/install", { confirm: true });
+        if (canaryInstall.data) canaryInstall.data.job = r.job || canaryInstall.data.job;
+        decSay(r.started ? "Installing the canaries…" : "A canary install is already running.");
+      } catch (err) {
+        showBanner(true, "Install canaries: " + err.message);
+      }
+      canaryInstall.busy = false;
+      await refreshCanaryInstall();
+    });
     els.secCanaryToggle.addEventListener("click", async () => {
       const enabling = els.secCanaryToggle.dataset.on !== "1";
       if (enabling && !(await window.twConfirm("Enable the deception canary? Starts the emulators (SSH 22, VNC 5900, MSSQL 1433, Redis 6379) on the WAN IPv4 address and opens IPv4 WAN rules only for the ports they bind."))) return;
@@ -6139,12 +6380,15 @@
       if (e.key === "Enter") { e.preventDefault(); applyConf(); }
     });
     els.secHoneyApply.addEventListener("click", () => applyConf());
-    els.secHoneyToggle.addEventListener("click", async () => {
-      const enabling = els.secHoneyToggle.dataset.on !== "1";
+    const honeyToggle = async (enabling) => {
       if (enabling && !(await window.twConfirm("Enable the honeypot? It binds the listed decoy ports on the WAN addresses (IPv4 + IPv6, the WAN interface is detected automatically), opens WAN allow rules only for the ports it bound, and traps anything that connects. Catches are banned locally if auto-ban is on and reported to the community while reporting is on."))) return;
       if (!enabling && !(await window.twConfirm("Disable the honeypot? Stops the tarpit and closes its WAN allow rules (the canary is unaffected)."))) return;
       await applyConf({ enabled: enabling });
-    });
+    };
+    els.secHoneyToggle.addEventListener("click", () => honeyToggle(els.secHoneyToggle.dataset.on !== "1"));
+    // the prompt card's button is the same Enable (same confirm, same route, same firewall snapshot)
+    const promptOn = document.getElementById("dec-honey-prompt-on");
+    if (promptOn) promptOn.addEventListener("click", () => honeyToggle(true));
   }
 
   // ===================== TRAFFIC MONITOR =====================
