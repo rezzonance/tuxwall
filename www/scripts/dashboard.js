@@ -6929,7 +6929,7 @@
     const left = ts - Date.now() / 1000;
     const exact = new Date(ts * 1000).toLocaleString();
     const rel = left <= 0 ? "expired" : "in " + formatDuration(left).replace(/^(\d+d) 0h$/, "$1");
-    return `<span class="cs-exp${left > 0 && left < 86400 ? " soon" : ""}" title="${esc(exact)}">${esc(rel)}</span>`;
+    return `<span class="cs-exp${left > 0 && left < 86400 ? " is-soon" : ""}" title="${esc(exact)}">${esc(rel)}</span>`;
   }
   function csVizRender(decs) {
     const n = decs.length;

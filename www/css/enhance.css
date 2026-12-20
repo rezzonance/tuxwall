@@ -1132,7 +1132,8 @@ body.light-theme .modal-box { box-shadow: var(--shadow-3); }
 .cs-days-graph { height: 210px; }
 .cs-days-strip { margin-top: 8px; }
 .cs-exp { font-variant-numeric: tabular-nums; border-bottom: 1px dotted color-mix(in srgb, var(--muted) 60%, transparent); cursor: help; }
-.cs-exp.soon { color: var(--amber); }
+/* is-soon, not soon: a global .soon placeholder rule would pad it */
+.cs-exp.is-soon { color: var(--amber); }
 .cs-dec-filter { margin-left: auto; display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
 .cs-dec-filter[hidden] { display: none; }
 @media (max-width: 1100px) { .cs-viz { grid-template-columns: minmax(0, 1fr); } }
