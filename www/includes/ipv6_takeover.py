@@ -650,7 +650,7 @@ def analyse(env, choice=None):
     lan = (rec.get("lan") or {}).get("device") or ""
     if not os.path.exists(env.p(V.RECORD)) or not wan or not lan:
         refuse("TuxWall has no saved interface roles (a WAN and a LAN).", V.RECORD,
-               fix="Interfaces -> Edit & plan: check the roles, Review plan, Apply; then Check again.")
+               fix="Interfaces -> Networks: check the roles, Review changes, Apply; then Check again.")
         return res
     for c in sorted(set(procs) & set(V.FOREIGN_PROCS)):
         u = CLIENT_UNITS.get(c, c)
@@ -745,7 +745,7 @@ def analyse(env, choice=None):
         if not mm or (dev != wan and dev not in devs):
             refuse("This drop-in sets up IPv6 for %s, which TuxWall does not manage (not its WAN, LAN or an "
                    "OPT/VLAN)." % (dev or d), path, rel_ls,
-                   fix="remove line%s %s (or give %s a role on Interfaces -> Edit & plan), `sudo networkctl reload`, "
+                   fix="remove line%s %s (or give %s a role on Interfaces -> Networks), `sudo networkctl reload`, "
                        "then Check again." % ("s" if len(rel_ls) > 1 else "", _ranges([n for n, _t in rel_ls]),
                                               dev or "the device"))
             continue
@@ -779,7 +779,7 @@ def analyse(env, choice=None):
         if dev not in devs:
             refuse("%s has the global IPv6 address %s, but TuxWall does not manage %s." % (dev, ", ".join(g), dev),
                    fix="remove it where it is configured (now: `sudo ip -6 addr del %s dev %s`) or give %s a role on "
-                       "Interfaces -> Edit & plan, then Check again." % (g[0], dev, dev))
+                       "Interfaces -> Networks, then Check again." % (g[0], dev, dev))
             continue
         known = []
         for s in stripped_addrs.get(dev, []):

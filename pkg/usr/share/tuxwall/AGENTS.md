@@ -126,7 +126,7 @@ ask instead of guessing.
   egress containment in `/etc/ufw/before*.rules`, the tripwire, CrowdSec +
   bouncer. Don't remove, disable or route around them.
 - Interface changes: you never apply them. The owner applies plans on
-  Interfaces -> Edit & plan (open by default since 3.4.2, with confirm +
+  Interfaces -> Networks / Review changes (open by default since 3.4.2, with confirm +
   automatic rollback); you have no admin session and a read-only token.
   Produce a plan only; never hand-apply it (no interfaces.json, netplan,
   networkd, Kea or ufw edits for it) and never touch `apply_locked`.

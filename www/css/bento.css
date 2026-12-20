@@ -483,8 +483,7 @@ body.light-theme #view-security .card::after { opacity: .35; }
 
 /* ============================================================================
    10. System ▸ Status — bento cards
-   System Info becomes a wide card: orbital Ubuntu emblem in a glowing tile
-   beside a 2-column grid of group tiles. Network Interfaces becomes a narrow
+   System Info becomes a wide card of group tiles (see the System Info block). Network Interfaces becomes a narrow
    card whose table rows render as interface tiles (thead hidden, rows are
    grids) so it fits without sideways scrolling.
    ========================================================================= */
@@ -499,106 +498,108 @@ body.light-theme #view-security .card::after { opacity: .35; }
 .sys-info-card { grid-column: span 7; }
 .sys-net-card  { grid-column: span 5; }
 
-/* ---- System Info hero ---- */
+/* ---- System Info: no emblem; the facts use the full card width ----
+   Platform is a strip of label-over-value cells, Processor / Memory / Storage
+   are three equal tiles, Network runs full width in two columns. */
 .sys-info-card .ff-wrap {
-  display: flex;
-  gap: 18px;
-  align-items: flex-start;
+  display: block;
   padding: 12px 16px 16px;
   overflow: visible;
 }
-.sys-logo-tile {
-  flex: 0 0 auto;
-  width: 178px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 14px 10px 9px;
-  border-radius: 16px;
-  border: 1px solid color-mix(in srgb, #ff6a09 26%, var(--border));
-  background:
-    radial-gradient(95% 75% at 50% 8%,
-      color-mix(in srgb, #ff6a09 20%, transparent), transparent 72%),
-    color-mix(in srgb, var(--text) 3%, transparent);
-}
-.sys-info-card .ff-logo-svg {
-  width: 152px;
-  margin: 0;
-  animation: ubu-glow 4.5s ease-in-out infinite;
-}
-.sys-logo-cap {
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: .2em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-/* ---- Group tiles ---- */
 .sys-info-card .sys-detail {
-  flex: 1 1 auto;
-  min-width: 0;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   padding: 0;
   align-content: start;
 }
 .sys-info-card .sys-dgroup {
+  --sg: var(--accent);
   min-width: 0;
-  padding: 9px 11px 7px;
+  padding: 10px 10px 8px;
   border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
   background:
-    radial-gradient(120% 90% at 20% 0%,
-      color-mix(in srgb, var(--accent) 6%, transparent), transparent 70%),
+    radial-gradient(120% 90% at 0% 0%,
+      color-mix(in srgb, var(--sg) 7%, transparent), transparent 70%),
     color-mix(in srgb, var(--text) 3%, transparent);
 }
+.sys-info-card .sys-dgroup-cpu     { --sg: var(--amber); }
+.sys-info-card .sys-dgroup-mem     { --sg: #a78bfa; }
+.sys-info-card .sys-dgroup-storage { --sg: var(--green); }
+.sys-info-card .sys-dgroup-net     { --sg: #22d3ee; }
 .sys-info-card .sys-dgroup h4 {
-  margin: 0 0 5px;
-  padding-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 6px;
+  padding-bottom: 7px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   font-size: 10px;
   letter-spacing: .09em;
+  color: color-mix(in srgb, var(--sg) 55%, var(--muted));
+}
+.sys-info-card .sys-dgroup h4::before {
+  content: "";
+  flex: none;
+  width: 7px; height: 7px;
+  border-radius: 2px;
+  background: var(--sg);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--sg) 60%, transparent);
 }
 .sys-info-card .sys-drow {
-  padding: 3px 0;
-  font-size: 12px;
-  gap: 10px;
+  padding: 5px 0;
+  font-size: 12.5px;
+  gap: 8px;
+  border-bottom-color: color-mix(in srgb, var(--border) 55%, transparent);
 }
 .sys-info-card .sys-drow > b { font-size: 11.5px; }
-.sys-info-card .sys-dbar { height: 5px; border-radius: 999px; }
+.sys-info-card .sys-drow-meter > b { white-space: nowrap; }
+.sys-info-card .sys-dbar { height: 6px; border-radius: 999px; margin-top: 2px; }
 .sys-info-card .sys-dbar .bar-fill { border-radius: 999px; }
+.sys-info-card .sys-dbar:not(.warn):not(.crit) .bar-fill { background: var(--sg); }
 
-/* Platform spans the full row and lays its six facts out in two columns */
-.sys-info-card .sys-dgroup:first-child {
-  grid-column: span 2;
+/* Platform: six facts as label-over-value cells across the card */
+.sys-info-card .sys-dgroup-platform {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 18px;
+}
+.sys-info-card .sys-dgroup-platform h4 { grid-column: 1 / -1; margin-bottom: 0; }
+.sys-info-card .sys-dgroup-platform .sys-drow {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 2px 0;
+  border-bottom: 0;
+}
+.sys-info-card .sys-dgroup-platform .sys-drow > span {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.sys-info-card .sys-dgroup-platform .sys-drow > b {
+  font-size: 13px;
+  text-align: left;
+}
+
+/* Network: full width, rows in two columns */
+.sys-info-card .sys-dgroup-net {
+  grid-column: 1 / -1;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 22px;
+  column-gap: 24px;
 }
-.sys-info-card .sys-dgroup:first-child h4 { grid-column: 1 / -1; }
-
-/* Storage and Network get the full row; Storage splits its four facts into
-   two columns so it does not leave a hole beside a half-width Network tile. */
-.sys-info-card .sys-dgroup-storage {
-  grid-column: span 2;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 22px;
-}
-.sys-info-card .sys-dgroup-storage h4 { grid-column: 1 / -1; }
-.sys-info-card .sys-dgroup-net { grid-column: span 2; }
+.sys-info-card .sys-dgroup-net h4 { grid-column: 1 / -1; }
 .sys-info-card .sys-dgroup-net .sys-drow {
   display: flex;
   width: auto;
   min-width: 0;
   margin-right: 0;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
-  padding: 3px 0;
 }
-.sys-info-card .sys-dgroup-net .sys-drow:last-child { border-bottom: none; }
 
 /* ---- Network Interfaces: table rows as tiles ---- */
 .sys-net-card .table-wrap { overflow: visible; }
@@ -657,30 +658,22 @@ body.light-theme #view-security .card::after { opacity: .35; }
 @media (max-width: 1150px) {
   .sys-info-card, .sys-net-card { grid-column: span 12; }
 }
-@media (max-width: 820px) {
-  .sys-info-card .ff-wrap {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
+/* Narrow desktop: the card is too slim for three tiles, so Processor and
+   Memory share a row and Storage takes the next one in two columns. */
+@media (max-width: 1360px) and (min-width: 1151px), (max-width: 760px) and (min-width: 641px) {
+  .sys-info-card .sys-detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sys-info-card .sys-dgroup-storage {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 24px;
   }
-  .sys-logo-tile {
-    width: 100%;
-    flex-direction: row;
-    justify-content: center;
-    gap: 14px;
-    padding: 10px 12px;
-  }
-  .sys-info-card .ff-logo-svg { width: 118px; }
+  .sys-info-card .sys-dgroup-storage h4 { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .sys-info-card .sys-detail { grid-template-columns: 1fr; }
-  .sys-info-card .sys-dgroup:first-child,
-  .sys-info-card .sys-dgroup-storage,
-  .sys-info-card .sys-dgroup-net { grid-column: span 1; }
-  .sys-info-card .sys-dgroup:first-child,
-  .sys-info-card .sys-dgroup-storage {
-    display: block;
-  }
+  .sys-info-card .sys-dgroup-platform { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sys-info-card .sys-dgroup-net { grid-template-columns: 1fr; }
 }
 
 /* ----------------------------------------------------------------------------

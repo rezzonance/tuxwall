@@ -23,6 +23,7 @@ description: Use when changing the TuxWall dashboard itself - HTML, JavaScript, 
   - `integrity.py` - AIDE file integrity
   - `tripwire_api.py` - Tripwire settings, test and mode changes (the engine is pkg/usr/local/sbin/tuxwall-tripwire)
   - `dnsfilter.py` - blocklists, RPZ, client bans (firewall + DNS)
+  - `dns_activity.py` - Blocklists > Activity: blocked vs answered queries over time, top blocked domains and devices (journal + unbound counter, bounded history)
   - `bandwidth.py` - vnstat, per-client traffic, Top Downloaders
   - `sqm.py` - Traffic Shaping
   - `wan.py` - which interface is the WAN and its addresses (shell twin: pkg/usr/local/lib/tuxwall/wan.sh)

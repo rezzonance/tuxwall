@@ -552,11 +552,14 @@
     var pane = strip ? paneOf(strip.querySelector(".fw-subtab.active")) : "";
     return "#" + v + (pane ? "/" + pane : "");
   }
-  // Panes that moved (3.3.7, 3.4.1, 3.4.2, 3.4.3): old deep links land on the new place.
-  // The old VLANs page (#vlans, #vlans/...) is Interfaces > VLANs; Settings >
-  // Alerts is part of System > Alerts.
+  // Panes that moved (3.3.7, 3.4.1, 3.4.2, 3.4.3, Interfaces redesign): old deep links land on
+  // the new place. The old VLANs page (#vlans, #vlans/...) and the former Interfaces tabs
+  // (Ports & roles, VLANs, Edit & plan) are Interfaces > Networks; Bound services is
+  // Interfaces > Diagnostics; Settings > Alerts is part of System > Alerts.
   var MOVED = { "system/dhcp": "clients/pools", "settings/threat": "security/local",
-                "system/shaping": "bandwidth/shaping", "vlans": "interfaces/vlans",
+                "system/shaping": "bandwidth/shaping", "vlans": "interfaces/networks",
+                "interfaces/ports": "interfaces/networks", "interfaces/vlans": "interfaces/networks",
+                "interfaces/edit": "interfaces/networks", "interfaces/services": "interfaces/diagnostics",
                 "settings/alerts": "system/alerts" };
   function parseHash(h) {
     var s = decodeURIComponent((h || "").replace(/^#/, ""));
@@ -675,7 +678,7 @@
     });
     out.push({ kind: "Action", label: "Add firewall rule…", hint: "opens the rule form",
       run: function () { go("firewall", "rules", { push: true }).then(function () { var b = $("#fw-add-open"); if (b) b.click(); }); } });
-    out.push({ kind: "Action", label: "Add VLAN…", hint: "Interfaces › VLANs, then Edit & plan",
+    out.push({ kind: "Action", label: "Add VLAN…", hint: "Interfaces › Networks: a new VLAN card",
       run: function () { if (window.twIfVlanAdd) window.twIfVlanAdd(); } });
     out.push({ kind: "Action", label: "Add WireGuard client…", hint: "jumps to WireGuard",
       run: function () { go("wireguard", "", { push: true }).then(function () { focusFlash($("#wg-add-peer")); }); } });

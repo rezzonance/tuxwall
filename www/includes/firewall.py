@@ -12,6 +12,7 @@ as __main__).
 """
 import json
 import os
+from datetime import datetime
 import re
 import subprocess
 import threading
@@ -70,6 +71,7 @@ def _ufw_log_traffic():
     sources = {}
     ports = {}
     events = []
+    blocks = []         # (unix time, port) of each counted block, for the timeline
     try:
         with open("/var/log/ufw.log", "r", errors="replace") as f:
             f.seek(0, os.SEEK_END)
@@ -98,6 +100,9 @@ def _ufw_log_traffic():
             else:
                 port = "?"
             ports[port] = ports.get(port, 0) + 1
+            t = _ufw_ts(g["ts"])
+            if t is not None:
+                blocks.append((t, port))
         events.append({
             "ts": g["ts"], "action": action, "in": g["in"], "out": g["out"],
             "src": g["src"], "dst": g["dst"], "proto": g["proto"],
@@ -113,7 +118,39 @@ def _ufw_log_traffic():
         for k, v in sorted(ports.items(), key=lambda x: -x[1])[:10]
     ]
     traffic["recent"] = events[-25:]
+    traffic["timeline"] = _block_timeline(blocks, [p["port"] for p in traffic["top_ports"][:FW_TIMELINE_PORTS]])
     return traffic
+
+
+FW_TIMELINE_PORTS = 5
+FW_TIMELINE_STEPS = (60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600)
+FW_TIMELINE_MAX = 48
+
+
+def _ufw_ts(ts):
+    """ufw.log timestamp (RFC 3339, e.g. 2026-12-20T04:20:39.750557-05:00) -> unix time."""
+    try:
+        return datetime.fromisoformat(ts).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _block_timeline(blocks, top_ports):
+    """Blocked events of the log window per time bucket, split by the top
+    ports (+ "other"): Firewall > Traffic "Blocked over time". The window is
+    what the last 512 KB of ufw.log covers, so the bucket size follows it."""
+    if not blocks:
+        return {"step": 0, "t0": None, "t1": None, "ports": top_ports, "rows": []}
+    t0, t1 = min(b[0] for b in blocks), max(b[0] for b in blocks)
+    span = max(60.0, t1 - t0)
+    step = next((s for s in FW_TIMELINE_STEPS if span / s <= FW_TIMELINE_MAX), FW_TIMELINE_STEPS[-1])
+    base = int(t0 // step) * step
+    n = int((t1 - base) // step) + 1
+    idx = {p: i for i, p in enumerate(top_ports)}
+    rows = [[base + i * step] + [0] * (len(top_ports) + 1) for i in range(n)]
+    for t, port in blocks:
+        rows[int((t - base) // step)][1 + idx.get(port, len(top_ports))] += 1
+    return {"step": step, "t0": t0, "t1": t1, "ports": top_ports, "rows": rows}
 
 
 def build_firewall():

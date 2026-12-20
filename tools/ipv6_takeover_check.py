@@ -978,7 +978,8 @@ def t_diag_and_static():
     api = open(os.path.join(REPO, "www/includes/api_server.py")).read()
     check("/api/interfaces/ipv6-takeover" in api, "api routes")
     js = open(os.path.join(REPO, "www/scripts/interfaces.js")).read()
-    check("ipv6-takeover" in js and "Take over…" in js and "Undo take-over" in js, "UI")
+    check("ipv6-takeover" in js and "Preview take-over" in js and "Undo take-over" in js
+          and 'id="if-v6card"' in open(os.path.join(REPO, "www/index.html")).read(), "UI: the IPv6 card at view level")
     readme = open(os.path.join(REPO, "README.md")).read()
     check("Take over" in readme, "README line")
 

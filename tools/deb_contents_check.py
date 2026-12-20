@@ -63,6 +63,7 @@ REQUIRED = {
     "./var/www/html/includes/monitors.py": None,        # system / latency / insights monitors, out of api_server.py (3.6.0)
     "./var/www/html/includes/agent_proxy.py": None,     # opencode agent config + proxy (Handler mixin), out of api_server.py (3.6.0)
     "./var/www/html/includes/wan.py": None,             # the WAN lookups (3.6.0 step 3a)
+    "./var/www/html/includes/dns_activity.py": None,    # Blocklists > Activity history (3.6.x)
     # dashboard HTTPS (3.3.6)
     "./usr/local/sbin/tuxwall-tls": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-tls-renew.service": "-rw-r--r--",

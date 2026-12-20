@@ -30,7 +30,7 @@ Read the "Firewall", "NAT" and "Zone policy" sections of the facts file first.
 
 ## 2. Decide
 - Is it already covered? Check for an existing allow/deny that matches (rule order matters: first match wins).
-- Is it a zone-to-zone question (LAN/IoT/OPT/VPN/WAN)? Prefer the Interfaces > Policy matrix wording and a
+- Is it a zone-to-zone question (LAN/IoT/OPT/VPN/WAN)? Prefer the Interfaces > Access rules (policy matrix) wording and a
   `ufw route allow in on <a> out on <b> ...` rule over host rules.
 - WAN-facing? Never open a decoy port (honeypot/canary ports in the facts) or a management port (22, 80, 443, 8008, 4096, 8744, 53, 67) on the WAN.
 - Port forward / DMZ: use Firewall > NAT in the dashboard (it runs the guard).

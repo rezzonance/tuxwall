@@ -25,7 +25,7 @@
         "**System Health** sums up services, resources and security checks; whatever lowers the score is listed under it.",
         "Tiles with **Review** (updates, exposed ports, active bans, last backup) open the page where you can act. Nothing on this page changes a setting.",
         "**Live Performance** shows CPU, memory, bandwidth, WAN latency and jitter; **Router Insights** points out trends early.",
-        "The **Attack Map** shows blocked connections from the internet as they happen; the full picture is on Security › Attacks."
+        "**Attacks on Your Internet Connection** sums up blocked attempts from the internet: where they come from and the most persistent sources. **Open the attack map** goes to Security › Attacks for the live map."
       ],
       "ask": "Give me a quick health check of my router from the Overview page: what needs my attention first, and why?",
       "a": "t-overview",
@@ -34,6 +34,7 @@
     "clients/dynamic": {
       "s": "Every device on your networks: DHCP leases plus devices the router has seen, with health, activity and access.",
       "p": [
+        "**Networks** shows how full each DHCP address pool is (green, amber from 75 %, red from 90 %); click a network to list only its devices. Sorted by IP address, the list is grouped by network.",
         "Click a device for its panel: findings, activity, rename, **Mark as expected** and **Quarantine**.",
         "**Quarantine** follows the device by its MAC address and every address it uses, survives reboots and can end on its own. **Block internet** keeps the LAN and the router; **Isolate** leaves it only DNS, DHCP and ping to the router.",
         "**Ban** (Access column) blocks the device's current IP address with a ufw deny rule plus a DNS block. It doesn't follow a new lease: re-ban if the address changes. Quarantine and ban are separate; lift each where it was set.",
@@ -104,12 +105,23 @@
       "ask": "Review my local DNS records: duplicates, names pointing at addresses that no longer exist, or names that could clash?",
       "a": "t-domains"
     },
+    "blocklists/activity": {
+      "s": "What your blocklists actually block: blocked vs answered queries over time, the top blocked domains and the devices behind them.",
+      "p": [
+        "**Red** is blocked, **green** is answered normally. The range buttons (1 h / 24 h / 7 d) set every chart and the two query tiles on this page.",
+        "Click a bar to list only what was blocked in that time window.",
+        "**Allow** opens the Whitelist with the domain filled in; nothing changes until you press **Add to whitelist**.",
+        "A high block rate usually means one device keeps retrying a blocked tracker: **Devices Blocked Most** shows which one."
+      ],
+      "ask": "Look at my blocklist activity: is my block rate normal, which device causes most blocks, and is anything blocked that I probably need?",
+      "a": "t-blocklists"
+    },
     "blocklists/sources": {
       "s": "Ad, tracker and malware lists merged into Unbound, so blocked domains resolve to nothing.",
       "p": [
         "Enabled sources are fetched and merged as **always_nxdomain** zones. Changes take effect on the next update: **Update Now** or the daily automatic one.",
         "**Browse lists** shows curated lists from tuxwall.org; lists already on this router are ticked.",
-        "The **Update Log** shows what the last update fetched and which source failed.",
+        "**Update History** shows each update: when, how many domains the list gained or lost, and which source failed; the raw log is under it.",
         "Whitelisted domains (and their subdomains) are never blocked by these lists."
       ],
       "ask": "Review my blocklist sources: are they all working, and is my combination of lists sensible?",
@@ -157,9 +169,10 @@
       "a": "t-firewall"
     },
     "firewall/traffic": {
-      "s": "What the firewall blocked and allowed recently: the split, the top blocked ports and sources, and a live log.",
+      "s": "What the firewall blocked recently: blocked attempts over time by port, the top blocked ports and sources, and a live log.",
       "p": [
         "Blocked traffic from the internet is mostly background scanning; a source that keeps coming back can be banned on Security › Attacks.",
+        "The chart covers what the firewall log still holds. Click a port in **Top Blocked Ports** to show only that port; click it again for all.",
         "**Live View** follows the firewall log while Auto-refresh is on.",
         "To find out why one address or domain is blocked, use Security › Traffic › Diagnose."
       ],
@@ -186,54 +199,44 @@
       "ask": "Check my firewall settings (default policies, logging) and snapshot history: is everything set safely?",
       "a": "t-firewall"
     },
-    "interfaces/ports": {
-      "s": "Which network card is WAN, LAN or an extra network, with link, speed and addresses.",
+    "interfaces/networks": {
+      "s": "Every network the router serves, the port it uses, and what it hands out. Edit a network right on its card.",
       "p": [
-        "The role cards show each network's port, addresses and IPv6 mode; the table lists every port, assigned or not.",
-        "This tab only shows the current state; admins change roles and addresses on **Edit & plan**.",
-        "When IPv6 is set up outside TuxWall, the WAN card offers **Take over…**: a wizard that previews first, backs everything up, runs a health check and rolls back unless you confirm within **60 s**. Undo stays available."
+        "Each card shows the port (link, speed), the router's address, DHCP, IPv6, access and WiFi for one network; **Edit** opens its settings in place.",
+        "**Add network** puts a new network on a free port or as a VLAN on a shared port; **Ports not in use** lists the free ones.",
+        "Edits collect in the bar at the bottom: **Review changes** shows every file first, nothing changes until Apply, and a change that could cut your session rolls back after **60 s** unless confirmed."
       ],
-      "ask": "Explain my interface setup: which port does what, and is anything missing a link or an address?",
+      "ask": "Explain my networks: which port does what, is anything missing a link or an address, and is each one isolated the way it should be?",
       "a": "t-interfaces"
     },
-    "interfaces/vlans": {
-      "s": "Tagged VLAN networks on a port, for example an isolated network for IoT devices or guests.",
+    "interfaces/connection": {
+      "s": "How the router reaches the internet: pick your line type, the port and any login, step by step.",
       "p": [
-        "VLANs are part of the interface record (`/etc/tuxwall/interfaces.json`). Add, Edit and Remove open the **Edit & plan** editor, so every change gets the same plan review.",
-        "Each VLAN shows its policy towards the other networks; **Matrix** opens it on the Policy tab.",
-        "With the OpenWrt plugin, the SSIDs that carry each VLAN are listed; **Re-check access points** reads them again."
+        "Choose the line type (cable, fibre, DSL and so on), the port the modem or ONT is plugged into, and the login or fixed address if your ISP gave you one.",
+        "**Test line** checks for a PPPoE server without logging in; **Use these settings** adds them to your unsaved changes.",
+        "A connection change you do not confirm within **60 s** after Apply is undone by itself."
       ],
-      "ask": "Review my VLANs: is each one isolated the way I intend, and are the access points carrying them?",
-      "a": "t-vlans"
-    },
-    "interfaces/services": {
-      "s": "What the router provides on each network: DHCP, IPv6 router advertisements, DNS, firewall, NAT and sensors.",
-      "p": [
-        "Each card lists the services bound to one network and whether they really serve it; **not listening** means the config names the network but the service doesn't answer there yet.",
-        "WAN shows NAT, shaping (SQM) and the honeypot / canary; inner networks show DHCP, DNS and mDNS.",
-        "Change what a network offers on **Edit & plan**."
-      ],
-      "ask": "Check the services bound to each of my networks: is anything missing or not listening where it should?",
+      "ask": "Help me pick the right connection type for my internet line and check my WAN settings.",
       "a": "t-interfaces"
     },
     "interfaces/policy": {
-      "s": "Who may reach whom: the effective policy between your networks, read from today's firewall rules.",
+      "s": "Who may reach whom: the effective access rules between your networks, read from today's firewall rules.",
       "p": [
-        "Rows are where traffic starts, columns where it goes; click a cell to see the rules behind it.",
-        "Admins can edit: pick a preset per network or change a cell, then **Review plan**. Nothing changes until Apply, and a change that could cut your session rolls back after **60 s** unless confirmed.",
+        "Rows are where traffic starts, columns where it goes; select a cell to see the rules behind it.",
+        "Admins press **Edit rules** to change a cell or give a network a preset; the change joins your other unsaved changes and is applied with them.",
         "The notes under the matrix point out exceptions, such as narrower rules that are checked first."
       ],
       "ask": "Explain my network policy matrix: which networks can reach each other, and is anything more open than it should be?",
       "a": "t-vlans"
     },
-    "interfaces/edit": {
-      "s": "Change roles, addresses, VLANs and services, then review the plan before anything is written.",
+    "interfaces/diagnostics": {
+      "s": "What the router really provides on each network: DHCP, IPv6 router advertisements, DNS, firewall, NAT and sensors.",
       "p": [
-        "**Review plan** renders every affected file, checks it with its own tool and shows a diff. Nothing changes until Apply.",
-        "After Apply you confirm the result; a change that could cut your session rolls back on its own after **60 s** unless confirmed.",
-        "**Reset edits** throws the draft away."
+        "Each card lists the services bound to one network and whether they really serve it; **not listening** means the config names the network but the service doesn't answer there yet.",
+        "WAN shows NAT, shaping (SQM) and the honeypot / canary; inner networks show DHCP, DNS and mDNS.",
+        "To change what a network offers, edit it on the **Networks** tab."
       ],
-      "ask": "Explain what my pending interface plan would change and whether it is safe to apply.",
+      "ask": "Check the services bound to each of my networks: is anything missing or not listening where it should?",
       "a": "t-interfaces"
     },
     "security/attacks": {
@@ -336,6 +339,7 @@
       "s": "CrowdSec's active decisions (bans) and where each one came from.",
       "p": [
         "**Origin** says who decided: CrowdSec's own scenarios, the CrowdSec community blocklist (CAPI), lists, or bans made from this dashboard.",
+        "Click a source or a reason in **Active Bans at a Glance** to show only those bans in the table; **Expires** shows the time left, hover it for the exact time.",
         "Decisions expire on their own, except the permanent entries of your Custom Banlist, which CrowdSec re-applies.",
         "Bans stay on this firewall; only deception catches are ever reported to the tuxwall.org community list."
       ],
@@ -394,7 +398,8 @@
       "s": "Current rates and running totals per client IP address.",
       "p": [
         "Rates come from per-IP nftables counters on the prerouting hook and are named from the DHCP lease hostnames.",
-        "Download and Upload are the current rates; Received and Sent are running totals."
+        "Download and Upload are the current rates; Received and Sent are running totals.",
+        "**Top talkers** ranks devices by those totals; click one to find it in the table. Click a network to show only its devices; the table is grouped by network, busiest first."
       ],
       "ask": "Which clients are using bandwidth right now, and does anything look unusual?",
       "a": "t-bandwidth"

@@ -77,8 +77,8 @@
     dnsUnwanted: document.getElementById("dns-unwanted"),
     dnsUptime: document.getElementById("dns-uptime"),
     dnsVersion: document.getElementById("dns-version"),
-    dnsQtypesBody: document.querySelector("#dns-qtypes tbody"),
-    dnsRcodesBody: document.querySelector("#dns-rcodes tbody"),
+    dnsQtypesBody: document.getElementById("dns-qtypes"),
+    dnsRcodesBody: document.getElementById("dns-rcodes"),
     dnsRrsetCount: document.getElementById("dns-rrset-count"),
     dnsRrsetSize: document.getElementById("dns-rrset-size"),
     dnsMsgCount: document.getElementById("dns-msg-count"),
@@ -837,9 +837,103 @@
     return !!(l.dev && (l.dev.health === "warning" || l.dev.health === "critical" || l.dev.quarantine));
   }
 
+  // ── DHCP > Devices (3.6.x): networks with pool use, devices by network ──
+  // dhcp.subnets (GET /api/system: subnet, interface, pools) names the DHCP
+  // networks; GET /api/interfaces gives them their names (LAN, IoT, ...).
+  // Pool use = dynamic leases inside the pool ranges / pool size. Click a
+  // network: the table lists only its devices; sorted by IP the table is
+  // grouped under one header row per network.
+  const dhn = { nets: null, at: 0, sel: localStorage.getItem("tw.dhcp.net") || "" };
+  const DHN_COLORS = ["--h-violet", "--h-teal", "--h-pink", "--h-sky", "--h-slate", "--h-purple"];
+  function dhnIp(ip) {
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip || "");
+    return m ? (((+m[1] << 24) >>> 0) + (+m[2] << 16) + (+m[3] << 8) + +m[4]) : null;
+  }
+  function dhnCidr(c) {
+    const [a, b] = String(c || "").split("/"), base = dhnIp(a), bits = +b;
+    if (base == null || !(bits >= 0 && bits <= 32)) return null;
+    const mask = bits ? (~0 << (32 - bits)) >>> 0 : 0;
+    return { lo: (base & mask) >>> 0, hi: ((base & mask) | (~mask >>> 0)) >>> 0 };
+  }
+  async function dhnRefresh() {
+    if (dhn.nets && Date.now() - dhn.at < 60000) return;
+    dhn.at = Date.now();
+    try {
+      const [sys, ifs] = await Promise.all([fetchJSON("/api/system"), fetchJSON("/api/interfaces").catch(() => ({}))]);
+      const named = (ifs.networks || []).map((n) => ({ n, r: dhnCidr(n.subnet) })).filter((x) => x.r);
+      const subs = ((sys.dhcp || {}).subnets || []);
+      const nets = subs.map((sb, i) => {
+        const r = dhnCidr(sb.subnet);
+        if (!r) return null;
+        const nm = named.find((x) => x.r.lo === r.lo && x.r.hi === r.hi);
+        const pools = (sb.pools || []).map((p) => {
+          const [a, b] = String(p).split("-").map((x) => dhnIp(x.trim()));
+          return a != null && b != null && b >= a ? { lo: a, hi: b } : null;
+        }).filter(Boolean);
+        return { id: "s" + r.lo, name: nm ? nm.n.name : (sb.lan ? "LAN" : sb.interface || sb.subnet), subnet: sb.subnet,
+                 iface: sb.interface || "", r, pools, size: pools.reduce((a, p) => a + (p.hi - p.lo + 1), 0), color: DHN_COLORS[i % DHN_COLORS.length] };
+      }).filter(Boolean);
+      // networks without DHCP (VPN etc.): still a group for the table
+      named.forEach((x) => {
+        if (!nets.some((n) => n.r.lo === x.r.lo && n.r.hi === x.r.hi) && x.n.role !== "wan")
+          nets.push({ id: "s" + x.r.lo, name: x.n.name || x.n.id, subnet: x.n.subnet, iface: x.n.device || "", r: x.r, pools: [], size: 0,
+                      color: DHN_COLORS[nets.length % DHN_COLORS.length] });
+      });
+      dhn.nets = nets;
+    } catch (_) { dhn.nets = dhn.nets || []; }
+    render();
+  }
+  function dhnOf(l) {
+    const v = dhnIp(l.ip);
+    if (v == null) return l.ip ? { id: "v6", name: "IPv6 only", subnet: "", color: "--muted" } : { id: "none", name: "No current address", subnet: "", color: "--muted" };
+    const n = (dhn.nets || []).find((x) => v >= x.r.lo && v <= x.r.hi);
+    if (n) return n;
+    const p = l.ip.split(".").slice(0, 3).join(".");
+    return { id: "p" + p, name: p + ".x", subnet: p + ".0/24", color: "--muted" };
+  }
+  function dhnRender(merged) {
+    const card = document.getElementById("dhn-card");
+    if (!card) return;
+    const nets = dhn.nets || [];
+    card.hidden = !nets.length;
+    if (!nets.length) return;
+    const rows = nets.map((n) => {
+      const inNet = merged.filter((l) => dhnOf(l).id === n.id);
+      const dyn = n.pools.length ? state.leases.filter((l) => (l.state || 0) !== 2 && !l.static && (l.type || 0) === 0 &&
+        n.pools.some((p) => { const v = dhnIp(l.ip); return v != null && v >= p.lo && v <= p.hi; })).length : 0;
+      const online = inNet.filter((l) => l.online !== false && !(l.inventory && !l.online)).length;
+      const pct = n.size ? (dyn / n.size) * 100 : 0;
+      const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "ok";
+      return `<li class="dhn-row${dhn.sel === n.id ? " on" : ""}" data-dhn="${esc(n.id)}" tabindex="0" role="button" aria-pressed="${dhn.sel === n.id}" style="--c:var(${n.color})"
+          title="${esc(n.subnet)}${n.iface ? " on " + esc(n.iface) : ""} · click to list only these devices (click again for all)">
+        <span class="dhn-name"><i></i><b>${esc(n.name)}</b><span class="muted mono">${esc(n.subnet)}</span></span>
+        <span class="dhn-devs"><b>${online}</b> online<span class="muted"> · ${inNet.length} known</span></span>
+        ${n.size ? `<span class="dhn-pool" data-tone="${tone}" title="${esc(`${dyn} of ${n.size} pool addresses leased (${n.pools.length} range${n.pools.length === 1 ? "" : "s"})`)}">
+          <span class="dhn-bar" aria-hidden="true"><i style="width:${Math.max(dyn ? 1.5 : 0, pct).toFixed(1)}%"></i></span>
+          <span class="dhn-pct"><b>${esc(String(dyn))}</b> / ${esc(String(n.size))} <span class="muted">pool · ${Math.round(pct)} %</span></span></span>`
+          : '<span class="dhn-pool dhn-nopool muted">No DHCP pool (addresses set elsewhere)</span>'}
+      </li>`;
+    });
+    const el = document.getElementById("dhn-list");
+    el.innerHTML = rows.join("");
+    if (!el.dataset.wired) {
+      el.dataset.wired = "1";
+      const go = (e) => {
+        const li = e.target.closest("[data-dhn]");
+        if (!li) return;
+        dhn.sel = dhn.sel === li.dataset.dhn ? "" : li.dataset.dhn;
+        try { localStorage.setItem("tw.dhcp.net", dhn.sel); } catch (_) { }
+        render();
+      };
+      el.addEventListener("click", go);
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(e); } });
+    }
+  }
+
   function filterLeases(leases) {
     const q = state.filter.trim().toLowerCase();
     let out = state.flaggedOnly ? leases.filter(isFlagged) : leases;
+    if (dhn.sel && dhn.nets) out = out.filter((l) => dhnOf(l).id === dhn.sel);
     if (!q) return out;
     return out.filter((l) => {
       const d = l.dev || {};
@@ -883,7 +977,13 @@
   function render() {
     const active = state.leases.filter((l) => (l.state || 0) !== 2);
     const merged = state.devAvail ? mergeDevices(active, state.devices) : active;
-    const rows = filterLeases(sortLeases(merged));
+    let rows = filterLeases(sortLeases(merged));
+    if (state.sortKey === "ip" && dhn.nets && dhn.nets.length) {
+      // grouped by network: DHCP networks in config order, then the rest; IP order inside
+      const rank = (l) => { const g = dhnOf(l); const i = dhn.nets.findIndex((n) => n.id === g.id);
+        return i >= 0 ? i : g.id === "v6" ? 1e4 + 1 : g.id === "none" ? 1e4 + 2 : 1e4; };
+      rows = rows.map((l, i) => [l, rank(l), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map((x) => x[0]);
+    }
     if (els.devFlaggedWrap) els.devFlaggedWrap.hidden = !state.devAvail;
 
     els.total.textContent = active.length;
@@ -891,8 +991,22 @@
     els.reserved.textContent = active.filter((l) => (l.type || 0) === 1).length;
     els.statStatic.textContent = active.filter((l) => l.static).length;
     els.count.textContent = rows.length ? `${rows.length} of ${merged.length} shown` : "";
+    if (!dhn.nets) dhnRefresh();
+    dhnRender(merged);
+    if (dhn.sel && dhn.nets && !dhn.nets.some((n) => n.id === dhn.sel)) dhn.sel = "";
+    const grouped = state.sortKey === "ip" && dhn.nets && dhn.nets.length;
+    let lastNet = null;
 
     els.body.innerHTML = rows.map((l) => {
+      let head = "";
+      if (grouped) {
+        const g = dhnOf(l);
+        if (!lastNet || lastNet.id !== g.id) {
+          const n = rows.filter((x) => dhnOf(x).id === g.id).length;
+          head = `<tr class="dhn-group tw-group-row" style="--c:var(${g.color})"><td colspan="9"><i></i><b>${esc(g.name)}</b><span class="muted">${esc(g.subnet)}${g.subnet ? " · " : ""}${n} device${n === 1 ? "" : "s"}</span></td></tr>`;
+        }
+        lastNet = g;
+      }
       const dotClass = (l.static || l.inventory) && l.online === false
         ? "dot-off"
         : (l.state || 0) === 1 ? "dot-warn" : "dot-ok";
@@ -931,7 +1045,7 @@
       }
       const devAttr = l.dev ? ` data-dev="${esc(l.dev.id)}" tabindex="0"` : "";
       const offline = (l.online === false && (l.static || l.inventory));
-      return `<tr class="client-row${l.banned ? " client-banned" : ""}${offline ? " client-offline" : ""}${l.dev ? " dev-row" : ""}"${devAttr}>
+      return head + `<tr class="client-row${l.banned ? " client-banned" : ""}${offline ? " client-offline" : ""}${l.dev ? " dev-row" : ""}"${devAttr}>
         <td>
           <div class="client-host-cell">
             <span class="dot ${dotClass}"></span>
@@ -1375,30 +1489,41 @@
     els.dnsUptime.textContent = formatUptime(d.uptime);
     els.dnsVersion.textContent = d.version ? "Unbound " + d.version : "";
 
-    const qTotal = (d.qtypes || []).reduce((sum, q) => sum + (q.count || 0), 0) || 1;
+    // Query types / response codes: compact bar lists. Types are a plain
+    // magnitude (one neutral colour); codes carry meaning: NOERROR green,
+    // errors red, NXDOMAIN neutral (it includes blocked domains).
     const share = (n, total) => {
       const pct = (n / total) * 100;
       return pct >= 10 ? pct.toFixed(0) : pct >= 1 ? pct.toFixed(1) : pct > 0 ? "<1" : "0";
     };
-    const shareCell = (n, cls, total) =>
-      `<td><div class="dns-share"><div class="bar"><div class="bar-fill ${cls || ""}" style="width:${Math.min(100, (n / total) * 100).toFixed(2)}%"></div></div>` +
-      `<span class="dns-share-pct">${share(n, total)}%</span></div></td>`;
+    const barRow = (label, n, total, lead, tone, hint) => `<li class="bla-row dns-bar-row" data-tone="${tone}"${hint ? ` title="${esc(hint)}"` : ""}>
+        <span class="bla-name dns-bar-name">${esc(label)}</span>
+        <span class="bla-bar" aria-hidden="true"><i style="width:${Math.max(n ? 1.5 : 0, (n / lead) * 100).toFixed(1)}%"></i></span>
+        <span class="bla-num"><b>${esc(formatNumber(n))}</b><span class="muted">${share(n, total)} %</span></span>
+      </li>`;
+    const qt = (d.qtypes || []).filter((q) => q.count > 0);
+    const qTotal = qt.reduce((sum, q) => sum + q.count, 0) || 1;
+    const qShown = qt.slice(0, 6), qRest = qt.slice(6).reduce((a, q) => a + q.count, 0);
+    els.dnsQtypesBody.innerHTML = qt.length
+      ? qShown.map((q) => barRow(q.label, q.count, qTotal, qShown[0].count || 1, "neutral", DNS_QTYPE_HINT[q.label])).join("") +
+        (qRest ? barRow("other", qRest, qTotal, qShown[0].count || 1, "neutral", qt.slice(6).map((q) => q.label + " " + formatNumber(q.count)).join(", ")) : "")
+      : '<li class="bla-empty empty empty-sm">No queries counted since the resolver last started.</li>';
+    document.getElementById("dns-qtypes-note").textContent = qt.length ? "A = IPv4 address, AAAA = IPv6 address, HTTPS = connection hints for websites" : "";
 
-    els.dnsQtypesBody.innerHTML = (d.qtypes || []).map((q) => `
-      <tr>
-        <td><b>${esc(q.label)}</b></td>
-        <td>${formatNumber(q.count)}</td>
-        ${shareCell(q.count, "", qTotal)}
-      </tr>`).join("");
-
-    const RCODE_CLS = { NOERROR: "rc-ok", NXDOMAIN: "rc-nx", SERVFAIL: "rc-err", FORMERR: "rc-err", NOTIMPL: "rc-err", REFUSED: "rc-err" };
-    const rTotal = (d.rcodes || []).reduce((sum, r) => sum + (r.count || 0), 0) || 1;
-    els.dnsRcodesBody.innerHTML = (d.rcodes || []).map((r) => `
-      <tr>
-        <td>${esc(r.label)}</td>
-        <td>${formatNumber(r.count)}</td>
-        ${shareCell(r.count, RCODE_CLS[r.label] || "", rTotal)}
-      </tr>`).join("");
+    const RCODE_TONE = { NOERROR: "good", NXDOMAIN: "neutral", nodata: "neutral", SERVFAIL: "bad", FORMERR: "bad", NOTIMPL: "bad", REFUSED: "bad" };
+    const RCODE_HINT = {
+      NOERROR: "Answered normally", NXDOMAIN: "Name does not exist: includes every domain your blocklists block",
+      nodata: "The name exists but has no record of the asked type (common for AAAA)", SERVFAIL: "The resolver could not get an answer (upstream or DNSSEC trouble)",
+      REFUSED: "The resolver refused to answer", FORMERR: "Malformed query", NOTIMPL: "Query type not supported",
+    };
+    const rc = d.rcodes || [];
+    const rTotal = rc.reduce((sum, r) => sum + (r.count || 0), 0) || 1;
+    const rOn = rc.filter((r) => r.count > 0), rZero = rc.filter((r) => !r.count && RCODE_TONE[r.label] === "bad");
+    const rLead = rOn.length ? Math.max(...rOn.map((r) => r.count)) : 1;
+    els.dnsRcodesBody.innerHTML = rOn.length
+      ? rOn.map((r) => barRow(r.label, r.count, rTotal, rLead, RCODE_TONE[r.label] || "neutral", RCODE_HINT[r.label])).join("")
+      : '<li class="bla-empty empty empty-sm">No answers counted since the resolver last started.</li>';
+    document.getElementById("dns-rcodes-note").textContent = rZero.length ? `No errors: ${rZero.map((r) => r.label).join(", ")} are all 0.` : "";
 
     const c = d.caches || {};
     els.dnsRrsetCount.textContent = formatNumber(c.rrset_count);
@@ -1439,7 +1564,127 @@
     }
   }
 
+  const DNS_QTYPE_HINT = {
+    A: "IPv4 address lookups", AAAA: "IPv6 address lookups", PTR: "Reverse lookups (address -> name)",
+    HTTPS: "Connection hints for websites (HTTP/3, encrypted hello)", TXT: "Text records (mail checks, verification)",
+    SRV: "Service locations", SOA: "Zone information", NS: "Name server lookups", MX: "Mail servers",
+  };
+
+  // ── DNS > Stats: queries over time (3.6.x) ───────────────────────────────
+  // From the Router Insights history (GET /api/insights/history?range=1h|6h|24h,
+  // one row per minute, averaged per 5 min for 24 h): queries per minute, and
+  // the share answered from cache (green) / failed with SERVFAIL (red) / not
+  // found (NXDOMAIN, incl. blocked; neutral). One range control for both charts.
+  const DNS_RANGES = {
+    "1h": { sub: "Last hour · per minute", ttl: 30000 },
+    "6h": { sub: "Last 6 hours · per minute", ttl: 60000 },
+    "24h": { sub: "Last 24 hours · 5 min averages", ttl: 120000 },
+  };
+  const dnsT = { range: DNS_RANGES[localStorage.getItem("tw.dns.range")] ? localStorage.getItem("tw.dns.range") : "1h",
+                 cache: {}, q: null, h: null, view: null, hidden: new Set(), lkey: "" };
+  const DNS_H_KEYS = [
+    { id: "hit", label: "From cache", color: "--green", hint: "Answered straight from the router's cache (fast)" },
+    { id: "blk", label: "Not found", color: "--muted", hint: "NXDOMAIN: names that don't exist, including blocked domains", dash: [4, 3] },
+    { id: "sf", label: "Failed", color: "--red", hint: "SERVFAIL: the resolver could not get an answer" },
+  ];
+
+  function dnsTimeInit() {
+    const qh = document.getElementById("dns-q-graph");
+    if (!qh || dnsT.q || !window.TWChart) return !!dnsT.q;
+    dnsT.q = TWChart.create(qh, { kind: "area", label: "DNS queries per minute", empty: "No DNS history yet: the router samples once a minute.",
+      yFormat: TWChart.fmt.count, tip: (i) => dnsTimeTip(i, false), describe: (i) => dnsTimeTip(i, true) });
+    dnsT.h = TWChart.create(document.getElementById("dns-h-graph"), { kind: "area", label: "Share of queries answered from cache, not found and failed",
+      empty: "No DNS history yet: the router samples once a minute.", yFormat: (v) => Math.round(v) + "%",
+      tip: (i) => dnsTimeTip(i, false), describe: (i) => dnsTimeTip(i, true) });
+    qh.twChart = dnsT.q;
+    const seg = document.getElementById("dns-range");
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest(".seg-btn[data-range]");
+      if (b && b.dataset.range !== dnsT.range) dnsTimeSetRange(b.dataset.range);
+    });
+    seg.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const ids = Object.keys(DNS_RANGES);
+      const i = (ids.indexOf(dnsT.range) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      e.preventDefault(); dnsTimeSetRange(ids[i]); seg.querySelector(`[data-range="${ids[i]}"]`).focus();
+    });
+    dnsTimeChrome();
+    return true;
+  }
+  function dnsTimeSetRange(r) {
+    dnsT.range = r;
+    try { localStorage.setItem("tw.dns.range", r); } catch (_) { }
+    dnsTimeChrome();
+    if (dnsT.cache[r]) dnsTimeRender(dnsT.cache[r].data);
+    dnsTimeRefresh(true);
+  }
+  function dnsTimeChrome() {
+    document.querySelectorAll("#dns-range .seg-btn").forEach((b) => {
+      const on = b.dataset.range === dnsT.range;
+      b.classList.toggle("active", on); b.setAttribute("aria-checked", on ? "true" : "false"); b.tabIndex = on ? 0 : -1;
+    });
+    document.getElementById("dns-time-sub").textContent = DNS_RANGES[dnsT.range].sub;
+  }
+  async function dnsTimeRefresh(force) {
+    if (!dnsTimeInit()) return;
+    const r = dnsT.range, c = dnsT.cache[r];
+    if (!force && c && Date.now() - c.at < DNS_RANGES[r].ttl) return;
+    try {
+      const d = await fetchJSON("/api/insights/history?range=" + encodeURIComponent(r));
+      if (d && d.ok) { dnsT.cache[r] = { at: Date.now(), data: d }; if (dnsT.range === r) dnsTimeRender(d); }
+    } catch (_) { /* keep the last chart */ }
+  }
+  function dnsTimeRender(d) {
+    const keys = d.keys || [], pts = d.points || [];
+    const col = (k) => keys.indexOf(k) + 1;
+    const rows = pts.filter((p) => p[col("qpm")] != null);
+    const t = rows.map((p) => p[0]), dur = rows.map(() => d.step);
+    const x1 = d.now, x0 = x1 - ({ "1h": 3600, "6h": 21600, "24h": 86400 }[d.range] || 3600);
+    const qpm = rows.map((p) => p[col("qpm")] || 0);
+    dnsT.view = { t, step: d.step, rows, col };
+    dnsT.q.setData(rows.length ? { x0, x1, series: [{ id: "qpm", label: "Queries per minute", color: "--accent", t, dur, top: qpm }] } : null);
+    const series = DNS_H_KEYS.map((k) => ({ id: k.id, label: k.label, color: k.color, line: k.id !== "hit", dash: k.dash, t, dur,
+      top: rows.map((p) => p[col(k.id)] == null ? 0 : p[col(k.id)]) }));
+    dnsT.h.setData(rows.length ? { x0, x1, series } : null);
+    const lg = document.getElementById("dns-h-legend");
+    const avg = (k) => { const v = rows.map((p) => p[col(k)]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+    const lkey = DNS_H_KEYS.map((k) => { const a = avg(k.id); return a == null ? "-" : a.toFixed(1); }).join("|");
+    if (lkey !== dnsT.lkey) {
+      dnsT.lkey = lkey;
+      TWChart.legend(lg, DNS_H_KEYS.map((k) => { const a = avg(k.id); return {
+        id: k.id, label: k.label, color: k.color, on: !dnsT.hidden.has(k.id), title: k.hint,
+        extra: a == null ? "" : `<b>${esc(a.toFixed(k.id === "sf" ? 2 : 1))}%</b>` }; }), (id, on) => {
+        if (on) dnsT.hidden.delete(id); else dnsT.hidden.add(id);
+        dnsT.h.setHidden(id, !on);
+      });
+    }
+    const strip = document.getElementById("dns-time-strip");
+    if (!rows.length) { strip.innerHTML = "<span>No DNS history yet. The router samples the resolver once a minute; the charts fill in by themselves.</span>"; return; }
+    const tot = qpm.reduce((a, b) => a + b, 0) * (d.step / 60);
+    const peak = Math.max(...qpm), pi = qpm.indexOf(peak);
+    const hit = avg("hit");
+    strip.innerHTML = `<span>about <b>${esc(formatNumber(tot))}</b> queries</span>` +
+      `<span>average <b>${esc(formatNumber(tot / Math.max(1, rows.length * d.step / 60)))}</b> / min</span>` +
+      `<span>busiest <b>${esc(formatNumber(peak))}</b> / min at ${esc(TWChart.fmt.clock(t[pi]))}</span>` +
+      (hit != null ? `<span><b>${esc(hit.toFixed(0))} %</b> answered from cache</span>` : "") +
+      (d.oldest && d.oldest > x0 + d.step ? `<span class="twc-strip-note">History since ${esc(TWChart.fmt.clock(d.oldest))}: the router keeps 24 hours.</span>` : "");
+    // tile sparklines: queries per minute and cache hit rate (24 h history only: no "vs yesterday")
+    const tail = (arr) => arr.slice(-60);
+    twTileTrend("dns-queries", { values: tail(qpm), hint: "Queries per minute, " + DNS_RANGES[d.range].sub.toLowerCase() });
+    twTileTrend("dns-hitrate", { values: tail(rows.map((p) => p[col("hit")] || 0)), hint: "Cache hit rate, " + DNS_RANGES[d.range].sub.toLowerCase() });
+  }
+  function dnsTimeTip(i, plain) {
+    const v = dnsT.view;
+    if (!v || i < 0 || i >= v.t.length) return "";
+    const p = v.rows[i], c = v.col, when = TWChart.fmt.span(v.t[i], v.step);
+    const f = (k, dp) => (p[c(k)] == null ? "—" : Number(p[c(k)]).toFixed(dp) + "%");
+    if (plain) return `${when}: ${formatNumber(p[c("qpm")])} queries per minute, ${f("hit", 0)} from cache, ${f("blk", 1)} not found, ${f("sf", 2)} failed`;
+    return `<div class="twc-tip-h">${esc(when)}</div><div class="twc-tip-total"><b>${esc(formatNumber(p[c("qpm")]))}</b> queries / min</div>` +
+      DNS_H_KEYS.map((k) => `<div class="twc-tip-row"><i style="--c:var(${k.color})"></i><span>${esc(k.label)}</span><b>${esc(f(k.id, k.id === "sf" ? 2 : 1))}</b></div>`).join("");
+  }
+
   async function refreshDns() {
+    dnsTimeRefresh(false);
     try {
       const data = await fetchJSON("/api/dns");
       renderDns(data);
@@ -1701,7 +1946,100 @@
     document.getElementById("fw-log-level").value = fwLogLevel(d);
   }
 
+  // ── Firewall > Traffic: blocked over time, by port (3.6.x) ──────────────
+  // traffic.timeline (firewall.py) buckets the blocks of the ufw.log window
+  // (last 512 KB) by the top 5 ports + other. The bulk ("other ports", mostly
+  // scans spread over many ports) is red, blocked by meaning; the top ports get
+  // their own distinct hues so a burst on one port stands out.
+  const FW_PORT_COLORS = ["--h-orange", "--h-amber", "--h-pink", "--h-purple", "--h-sky"];
+  const fwT = { chart: null, view: null, hidden: new Set(), lkey: "", solo: null };
+  function fwTimeRender(d) {
+    const host = document.getElementById("fw-time-graph");
+    if (!host || !window.TWChart) return;
+    if (!fwT.chart) {
+      fwT.chart = TWChart.create(host, { kind: "stack", label: "Blocked connection attempts over time, by port",
+        empty: "Nothing blocked in the firewall log window. With logging off (Settings) nothing is recorded.",
+        yFormat: TWChart.fmt.count, tip: (i) => fwTimeTip(i, false), describe: (i) => fwTimeTip(i, true) });
+      host.twChart = fwT.chart;
+    }
+    const tl = (d.traffic && d.traffic.timeline) || null;
+    const strip = document.getElementById("fw-time-strip");
+    if (!tl || !tl.rows) {   // older API: no timeline field
+      fwT.chart.setData(null);
+      strip.innerHTML = `<span><b>${esc(formatNumber(d.traffic.block || 0))}</b> blocked and <b>${esc(formatNumber(d.traffic.allow || 0))}</b> allowed in the recent log window</span>`;
+      return;
+    }
+    const keys = tl.ports.map((p, i) => ({ id: "p" + i, label: p, color: FW_PORT_COLORS[i % FW_PORT_COLORS.length] }))
+      .concat([{ id: "other", label: "other ports", color: "--red" }]);
+    const rows = tl.rows, step = tl.step || 60;
+    const tot = keys.map((_, k) => rows.reduce((a, r) => a + (r[k + 1] || 0), 0));
+    const all = tot.reduce((a, b) => a + b, 0);
+    fwT.view = { keys, rows, step, tot, all };
+    const data = rows.length ? { x0: rows[0][0], x1: rows[rows.length - 1][0] + step, step, t: rows.map((r) => r[0]),
+      keys, values: rows.map((r) => r.slice(1)), spikes: [] } : null;
+    keys.forEach((k) => fwT.chart.setHidden(k.id, fwT.hidden.has(k.label)));
+    fwT.chart.setData(data);
+    const lkey = keys.map((k, i) => k.label + ":" + tot[i]).join("|") + "|" + [...fwT.hidden].join(",");
+    if (lkey !== fwT.lkey) {
+      fwT.lkey = lkey;
+      TWChart.legend(document.getElementById("fw-time-legend"), keys.filter((_, i) => tot[i] > 0).map((k) => ({
+        id: k.id, label: k.label, color: k.color, on: !fwT.hidden.has(k.label),
+        extra: `<b>${esc(formatNumber(tot[keys.indexOf(k)]))}</b>`,
+      })), (id, on) => {
+        const k = keys.find((x) => x.id === id);
+        if (!k) return;
+        if (on) fwT.hidden.delete(k.label); else fwT.hidden.add(k.label);
+        fwT.solo = null;
+        fwT.chart.setHidden(id, !on);
+        fwPortRowsMark();
+      });
+    }
+    document.getElementById("fw-time-sub").textContent = rows.length
+      ? `${TWChart.fmt.clock(tl.t0)} to ${TWChart.fmt.clock(tl.t1)} · ${fmtStep(step)} slots · the window the firewall log still holds`
+      : "Blocked connection attempts per time slot, by port";
+    if (!rows.length) { strip.innerHTML = "<span>No blocked attempts in the firewall log window.</span>"; return; }
+    const per = rows.map((r) => r.slice(1).reduce((a, b) => a + b, 0));
+    const peak = Math.max(...per), pi = per.indexOf(peak);
+    const hrs = Math.max(step, tl.t1 - tl.t0) / 3600;
+    const allow = d.traffic.allow || 0;
+    const igmp = (d.traffic.block || 0) - all;   // IGMP multicast from the ISP is counted in the tile, not charted
+    strip.innerHTML = `<span${igmp > 0 ? ` title="Plus ${esc(formatNumber(igmp))} blocked IGMP multicast packets from the ISP (harmless network chatter, not charted)"` : ""}><b class="tw-red">${esc(formatNumber(all))}</b> blocked${igmp > 0 ? " connection attempts" : ""}</span>` +
+      `<span>about <b>${esc(formatNumber(Math.round(all / hrs)))}</b> / hour</span>` +
+      `<span>busiest <b>${esc(formatNumber(peak))}</b> at ${esc(TWChart.fmt.clock(rows[pi][0]))}</span>` +
+      (tot[0] && tot[0] / all >= 0.1 ? `<span>top port <b>${esc(keys[0].label)}</b> · ${esc(Math.round((tot[0] / all) * 100))} %</span>`
+        : `<span title="The 5 most blocked ports together are ${esc(Math.round((tot.slice(0, -1).reduce((a, b) => a + b, 0) / all) * 100))} % of the blocks">spread over many ports: typical internet scanning</span>`) +
+      `<span title="Allowed packets are only logged for rules with logging on">${allow ? `<b class="tw-green">${esc(formatNumber(allow))}</b> allowed and logged` : "no allowed packets logged"}</span>`;
+  }
+  function fmtStep(s) { return s >= 3600 ? (s / 3600) + " h" : (s / 60) + " min"; }
+  function fwTimeTip(i, plain) {
+    const v = fwT.view;
+    if (!v || i < 0 || i >= v.rows.length) return "";
+    const r = v.rows[i], when = TWChart.fmt.span(r[0], v.step);
+    const parts = v.keys.map((k, j) => [k, r[j + 1] || 0]).filter(([k, n]) => n > 0 && !fwT.hidden.has(k.label));
+    const sum = parts.reduce((a, [, n]) => a + n, 0);
+    if (plain) return `${when}: ${sum} blocked` + (parts.length ? ", " + parts.map(([k, n]) => `${k.label} ${n}`).join(", ") : "");
+    return `<div class="twc-tip-h">${esc(when)}</div><div class="twc-tip-total"><b>${esc(formatNumber(sum))}</b> blocked</div>` +
+      parts.map(([k, n]) => `<div class="twc-tip-row"><i style="--c:var(${k.color})"></i><span class="mono">${esc(k.label)}</span><b>${esc(formatNumber(n))}</b></div>`).join("");
+  }
+  // click a row in Top Blocked Ports: show only that port in the chart (click again: all)
+  function fwPortSolo(port) {
+    const v = fwT.view;
+    if (!v || !fwT.chart) return;
+    const k = v.keys.find((x) => x.label === port);
+    if (!k) return;
+    fwT.solo = fwT.solo === port ? null : port;
+    fwT.hidden = new Set(fwT.solo ? v.keys.filter((x) => x.label !== port).map((x) => x.label) : []);
+    v.keys.forEach((x) => fwT.chart.setHidden(x.id, fwT.hidden.has(x.label)));
+    fwT.lkey = "";
+    fwTimeRender(_fwData);
+    fwPortRowsMark();
+  }
+  function fwPortRowsMark() {
+    els.fwPortsBody.querySelectorAll("tr[data-fw-port]").forEach((tr) => tr.classList.toggle("is-solo", fwT.solo === tr.dataset.fwPort));
+  }
+
   function renderFwTraffic(d) {
+    fwTimeRender(d);
     const srcMax = (d.traffic.top_sources && d.traffic.top_sources[0])
       ? d.traffic.top_sources[0].count : 1;
     els.fwSourcesBody.innerHTML = (d.traffic.top_sources || []).map((s) => `
@@ -1714,12 +2052,23 @@
 
     const portMax = (d.traffic.top_ports && d.traffic.top_ports[0])
       ? d.traffic.top_ports[0].count : 1;
-    els.fwPortsBody.innerHTML = (d.traffic.top_ports || []).map((p) => `
-      <tr>
-        <td class="mono">${esc(p.port)}</td>
+    const tlPorts = (d.traffic.timeline && d.traffic.timeline.ports) || [];
+    els.fwPortsBody.innerHTML = (d.traffic.top_ports || []).map((p) => {
+      const ci = tlPorts.indexOf(p.port);
+      const sw = `<i class="fw-port-sw" style="--c:var(${ci >= 0 ? FW_PORT_COLORS[ci % FW_PORT_COLORS.length] : "--red"})"></i>`;
+      return `
+      <tr${ci >= 0 ? ` data-fw-port="${esc(p.port)}" class="fw-port-click" tabindex="0" title="Show only ${esc(p.port)} in the chart"` : ""}>
+        <td class="mono">${sw}${esc(p.port)}</td>
         <td>${formatNumber(p.count)}</td>
         <td><div class="bar"><div class="bar-fill bar-fill-err" style="width:${Math.round(p.count / portMax * 100)}%"></div></div></td>
-      </tr>`).join("") || `<tr><td colspan="3" class="empty empty-sm">No blocked ports in the recent log window</td></tr>`;
+      </tr>`; }).join("") || `<tr><td colspan="3" class="empty empty-sm">No blocked ports in the recent log window</td></tr>`;
+    fwPortRowsMark();
+    if (!els.fwPortsBody.dataset.soloWired) {
+      els.fwPortsBody.dataset.soloWired = "1";
+      const go = (e) => { const tr = e.target.closest("tr[data-fw-port]"); if (tr) fwPortSolo(tr.dataset.fwPort); };
+      els.fwPortsBody.addEventListener("click", go);
+      els.fwPortsBody.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(e); } });
+    }
 
     els.fwEventsBody.innerHTML = (d.traffic.recent || []).map((e) => `
       <tr>
@@ -3072,6 +3421,21 @@
     cache: {}, chart: null, busy: false, legendKey: "",
   };
 
+  // Security "Hits" tile: hourly hits of the last 24 h (Hits over time history) + vs yesterday
+  const secTrend = { at: 0, data: null };
+  async function secTileTrend() {
+    if (Date.now() - secTrend.at > 120000) {
+      secTrend.at = Date.now();
+      try { const d = await fetchJSON("/api/security/hits?range=7d"); if (d && d.ok) secTrend.data = d; } catch (_) { }
+    }
+    const d = secTrend.data;
+    if (!d) return twTileTrend("sec-hits", null);
+    const rows = (d.points || []).map((p) => [p[0], p.slice(1).reduce((a, b) => a + (b || 0), 0)]);
+    const tr = twDayTrend(rows, d.now);
+    if (!d.since || d.since > d.now - 2 * 86400 + 3600) tr.prev = null;   // history younger than two days
+    twTileTrend("sec-hits", Object.assign(tr, { worse: "up", hint: "Hits per hour, last 24 hours (all sources)" }));
+  }
+
   function secHitsInit() {
     const host = document.getElementById("sec-graph");
     if (!host || secHits.chart || !window.TWChart) return !!secHits.chart;
@@ -3279,6 +3643,7 @@
     renderAutoban(d.autoban);
     const st = d.stats || {};
     els.secHits.textContent = formatNumber(st.hits);
+    secTileTrend();
     els.secIps.textContent = formatNumber(st.unique_ips);
     els.secCountries.textContent = formatNumber(st.countries);
     els.secRate.textContent = st.hits_1m != null ? `${formatNumber(st.hits_1m)} / min` : "—";
@@ -3312,7 +3677,7 @@
           <div class="country-cell">
             <span class="country-rank" style="color:${color}">#${idx + 1}</span>
             <span class="country-iso-badge" style="--cc:${color}">${esc(iso)}</span>
-            <span class="country-name">${esc(c.name || "Unknown")}</span>
+            <span class="country-name"${iso === "—" ? ' title="No location found for these addresses in the GeoIP database"' : ""}>${esc(!c.name || c.name === "??" ? "Unknown" : c.name)}</span>
           </div>
         </td>
         <td>
@@ -6493,15 +6858,26 @@
     els.csBouncers.textContent = `${activeBouncers} / ${bouncers.length}`;
     els.csExpiring.textContent = formatNumber(decisions.filter((x) => x.expiring).length);
 
-    els.csDecisionsBody.innerHTML = decisions.slice(0, CS_ROW_LIMIT).map((x) => `
+    state.csData = d;
+    const shownDec = !csV.filter ? decisions : decisions.filter((x) =>
+      csV.filter.k === "g" ? csGroup(x).id === csV.filter.v : (x.scenario || "unknown") === csV.filter.v);
+    const fl = document.getElementById("cs-dec-filter");
+    if (fl) {
+      fl.hidden = !csV.filter;
+      if (csV.filter) fl.querySelector("span").textContent = `Showing ${formatNumber(shownDec.length)} of ${formatNumber(decisions.length)}: ` +
+        (csV.filter.k === "g" ? (CS_GROUPS.find((g) => g.id === csV.filter.v) || {}).label : csV.filter.v);
+    }
+    els.csDecisionsBody.innerHTML = shownDec.slice(0, CS_ROW_LIMIT).map((x) => `
       <tr>
         <td class="mono">${esc(x.ip || "—")}</td>
         <td class="mono">${esc(x.scenario || "—")}</td>
         <td><span class="badge ${x.type === "ban" ? "badge-err" : "badge-ok"}">${esc(x.type || "—")}</span></td>
         <td>${esc(x.origin || "—")}</td>
-        <td class="mono">${esc(x.until || "—")}</td>
-      </tr>`).join("") + csMoreRow(decisions.length, 5)
+        <td>${csExpires(x)}</td>
+      </tr>`).join("") + csMoreRow(shownDec.length, 5)
       || '<tr><td colspan="5" class="empty">No active decisions</td></tr>';
+
+    csVizRender(decisions);
 
     els.csBouncersBody.innerHTML = bouncers.map((b) => `
       <tr>
@@ -6525,6 +6901,129 @@
           : "—"}</td>
       </tr>`;
     }).join("") || '<tr><td colspan="5" class="empty">No alerts yet</td></tr>';
+  }
+
+  // ── CrowdSec > Decisions (3.6.x): bans at a glance ───────────────────────
+  // All from the /api/crowdsec decisions already loaded (no extra request):
+  // by source (origin + reason family), by reason, and added per day (by
+  // "created"; only bans still active, so older days thin out as bans expire).
+  // Click a source or reason to filter the Active Decisions table below.
+  const CS_GROUPS = [
+    { id: "traps", label: "Honeypot & canary traps", hint: "Caught connecting to a honeypot or canary port: this router's own, or another TuxWall router's through the community list", color: "--h-red",
+      test: (x) => /^(honeypot|canary)\//.test(x.scenario || "") },
+    { id: "detect", label: "CrowdSec detection", hint: "CrowdSec scenarios on this router (log analysis)", color: "--h-orange",
+      test: (x) => x.origin === "crowdsec" },
+    { id: "community", label: "CrowdSec community", hint: "Blocklists shared by the CrowdSec network (CAPI / lists)", color: "--h-pink",
+      test: (x) => x.origin === "CAPI" || /^lists/.test(x.origin || "") },
+    { id: "banlist", label: "Custom banlist", hint: "Addresses from your Custom Banlist file", color: "--h-purple",
+      test: (x) => /custom-blocklist/.test(x.scenario || "") || x.origin === "cscli-import" },
+    { id: "manual", label: "Manual & TuxWall list", hint: "Bans made by hand, and the TuxWall community list when automatic banning is on (both are tagged custom/local-ban)", color: "--h-amber",
+      test: (x) => /local-ban/.test(x.scenario || "") },
+    { id: "other", label: "Other", hint: "Any other origin", color: "--muted", test: () => true },
+  ];
+  const csV = { filter: null, chart: null, view: null, lkey: "" };
+  function csGroup(x) { return CS_GROUPS.find((g) => g.test(x)); }
+  function csExpires(x) {
+    const ts = x.until_ts || (x.until ? Date.parse(x.until) / 1000 : null);
+    if (!ts) return '<span class="muted">—</span>';
+    const left = ts - Date.now() / 1000;
+    const exact = new Date(ts * 1000).toLocaleString();
+    const rel = left <= 0 ? "expired" : "in " + formatDuration(left).replace(/^(\d+d) 0h$/, "$1");
+    return `<span class="cs-exp${left > 0 && left < 86400 ? " soon" : ""}" title="${esc(exact)}">${esc(rel)}</span>`;
+  }
+  function csVizRender(decs) {
+    const n = decs.length;
+    const byG = new Map(), byR = new Map();
+    decs.forEach((x) => {
+      const g = csGroup(x); byG.set(g.id, (byG.get(g.id) || 0) + 1);
+      const r = x.scenario || "unknown"; byR.set(r, (byR.get(r) || 0) + 1);
+    });
+    const groups = CS_GROUPS.filter((g) => byG.get(g.id)).map((g) => ({ ...g, n: byG.get(g.id) })).sort((a, b) => b.n - a.n);
+    document.getElementById("cs-viz-sub").textContent = n
+      ? `${formatNumber(n)} active ban${n === 1 ? "" : "s"}: where they came from, why, and when they were added`
+      : "No active bans";
+    document.getElementById("cs-origin-bar").innerHTML = groups.map((g) =>
+      `<i style="width:${((g.n / (n || 1)) * 100).toFixed(2)}%;--c:var(${g.color})" title="${esc(g.label)}: ${esc(formatNumber(g.n))}"></i>`).join("");
+    document.getElementById("cs-origin-list").innerHTML = n ? groups.map((g) => `
+      <li class="cs-origin${csV.filter && csV.filter.k === "g" && csV.filter.v === g.id ? " on" : ""}" data-cs-f="g:${esc(g.id)}" tabindex="0" role="button"
+          style="--c:var(${g.color})" title="${esc(g.hint)}. Click to show only these in the table.">
+        <i></i><span>${esc(g.label)}</span><b>${esc(formatNumber(g.n))}</b><span class="muted">${Math.round((g.n / n) * 100)} %</span></li>`).join("")
+      : '<li class="empty empty-sm">No active bans: CrowdSec has nothing blocked right now.</li>';
+    const reasons = [...byR.entries()].sort((a, b) => b[1] - a[1]);
+    const top = reasons.slice(0, 7), rest = reasons.slice(7).reduce((a, [, c]) => a + c, 0), lead = top.length ? top[0][1] : 1;
+    const row = (r, c, f) => `<li class="bla-row cs-reason${csV.filter && csV.filter.k === "r" && csV.filter.v === r ? " on" : ""}"${f ? ` data-cs-f="r:${esc(r)}" tabindex="0" role="button" title="Show only ${esc(r)} in the table"` : ""}>
+        <span class="bla-name mono">${esc(r.replace(/^crowdsecurity\//, ""))}</span>
+        <span class="bla-bar" aria-hidden="true"><i style="width:${Math.max(1.5, (c / lead) * 100).toFixed(1)}%"></i></span>
+        <span class="bla-num"><b>${esc(formatNumber(c))}</b><span class="muted">${Math.round((c / (n || 1)) * 100)} %</span></span></li>`;
+    document.getElementById("cs-reasons").innerHTML = top.map(([r, c]) => row(r, c, true)).join("") +
+      (rest ? row(`${reasons.length - 7} other reasons`, rest, false) : "");
+    csDaysRender(decs, groups);
+    if (!csV.wired) {
+      csV.wired = true;
+      const go = (e) => {
+        const el = e.target.closest("[data-cs-f]");
+        if (!el) return;
+        const [k, ...v] = el.dataset.csF.split(":");
+        const val = v.join(":");
+        csV.filter = csV.filter && csV.filter.k === k && csV.filter.v === val ? null : { k, v: val };
+        if (state.csData) renderCrowdsec(state.csData);
+      };
+      document.getElementById("cs-dec-clear").addEventListener("click", () => {
+        csV.filter = null;
+        if (state.csData) renderCrowdsec(state.csData);
+      });
+      ["cs-origin-list", "cs-reasons"].forEach((id) => {
+        const el = document.getElementById(id);
+        el.addEventListener("click", go);
+        el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(e); } });
+      });
+    }
+  }
+  function csDaysRender(decs, groups) {
+    const host = document.getElementById("cs-days-graph");
+    if (!host || !window.TWChart) return;
+    if (!csV.chart) {
+      csV.chart = TWChart.create(host, { kind: "stack", label: "Active bans by the day they were added",
+        empty: "No active bans with an added date.", yFormat: TWChart.fmt.count,
+        tip: (i) => csDaysTip(i, false), describe: (i) => csDaysTip(i, true) });
+      host.twChart = csV.chart;
+    }
+    const DAYS = 30, today = new Date(); today.setHours(0, 0, 0, 0);
+    const t0 = today.getTime() / 1000 - (DAYS - 1) * 86400;
+    const t = Array.from({ length: DAYS }, (_, i) => { const d = new Date(today); d.setDate(d.getDate() - (DAYS - 1 - i)); return d.getTime() / 1000; });
+    const keys = groups.map((g) => ({ id: g.id, label: g.label, color: g.color }));
+    const values = t.map(() => keys.map(() => 0));
+    let older = 0, undated = 0;
+    decs.forEach((x) => {
+      const c = x.created ? Date.parse(x.created) / 1000 : NaN;
+      if (!isFinite(c)) { undated++; return; }
+      if (c < t0) { older++; return; }
+      let i = DAYS - 1;
+      while (i > 0 && c < t[i]) i--;
+      const k = keys.findIndex((kk) => kk.id === csGroup(x).id);
+      if (k >= 0) values[i][k]++;
+    });
+    csV.view = { t, keys, values };
+    const any = values.some((r) => r.some((v) => v > 0));
+    csV.chart.setData(any ? { x0: t[0], x1: t[DAYS - 1] + 86400, step: 86400, t, keys, values, spikes: [] } : null);
+    const per = values.map((r) => r.reduce((a, b) => a + b, 0));
+    const last7 = per.slice(-7).reduce((a, b) => a + b, 0), peak = Math.max(0, ...per), pi = per.indexOf(peak);
+    document.getElementById("cs-days-strip").innerHTML = any
+      ? `<span><b>${esc(formatNumber(per[DAYS - 1]))}</b> today</span><span><b>${esc(formatNumber(last7))}</b> in the last 7 days</span>` +
+        `<span>busiest <b>${esc(formatNumber(peak))}</b> on ${esc(TWChart.fmt.day(t[pi]))}</span>` +
+        (older ? `<span class="muted">${esc(formatNumber(older))} older bans not shown</span>` : "") +
+        (undated ? `<span class="muted">${esc(formatNumber(undated))} without an added date</span>` : "")
+      : "<span>No bans were added in the last 30 days that are still active.</span>";
+  }
+  function csDaysTip(i, plain) {
+    const v = csV.view;
+    if (!v || i < 0 || i >= v.t.length) return "";
+    const when = TWChart.fmt.day(v.t[i]);
+    const parts = v.keys.map((k, j) => [k, v.values[i][j]]).filter(([, c]) => c > 0);
+    const sum = parts.reduce((a, [, c]) => a + c, 0);
+    if (plain) return `${when}: ${sum} bans added` + (parts.length ? ", " + parts.map(([k, c]) => `${k.label} ${c}`).join(", ") : "");
+    return `<div class="twc-tip-h">${esc(when)}</div><div class="twc-tip-total"><b>${esc(formatNumber(sum))}</b> added, still active</div>` +
+      parts.map(([k, c]) => `<div class="twc-tip-row"><i style="--c:var(${k.color})"></i><span>${esc(k.label)}</span><b>${esc(formatNumber(c))}</b></div>`).join("");
   }
 
   // The decisions list is ~2 MB of HTML (thousands of bans); building it
@@ -6898,14 +7397,29 @@
     els.blSources.textContent = `${enabledCount} / ${sources.length}`;
     els.blStatus.textContent = blocklistStatusLabel(st.status);
     els.blStatus.title = st.last_error || "";
+    // tile colour = meaning: green working, amber updating / stale, red failed
+    const stale = st.last_update && Date.now() / 1000 - st.last_update > 3 * 86400;
+    blTileTone("bl-status-card", st.status === "error" ? "red" : st.status === "updating" ? "amber" : (st.status === "ok" || st.status === "idle") && st.last_update ? "green" : "neutral");
+    blTileTone("bl-updated-card", !st.last_update ? "amber" : stale ? "amber" : "neutral");
     els.blUpdated.textContent = st.last_update ? formatRelative(st.last_update) : "Never";
+    els.blUpdated.title = st.last_update ? formatDateTime(st.last_update) + (stale ? " — more than 3 days ago; the daily update may not be running" : "") : "";
 
-    const stats = d.stats || {};
-    els.blQueries.textContent = stats.queries != null ? formatNumber(stats.queries) : "—";
-    els.blBlocked.textContent = stats.blocked != null ? formatNumber(stats.blocked) : "—";
+    blTileTone("bl-domains-card", "neutral");
+    blTileTone("bl-sources-card", "neutral");
+    blTileTone("bl-queries-card", "neutral");
+    blTileTone("bl-blocked-card", "red");
+    bla.stats = d.stats || {};
+    blaTiles();
 
+    // each source: its domain count as a bar (share of the largest list) and,
+    // with exactly one list enabled, the blocks it caused in the page's range
+    const maxDom = Math.max(1, ...sources.map((s) => (s.last_status === "ok" ? s.domains || 0 : 0)));
+    bla.sources = sources;
     els.blEmpty.hidden = sources.length > 0;
-    els.blBody.innerHTML = sources.map((s) => `
+    els.blBody.innerHTML = sources.map((s) => {
+      const n = s.last_status === "ok" ? s.domains || 0 : 0;
+      const pct = Math.max(1.5, (n / maxDom) * 100);
+      return `
       <tr>
         <td>
           <label class="toggle" title="Enable/disable this source">
@@ -6913,14 +7427,18 @@
             <span class="toggle-track"></span>
           </label>
         </td>
-        <td class="mono">${esc(s.url)}</td>
-        <td>${s.last_status === "ok" ? formatNumber(s.domains) : "—"}</td>
+        <td class="mono bl-url">${esc(s.url)}</td>
+        <td class="bl-dom-col">${s.last_status === "ok"
+          ? `<span class="bl-dom${s.enabled ? "" : " bl-dom-off"}"><b>${formatNumber(n)}</b><span class="bl-dom-bar" aria-hidden="true"><i style="width:${pct.toFixed(1)}%"></i></span></span>`
+          : "—"}</td>
+        <td class="bl-hits-col" data-bl-hits="${esc(s.url)}">${blaSourceHits(s)}</td>
         <td class="muted">${s.last_updated ? formatRelative(s.last_updated) : "—"}</td>
         <td>${blocklistStatusBadge(s)}</td>
         <td>
           ${actBtn("delete", "Remove blocklist", `data-url="${esc(s.url)}"`, "bl-remove")}
         </td>
-      </tr>`).join("");
+      </tr>`;
+    }).join("");
 
     const whitelist = d.whitelist || [];
     els.wlEmpty.hidden = whitelist.length > 0;
@@ -6934,6 +7452,7 @@
 
     els.blLog.textContent = (st.log || []).join("\n") || "(no update has run yet)";
     els.blLog.scrollTop = els.blLog.scrollHeight;
+    blHistRender(d.history, st);
 
     els.blUpdate.disabled = st.status === "updating";
     els.blHint.textContent = st.status === "updating" ? "Downloading lists and reloading Unbound…" : "";
@@ -6953,6 +7472,8 @@
   }
 
   async function refreshBlocklists() {
+    blaRefresh(false);
+    blaTrendRefresh();
     try {
       const data = await fetchJSON("/api/blocklists");
       renderBlocklists(data);
@@ -6986,6 +7507,460 @@
   document.querySelectorAll("#bl-subtabs .fw-subtab").forEach((btn) => {
     btn.addEventListener("click", () => setBlTab(btn.dataset.blPane));
   });
+
+  // ── Blocklists > Activity (3.6.x) ─────────────────────────────────────────
+  // What the lists actually do, from GET /api/blocklists/activity?range=1h|24h|7d
+  // (dns_activity.py: unbound's block log lines + its query counter):
+  // blocked (red) vs answered (green) queries stacked over time, the most
+  // blocked domains (each with Allow -> the Whitelist form, pre-filled, never
+  // sent), the devices blocked most, and per-source blocks on the Sources tab.
+  // One range control (#bl-range) drives every chart and the two query tiles.
+  // Clicking a bar narrows both lists to that bar's time window.
+  const BLA_RANGES = {
+    "1h": { sub: "Last hour · 5 min buckets", word: "in the last hour", short: "1 h", ttl: 30000 },
+    "24h": { sub: "Last 24 hours · 15 min buckets", word: "in the last 24 hours", short: "24 h", ttl: 60000 },
+    "7d": { sub: "Last 7 days · hourly buckets", word: "in the last 7 days", short: "7 d", ttl: 120000 },
+  };
+  const bla = {
+    range: BLA_RANGES[localStorage.getItem("tw.bl.range")] ? localStorage.getItem("tw.bl.range") : "24h",
+    cache: {}, data: null, chart: null, focus: null, busy: false, missing: false, error: "",
+    hidden: new Set(), stats: null, sources: [], legendKey: "",
+  };
+  const blaKey = () => bla.range + (bla.focus ? "@" + bla.focus[0] + "-" + bla.focus[1] : "");
+
+  // ── Shared stat-tile trend (3.6.x): a small sparkline and "vs yesterday"
+  // inside any .stat-card, only where a history exists.
+  //   twTileTrend(valueElOrId, { values: [..], now, prev, worse: "up"|"down"|null, unit, hint })
+  //   values: oldest -> newest (e.g. 24 hourly totals); now / prev: today's and
+  //   yesterday's figure for the delta (prev null/0 -> no delta). worse: which
+  //   direction is bad (red); the other is green; null = neutral (muted).
+  //   twTileTrend(el, null) removes it.
+  function twTileTrend(el, o) {
+    const v = typeof el === "string" ? document.getElementById(el) : el;
+    const card = v && v.closest(".stat-card");
+    if (!card) return;
+    let box = card.querySelector(":scope > .stat-trend");
+    if (!o || (o.values || []).length < 3 || !o.values.some((x) => x > 0)) { if (box) box.remove(); return; }
+    if (!box) { box = document.createElement("div"); box.className = "stat-trend"; card.appendChild(box); }
+    const p = TWChart.math.spark(o.values, 72, 18, 2);
+    let delta = "";
+    if (o.prev > 0 && o.now != null) {
+      const ch = (o.now - o.prev) / o.prev * 100;
+      const dir = Math.abs(ch) < 0.5 ? "flat" : ch > 0 ? "up" : "down";
+      const tone = dir === "flat" || !o.worse ? "neutral" : dir === o.worse ? "bad" : "good";
+      const txt = dir === "flat" ? "no change" : `${dir === "up" ? "▲" : "▼"} ${Math.abs(ch) >= 10 ? Math.round(Math.abs(ch)) : Math.abs(ch).toFixed(1)}%`;
+      delta = `<span class="stat-delta stat-delta-${tone}" title="${esc(`Last 24 hours ${formatNumber(o.now)}${o.unit || ""}, the 24 hours before ${formatNumber(o.prev)}${o.unit || ""}`)}">${esc(txt)} <span>vs yesterday</span></span>`;
+    }
+    box.innerHTML = `<svg class="stat-spark" viewBox="0 0 72 18" aria-hidden="true"><path class="stat-spark-a" d="${p.area}"/><path class="stat-spark-l" d="${p.line}"/></svg>` + delta;
+    box.title = o.hint || "";
+  }
+
+  // Sums of [t, value] rows over the last 24 h and the 24 h before; hourly spark of the last 24 h.
+  function twDayTrend(rows, now) {
+    const cut = now - 86400, cut2 = now - 2 * 86400;
+    let cur = 0, prev = 0, prevKnown = false;
+    const spark = [];
+    rows.forEach(([t, v]) => {
+      if (v == null) return;
+      if (t >= cut) { cur += v; spark.push(v); } else if (t >= cut2) { prev += v; prevKnown = true; }
+    });
+    return { values: spark, now: cur, prev: prevKnown ? prev : null };
+  }
+
+  // Blocklists tiles: 7 d hourly activity (2 min cache), independent of the page range
+  const blaTrend = { at: 0, data: null };
+  async function blaTrendRefresh() {
+    if (Date.now() - blaTrend.at < 120000 && blaTrend.data) return blaTrendPaint();
+    blaTrend.at = Date.now();
+    try {
+      const d = await fetchJSON("/api/blocklists/activity?range=7d");
+      if (d && d.ok) blaTrend.data = d;
+    } catch (_) { blaTrend.data = null; }
+    blaTrendPaint();
+  }
+  function blaTrendPaint() {
+    const d = blaTrend.data;
+    if (!d) { twTileTrend("bl-blocked", null); twTileTrend("bl-queries", null); return; }
+    const pts = d.points || [];
+    const b = twDayTrend(pts.map((p) => [p[0], p[1]]), d.now);
+    if (!d.since || d.since > d.now - 2 * 86400 + 3600) b.prev = null;    // no full "yesterday" recorded yet
+    twTileTrend("bl-blocked", Object.assign(b, { worse: null, hint: "Blocked per hour, last 24 hours" }));
+    const qrows = pts.map((p) => [p[0], p[2] == null ? null : p[1] + p[2]]);
+    const q = twDayTrend(qrows, d.now);
+    // compare only when both days are fully counted
+    const full = pts.filter((p) => p[0] >= d.now - 2 * 86400).every((p) => p[2] != null || !p[1]);
+    if (!full || b.prev == null) q.prev = null;
+    twTileTrend("bl-queries", Object.assign(q, { worse: null, hint: "Queries per hour, last 24 hours" }));
+  }
+
+  // Value text colour = meaning (the tile's own accent / top glow stays as designed)
+  function blTileTone(id, tone) {
+    const card = document.getElementById(id);
+    if (card) card.dataset.tone = tone;
+  }
+
+  function blaInit() {
+    const host = document.getElementById("bla-graph");
+    if (!host || bla.chart || !window.TWChart) return !!bla.chart;
+    bla.chart = TWChart.create(host, {
+      kind: "stack", label: "DNS queries over time: blocked and answered", empty: "No DNS queries recorded in this range yet.",
+      yFormat: TWChart.fmt.count, tip: blaTip, describe: (i) => blaTip(i, true),
+      clickable: (i) => { const v = bla.view; return !!v && (v.values[i][0] + v.values[i][1]) > 0; },
+      onClick: (i) => {
+        const v = bla.view; if (!v) return;
+        bla.focus = [v.t[i], v.t[i] + v.step];
+        blaRefresh(true);
+      },
+    });
+    host.twChart = bla.chart;
+    const seg = document.getElementById("bl-range");
+    seg.addEventListener("click", (e) => {
+      const b = e.target.closest(".seg-btn[data-range]");
+      if (b && b.dataset.range !== bla.range) blaSetRange(b.dataset.range);
+    });
+    seg.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const ids = Object.keys(BLA_RANGES);
+      const i = (ids.indexOf(bla.range) + (e.key === "ArrowRight" ? 1 : ids.length - 1)) % ids.length;
+      e.preventDefault();
+      blaSetRange(ids[i]);
+      seg.querySelector(`[data-range="${ids[i]}"]`).focus();
+    });
+    document.getElementById("bla-filter-clear").addEventListener("click", () => { bla.focus = null; blaRefresh(true); });
+    document.getElementById("bla-domains").addEventListener("click", (e) => {
+      const b = e.target.closest(".bla-allow");
+      if (b) blaAllow(b.dataset.domain);
+    });
+    blaChrome();
+    return true;
+  }
+
+  document.addEventListener("tw:role", () => { if (bla.data) blaRenderDomains(bla.data); });
+
+  function blaSetRange(r) {
+    bla.range = r;
+    bla.focus = null;
+    try { localStorage.setItem("tw.bl.range", r); } catch (_) { }
+    blaChrome();
+    const c = bla.cache[blaKey()];
+    if (c) blaRender(c.data, true);
+    blaRefresh(true);
+  }
+
+  function blaChrome() {
+    const cfg = BLA_RANGES[bla.range];
+    document.querySelectorAll("#bl-range .seg-btn").forEach((b) => {
+      const on = b.dataset.range === bla.range;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    document.getElementById("bla-sub").textContent = cfg.sub;
+    document.getElementById("bl-hits-head").textContent = `Blocks (${cfg.short})`;
+    document.getElementById("rpzf-hits-head").textContent = `Blocks (${cfg.short})`;
+  }
+
+  async function blaRefresh(force) {
+    if (!blaInit()) return;
+    const key = blaKey(), cfg = BLA_RANGES[bla.range], c = bla.cache[key];
+    if (!force && c && Date.now() - c.at < cfg.ttl) return;
+    if (bla.busy && !force) return;
+    if (bla.missing && !force && Date.now() - bla.missingAt < 600000) return;   // older API: ask again in 10 min
+    bla.busy = true;
+    let url = "/api/blocklists/activity?range=" + encodeURIComponent(bla.range);
+    if (bla.focus) url += "&from=" + bla.focus[0] + "&to=" + bla.focus[1];
+    try {
+      const d = await fetchJSON(url);
+      if (d && d.ok) {
+        bla.cache[key] = { at: Date.now(), data: d };
+        bla.missing = false; bla.error = "";
+        if (blaKey() === key) blaRender(d, !c);
+      }
+    } catch (err) {
+      bla.missing = /HTTP 404/.test(err.message || "");
+      bla.missingAt = Date.now();
+      bla.error = bla.missing ? "" : (err.message || "unavailable");
+      if (!bla.data) blaRender(null, false);
+    } finally { bla.busy = false; }
+  }
+
+  function blaPct(part, whole) {
+    if (!whole) return "0";
+    const p = (part / whole) * 100;
+    return p >= 10 || p === 0 ? p.toFixed(0) : p.toFixed(1);
+  }
+
+  function blaRender(d, animate) {
+    bla.data = d;
+    const strip = document.getElementById("bla-strip");
+    const domList = document.getElementById("bla-domains"), cliList = document.getElementById("bla-clients");
+    const callout = document.getElementById("bla-callout");
+    const cfg = BLA_RANGES[bla.range];
+    blaTiles();
+    blaSourcesHits();
+    if (!d) {
+      const msg = bla.missing
+        ? "This router's TuxWall version does not record blocklist activity yet. Update TuxWall to see what your lists block."
+        : bla.error ? `Could not load blocklist activity: ${bla.error}` : "Loading…";
+      strip.innerHTML = `<span>${esc(msg)}</span>`;
+      document.querySelector("#bla-chart-card .twc-wrap").hidden = true;
+      domList.innerHTML = cliList.innerHTML = `<li class="bla-empty empty empty-sm">${esc(msg)}</li>`;
+      callout.hidden = true;
+      document.getElementById("bla-legend").innerHTML = "";
+      return;
+    }
+    document.querySelector("#bla-chart-card .twc-wrap").hidden = false;
+    // chart: blocked at the bottom (red), answered on top (green)
+    const pts = d.points || [];
+    const t = pts.map((p) => p[0]);
+    const values = pts.map((p) => [p[1] || 0, p[2] == null ? 0 : p[2]]);
+    const unknownQ = pts.filter((p) => p[2] == null && p[1] > 0).length;
+    const keys = [
+      { id: "blocked", label: "Blocked", color: "--red", hint: "Answered with \"does not exist\" because a blocklist or RPZ rule matched" },
+      { id: "answered", label: "Answered", color: "--green", hint: "Resolved normally" },
+    ];
+    const view = { x0: t.length ? t[0] : d.now - d.span, x1: t.length ? t[t.length - 1] + d.step : d.now, step: d.step,
+                   t, keys, values, spikes: [], unknown: pts.map((p) => p[2] == null) };
+    bla.view = view;
+    const totB = values.reduce((a, r) => a + r[0], 0), totA = values.reduce((a, r) => a + r[1], 0);
+    const lkey = totB + "|" + totA + "|" + blaTotals(d).since;
+    const lg = document.getElementById("bla-legend");
+    if (lg && lkey !== bla.legendKey) {
+      bla.legendKey = lkey;
+      TWChart.legend(lg, keys.map((k, i) => ({
+        id: k.id, label: k.label, color: k.color, on: !bla.hidden.has(k.id), title: k.hint,
+        extra: `<b>${esc(TWChart.fmt.count(i ? totA : totB))}${i && blaTotals(d).since ? " since " + esc(TWChart.fmt.clock(blaTotals(d).since)) : i && !blaTotals(d).known ? " · counting" : ""}</b>`,
+      })), (id, on) => {
+        if (on) bla.hidden.delete(id); else bla.hidden.add(id);
+        bla.chart.setHidden(id, !on);
+      });
+    }
+    bla.chart.setData(view, { animate });
+    const T = blaTotals(d);
+    const total = totA + totB;
+    const parts = [];
+    if (T.known) {
+      parts.push(`<span><b>${esc(formatNumber(T.kq))}</b> queries ${esc(T.full ? cfg.word : "since recording started")}</span>`);
+      parts.push(`<span class="bla-strip-b"><b>${esc(formatNumber(T.full ? totB : T.kb))}</b> blocked (${blaPct(T.kb, T.kq)} %)</span>`);
+      if (!T.full) parts.push(`<span><b>${esc(formatNumber(totB))}</b> blocked ${esc(cfg.word)}</span>`);
+    } else if (totB) {
+      parts.push(`<span class="bla-strip-b"><b>${esc(formatNumber(totB))}</b> blocked ${esc(cfg.word)}</span>`);
+    }
+    if (d.blocked_by_kind && d.blocked_by_kind.rpz) parts.push(`<span>of these <b>${esc(formatNumber(d.blocked_by_kind.rpz))}</b> by RPZ rules</span>`);
+    if (unknownQ) parts.push(`<span class="twc-strip-note">Answered queries are counted from when the router started recording them; ` +
+      `earlier bars show blocked queries only (they come from the resolver's log, which goes further back).</span>`);
+    if (!total && !totB) parts.push(`<span>No DNS queries recorded ${esc(cfg.word)} yet. The chart fills in as devices use the network.</span>`);
+    strip.innerHTML = parts.join("");
+
+    // filter chip (a clicked bar)
+    const fb = document.getElementById("bla-filter");
+    fb.hidden = !d.filtered;
+    if (d.filtered) {
+      document.getElementById("bla-filter-text").textContent =
+        `Showing ${TWChart.fmt.span(d.window[0], d.window[1] - d.window[0])} only`;
+    }
+    blaRenderDomains(d);
+    blaRenderClients(d);
+  }
+
+  function blaTip(i, plain) {
+    const v = bla.view;
+    if (!v || i < 0 || i >= v.t.length) return "";
+    const [b, a] = v.values[i];
+    const when = TWChart.fmt.span(v.t[i], v.step);
+    const unk = v.unknown[i];
+    if (plain) return `${when}: ${formatNumber(b)} blocked` + (unk ? ", answered not recorded" : `, ${formatNumber(a)} answered (${blaPct(b, a + b)} % blocked)`);
+    return `<div class="twc-tip-h">${esc(when)}</div>` +
+      (unk ? "" : `<div class="twc-tip-total"><b>${esc(blaPct(b, a + b))} %</b> blocked</div>`) +
+      `<div class="twc-tip-row"><i style="--c:var(--red)"></i><span>Blocked</span><b>${esc(formatNumber(b))}</b></div>` +
+      `<div class="twc-tip-row"><i style="--c:var(--green)"></i><span>Answered</span><b>${unk ? "not recorded" : esc(formatNumber(a))}</b></div>` +
+      (b ? '<div class="twc-tip-hint">Click to see what was blocked in this window</div>' : "");
+  }
+
+  function blaRenderDomains(d) {
+    const list = document.getElementById("bla-domains");
+    const doms = d.domains || [];
+    const sub = document.getElementById("bla-dom-sub");
+    sub.textContent = doms.length ? `${formatNumber(d.domains_total || doms.length)} different domains blocked` + (d.filtered ? " in this window" : "") : "What your devices tried to reach";
+    if (!doms.length) {
+      list.innerHTML = `<li class="bla-empty empty empty-sm">${esc(d.filtered ? "Nothing was blocked in this window." : "Nothing blocked " + BLA_RANGES[bla.range].word + ".")}</li>`;
+      return;
+    }
+    const lead = doms[0].count || 1, admin = isAdminUser();
+    list.innerHTML = doms.map((r, i) => {
+      const rel = Math.max(1.5, (r.count / lead) * 100);
+      const act = r.kind === "rpz"
+        ? '<span class="badge bla-kind" title="Blocked by an RPZ rule; change it on the RPZ tab">RPZ</span>'
+        : admin ? `<button type="button" class="btn btn-sm bla-allow" data-domain="${esc(r.domain)}" title="Open the Whitelist with ${esc(r.domain)} filled in">Allow</button>` : "";
+      return `<li class="bla-row">
+        <span class="bla-rank">${i + 1}</span>
+        <span class="bla-name mono" title="${esc(r.domain)}">${esc(r.domain)}</span>
+        <span class="bla-bar" aria-hidden="true"><i style="width:${rel.toFixed(1)}%"></i></span>
+        <span class="bla-num"><b>${esc(formatNumber(r.count))}</b><span class="muted">${blaPct(r.count, d.blocked)} %</span></span>
+        <span class="bla-act">${act}</span>
+      </li>`;
+    }).join("");
+  }
+
+  function blaRenderClients(d) {
+    const list = document.getElementById("bla-clients");
+    const callout = document.getElementById("bla-callout");
+    const rows = d.clients || [];
+    document.getElementById("bla-cli-sub").textContent = rows.length
+      ? `${formatNumber(d.clients_total || rows.length)} address${(d.clients_total || rows.length) === 1 ? "" : "es"} had queries blocked` + (d.filtered ? " in this window" : "")
+      : "Which devices asked for blocked domains";
+    if (!rows.length) {
+      list.innerHTML = `<li class="bla-empty empty empty-sm">${esc(d.filtered ? "No device was blocked in this window." : "No device was blocked " + BLA_RANGES[bla.range].word + ".")}</li>`;
+      callout.hidden = true;
+      return;
+    }
+    const lead = rows[0].count || 1;
+    list.innerHTML = rows.map((r, i) => {
+      const rel = Math.max(1.5, (r.count / lead) * 100);
+      const label = r.name || r.addrs[0];
+      const more = r.name ? r.addrs.join(", ") : r.addrs.slice(1).join(", ");
+      return `<li class="bla-row bla-row-cli">
+        <span class="bla-rank">${i + 1}</span>
+        <span class="bla-name" title="${esc(r.addrs.join(", "))}"><span class="bla-dev">${esc(label)}</span>${more ? `<span class="bla-addr muted mono">${esc(more)}</span>` : ""}</span>
+        <span class="bla-bar" aria-hidden="true"><i style="width:${rel.toFixed(1)}%"></i></span>
+        <span class="bla-num"><b>${esc(formatNumber(r.count))}</b><span class="muted">${blaPct(r.count, d.blocked)} %</span></span>
+        <span class="bla-act">${r.zone ? `<span class="badge bla-zone">${esc(r.zone)}</span>` : ""}</span>
+      </li>`;
+    }).join("");
+    // one device behind most blocks: say so in plain words
+    const top = rows[0], share = d.blocked ? top.count / d.blocked : 0;
+    callout.hidden = !(share >= 0.5 && d.blocked >= 100);
+    if (!callout.hidden) {
+      callout.innerHTML = `<b>${esc(top.name || top.addrs[0])}</b> accounts for <b>${blaPct(top.count, d.blocked)} %</b> of all blocked queries. ` +
+        "A device that keeps retrying a blocked tracker (smart TVs, phones, apps) can make the block rate look high. " +
+        "That is usually harmless; if you don't recognise the device, look it up on the Clients page.";
+    }
+  }
+
+  // Query totals and the block rate only over buckets where the query count
+  // is known (blocked counts can reach further back than the query counter).
+  function blaTotals(d) {
+    const pts = (d && d.points) || [];
+    const known = pts.filter((p) => p[2] != null);
+    const kb = known.reduce((a, p) => a + (p[1] || 0), 0), ka = known.reduce((a, p) => a + p[2], 0);
+    const full = known.length > 0 && pts.every((p) => p[2] != null || !p[1]);
+    return { blocked: pts.reduce((a, p) => a + (p[1] || 0), 0), known: known.length, all: pts.length,
+             kq: kb + ka, kb, full, since: known.length && !full ? known[0][0] : null };
+  }
+
+  function blaTiles() {
+    const q = document.getElementById("bl-queries"), b = document.getElementById("bl-blocked");
+    const ql = document.getElementById("bl-queries-label"), bl = document.getElementById("bl-blocked-label");
+    const d = bla.data, cfg = BLA_RANGES[bla.range];
+    if (d && !d.filtered) {
+      const T = blaTotals(d);
+      const sinceTxt = T.since ? `${TWChart.fmt.clock(T.since)}${Date.now() / 1000 - T.since > 86400 ? " " + TWChart.fmt.day(T.since) : ""}` : "";
+      ql.textContent = T.since ? `Queries since ${sinceTxt}` : `Queries · ${cfg.short}`;
+      bl.textContent = `Blocked · ${cfg.short}`;
+      q.textContent = T.known ? formatNumber(T.kq) : d.queries_tracked === false ? "—" : "Counting";
+      q.title = !T.known
+        ? (d.queries_tracked === false ? "The resolver's query counter cannot be read right now" : "Query counting has just started; the first figure appears within a minute or two")
+        : T.since ? `The router started counting queries at ${sinceTxt}; the full ${cfg.short} figure fills in by itself` : "";
+      b.textContent = formatNumber(T.blocked) + (T.kq ? ` · ${blaPct(T.kb, T.kq)} %` : "");
+      b.title = "Queries a blocklist or RPZ rule answered with \"does not exist\"" +
+        (T.kq ? `; ${blaPct(T.kb, T.kq)} % of all queries` + (T.full ? "" : " in the part of the range with a query count") : "");
+      return;
+    }
+    if (d && d.filtered) return;      // keep the range totals while a bar is selected
+    const st = bla.stats || {};
+    ql.textContent = "Total Queries";
+    bl.textContent = "NXDOMAIN answers";
+    q.textContent = st.queries != null ? formatNumber(st.queries) : "—";
+    b.textContent = st.blocked != null ? formatNumber(st.blocked) : "—";
+    b.title = "Every \"does not exist\" answer since the resolver last reloaded: blocked domains, but also names that simply don't exist";
+  }
+
+  // Sources tab: blocks per source in the page's range. Blocked names are
+  // counted per merged zone, not per list, so a count is only attributable
+  // while exactly one list is enabled.
+  function blaSourceHits(s) {
+    const d = bla.data;
+    if (!s.enabled) return '<span class="muted">off</span>';
+    if (!d || d.filtered) return "—";
+    const enabled = (bla.sources || []).filter((x) => x.enabled).length;
+    if (enabled !== 1) return '<span class="muted" title="Several lists overlap, so a block cannot be credited to one of them">shared</span>';
+    return `<b class="bl-hits">${esc(formatNumber((d.blocked_by_kind || {}).blocklist || 0))}</b>`;
+  }
+  // RPZ Feeds tab: blocks per feed zone in the page's range (rpz_zones)
+  function blaFeedHits(f) {
+    const d = bla.data;
+    if (!f.enabled) return '<span class="muted">off</span>';
+    if (!d || d.filtered || !f.zone) return "—";
+    const hit = (d.rpz_zones || []).find((z) => z[0] === f.zone);
+    return hit ? `<b class="bl-hits">${esc(formatNumber(hit[1]))}</b>` : '<span class="muted">0</span>';
+  }
+  function blaSourcesHits() {
+    (bla.rpzFeeds || []).forEach((f) => {
+      const td = f.zone && document.querySelector(`#rpzf-body td[data-rpzf-zone="${CSS.escape(f.zone)}"]`);
+      if (td) td.innerHTML = blaFeedHits(f);
+    });
+    (bla.sources || []).forEach((s) => {
+      const td = document.querySelector(`#bl-body td[data-bl-hits="${CSS.escape(s.url)}"]`);
+      if (td) td.innerHTML = blaSourceHits(s);
+    });
+  }
+
+  // Allow: open the Whitelist tab with the domain filled in; the admin
+  // still presses "Add to whitelist" (the existing flow), nothing is sent here.
+  function blaAllow(domain) {
+    setBlTab("whitelist");
+    const input = els.wlDomain;
+    input.value = domain;
+    input.focus();
+    input.select();
+    const card = input.closest(".card");
+    if (card) {
+      card.classList.remove("bla-flash");
+      void card.offsetWidth;
+      card.classList.add("bla-flash");
+    }
+    let hint = document.getElementById("wl-prefill-hint");
+    if (!hint) {
+      hint = document.createElement("p");
+      hint.id = "wl-prefill-hint";
+      hint.className = "bl-note bl-note-sm";
+      input.closest(".card-toolbar").after(hint);
+    }
+    hint.textContent = `Check the name, then press "Add to whitelist". ${domain} and its subdomains are allowed after the next blocklist update.`;
+  }
+
+  // Sources tab: update history as a timeline (time, domain change, ok / failed).
+  // Older routers have no "history" yet: the last run is read from the state.
+  function blHistRender(history, st) {
+    const list = document.getElementById("bl-hist");
+    if (!list) return;
+    const f = TWChart.fmt;
+    const when = (t) => `${f.day(t)} ${f.clock(t)}`;
+    let rows = Array.isArray(history) ? history.slice(-12).reverse() : [];
+    let note = "";
+    if (!rows.length && st.last_update) {
+      rows = [{ t: st.last_update, ok: st.status !== "error", domains: st.total_domains, error: st.last_error, sources: [] }];
+      note = "Earlier updates were not recorded; the history fills in from the next update.";
+    }
+    if (!rows.length) {
+      list.innerHTML = '<li class="bla-empty empty empty-sm">No update has run yet. Press Update Now on this tab, or wait for the daily update.</li>';
+      return;
+    }
+    list.innerHTML = rows.map((r, i) => {
+      const prev = r.before != null ? r.before : (rows[i + 1] && rows[i + 1].domains);
+      const delta = r.ok && r.domains != null && prev != null ? r.domains - prev : null;
+      const dtxt = delta == null ? "" : delta === 0 ? "no change" : (delta > 0 ? "+" : "−") + formatNumber(Math.abs(delta));
+      const failed = (r.sources || []).filter((x) => !x.ok);
+      const err = !r.ok ? (r.error || "failed") : failed.length ? `${failed.length} source${failed.length === 1 ? "" : "s"} failed: ${failed.map((x) => x.error || x.url).join("; ")}` : "";
+      return `<li class="bl-hist-row ${r.ok ? (failed.length ? "bl-hist-warn" : "bl-hist-ok") : "bl-hist-fail"}">
+        <span class="bl-hist-dot" aria-hidden="true"></span>
+        <span class="bl-hist-when" title="${esc(formatDateTime(r.t))}">${esc(when(r.t))}<span class="muted"> · ${esc(formatRelative(r.t))}</span></span>
+        <span class="bl-hist-state">${r.ok ? (failed.length ? "Partly" : "OK") : "Failed"}</span>
+        <span class="bl-hist-dom">${r.domains != null ? `<b>${esc(formatNumber(r.domains))}</b> domains` : ""}${dtxt ? ` <span class="bl-hist-delta">${esc(dtxt)}</span>` : ""}</span>
+        ${err ? `<span class="bl-hist-err" title="${esc(err)}">${esc(err)}</span>` : ""}
+      </li>`;
+    }).join("") + (note ? `<li class="bl-hist-note muted">${esc(note)}</li>` : "");
+  }
 
   // ---- DNS page: Stats / Upstream subtabs + upstream resolver form ----
   function setDnsTab(pane) {
@@ -7516,6 +8491,7 @@
       </tr>`).join("");
 
     const feeds = d.feeds || [];
+    bla.rpzFeeds = feeds;
     els.rpzfEmpty.hidden = feeds.length > 0;
     els.rpzfBody.innerHTML = feeds.map((f) => `
       <tr>
@@ -7527,6 +8503,7 @@
         </td>
         <td class="mono" title="${esc(f.name || "")}">${esc(f.name || f.url)}${f.name ? ` <span class="muted">(${esc(f.url)})</span>` : ""}</td>
         <td>${f.last_updated ? formatNumber(f.entries) : "—"}</td>
+        <td class="bl-hits-col" data-rpzf-zone="${esc(f.zone || "")}">${blaFeedHits(f)}</td>
         <td class="muted">${f.last_updated ? formatRelative(f.last_updated) : "pending first download"}</td>
         <td>
           ${actBtn("delete", "Remove feed", `data-url="${esc(f.url)}"`, "rpzf-remove")}
@@ -7884,12 +8861,12 @@
         row("Kernel", val(d.kernel)) +
         row("Arch", val(d.arch)) +
         row("TuxWall", val(d.tuxwall_version ? "v" + d.tuxwall_version : "")) +
-        row("Uptime", val(formatUptime(d.uptime)))) +
+        row("Uptime", val(formatUptime(d.uptime))), "sys-dgroup-platform") +
       grp("Processor",
         row("Model", val(model)) +
         row("Cores", val(cpu.cores || "")) +
         row("Temp", val(cpu.temp != null ? cpu.temp + "\u00B0C" : "")) +
-        row("Load", val((d.load || []).map((x) => Number(x).toFixed(2)).join(" / ")))) +
+        row("Load", val((d.load || []).map((x) => Number(x).toFixed(2)).join(" / "))), "sys-dgroup-cpu") +
       grp("Memory",
         (mem.total
           ? meter("RAM", `${esc(formatBytes(mem.used))} / ${esc(formatBytes(mem.total))}`, mem.used, mem.total)
@@ -7897,7 +8874,7 @@
         (swap.total
           ? meter("Swap", `${esc(formatBytes(swap.used))} / ${esc(formatBytes(swap.total))}`, swap.used, swap.total)
           : row("Swap", "none")) +
-        row("Available", val(mem.available != null ? formatBytes(mem.available) : ""))) +
+        row("Available", val(mem.available != null ? formatBytes(mem.available) : "")), "sys-dgroup-mem") +
       grp("Storage",
         (disk.total
           ? meter("Used", `${esc(formatBytes(disk.used))} / ${esc(formatBytes(disk.total))}`, disk.used, disk.total)
@@ -11330,8 +12307,86 @@
       els.bwClientsBody.innerHTML = "";
       return;
     }
-    els.bwClientsBody.innerHTML = clients.map((c) => `
-      <tr>
+    bwcRender(clients);
+  }
+
+  // ── Bandwidth > Clients (3.6.x): by network, sorted by usage ─────────────
+  // Networks from GET /api/interfaces (subnets; 5 min cache). Per network a
+  // chip with its share of all traffic (click: show only that network), a
+  // "top talkers" bar list (received + sent since the counters started) and
+  // the table grouped by network, busiest first, with a bar behind each total.
+  const bwC = { nets: null, netsAt: 0, net: localStorage.getItem("tw.bwc.net") || "", focus: "" };
+  const BWC_NET_COLORS = ["--h-violet", "--h-teal", "--h-pink", "--h-slate", "--h-sky", "--h-purple"];  // not blue/orange: those are received/sent
+  function bwcIp4(ip) {
+    const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip || "");
+    return m ? ((+m[1] << 24) >>> 0) + (+m[2] << 16) + (+m[3] << 8) + +m[4] : null;
+  }
+  async function bwcNets() {
+    if (bwC.nets && Date.now() - bwC.netsAt < 300000) return bwC.nets;
+    bwC.netsAt = Date.now();
+    try {
+      const d = await fetchJSON("/api/interfaces");
+      bwC.nets = (d.networks || []).filter((n) => n.subnet && n.role !== "wan").map((n) => {
+        const [a, b] = String(n.subnet).split("/");
+        const base = bwcIp4(a), bits = +b;
+        return base == null || !(bits >= 0 && bits <= 32) ? null
+          : { id: n.id, name: n.name || n.id, base, mask: bits ? (~0 << (32 - bits)) >>> 0 : 0, subnet: n.subnet };
+      }).filter(Boolean);
+    } catch (_) { bwC.nets = bwC.nets || []; }
+    if (state.bwData) bwcRender(state.bwData.clients || []);
+    return bwC.nets;
+  }
+  function bwcNetOf(ip) {
+    const v = bwcIp4(ip);
+    if (v != null) {
+      for (const n of bwC.nets || []) if (((v & n.mask) >>> 0) === ((n.base & n.mask) >>> 0)) return n;
+      const p = ip.split(".").slice(0, 3).join(".");
+      return { id: "p" + p, name: p + ".x", subnet: p + ".0/24" };
+    }
+    return { id: "v6", name: "IPv6", subnet: "" };
+  }
+  function bwcRender(clients) {
+    if (!bwC.nets) bwcNets();
+    const tot = (c) => (c.rx_bytes || 0) + (c.tx_bytes || 0);
+    const groups = new Map();
+    clients.forEach((c) => {
+      const n = bwcNetOf(c.ip);
+      if (!groups.has(n.id)) groups.set(n.id, { net: n, rows: [], total: 0, rate: 0 });
+      const g = groups.get(n.id);
+      g.rows.push(c); g.total += tot(c); g.rate += (c.rx_bytes_per_s || 0) + (c.tx_bytes_per_s || 0);
+    });
+    const gl = [...groups.values()].sort((a, b) => b.total - a.total);
+    gl.forEach((g, i) => { g.color = BWC_NET_COLORS[i % BWC_NET_COLORS.length]; g.rows.sort((a, b) => tot(b) - tot(a)); });
+    if (bwC.net && !groups.has(bwC.net)) bwC.net = "";
+    const all = gl.reduce((a, g) => a + g.total, 0) || 1;
+    // network chips: share of all traffic, click to show only that network
+    const nets = document.getElementById("bwc-nets");
+    nets.hidden = gl.length < 1;
+    nets.innerHTML = `<div class="bwc-share" aria-hidden="true">${gl.map((g) =>
+        `<i style="width:${((g.total / all) * 100).toFixed(2)}%;--c:var(${g.color})"></i>`).join("")}</div>` +
+      gl.map((g) => `<button type="button" class="bwc-net${bwC.net === g.net.id ? " on" : ""}" data-bwc-net="${esc(g.net.id)}" aria-pressed="${bwC.net === g.net.id}"
+          style="--c:var(${g.color})" title="${esc(g.net.subnet)} · show only this network (click again for all)">
+          <i></i><span class="bwc-net-n">${esc(g.net.name)}</span><b>${esc(formatBytes(g.total))}</b>
+          <span class="muted">${Math.round((g.total / all) * 100)} % · ${g.rows.length} device${g.rows.length === 1 ? "" : "s"}</span></button>`).join("");
+    // top talkers: the 8 busiest devices of the shown network(s)
+    const shown = bwC.net ? gl.filter((g) => g.net.id === bwC.net) : gl;
+    const ranked = shown.flatMap((g) => g.rows.map((c) => [c, g])).sort((a, b) => tot(b[0]) - tot(a[0]));
+    const top = ranked.slice(0, 8), lead = top.length ? tot(top[0][0]) || 1 : 1;
+    document.getElementById("bwc-list").innerHTML = top.length && tot(top[0][0]) > 0 ? top.map(([c, g]) => {
+      const name = c.hostname || c.ip, rx = c.rx_bytes || 0, tx = c.tx_bytes || 0;
+      return `<li class="bwc-row${bwC.focus === c.ip ? " on" : ""}" data-bwc-ip="${esc(c.ip)}" tabindex="0" style="--c:var(${g.color})"
+          title="${esc(name)} (${esc(c.ip)}, ${esc(g.net.name)}): received ${esc(formatBytes(rx))}, sent ${esc(formatBytes(tx))}. Click to find it in the table.">
+        <span class="bwc-name"><i></i>${esc(name)}</span>
+        <span class="bwc-bar" aria-hidden="true"><i class="bwc-dn" style="width:${((rx / lead) * 100).toFixed(1)}%"></i><i class="bwc-up" style="width:${((tx / lead) * 100).toFixed(1)}%"></i></span>
+        <span class="bwc-num"><b>${esc(formatBytes(rx + tx))}</b><span class="muted">${Math.round(((rx + tx) / all) * 100)} %</span></span></li>`;
+    }).join("") : '<li class="empty empty-sm">No traffic counted yet.</li>';
+    // table: grouped by network, busiest first; bars behind the totals
+    const maxRx = Math.max(1, ...clients.map((c) => c.rx_bytes || 0)), maxTx = Math.max(1, ...clients.map((c) => c.tx_bytes || 0));
+    els.bwClientsBody.innerHTML = shown.map((g) => `
+      <tr class="bwc-group tw-group-row" style="--c:var(${g.color})"><td colspan="6"><i></i><b>${esc(g.net.name)}</b>
+        <span class="muted">${esc(g.net.subnet)} · ${g.rows.length} device${g.rows.length === 1 ? "" : "s"} · ${esc(formatBytes(g.total))}</span></td></tr>` +
+      g.rows.map((c) => `
+      <tr data-bwc-ip="${esc(c.ip)}"${bwC.focus === c.ip ? ' class="bwc-focus"' : ""}>
         <td>
           <span class="bw-client-status"></span>
           <span class="mono">${esc(c.ip)}</span>${c.hostname ? `<span class="muted"> · ${esc(c.hostname)}</span>` : ""}
@@ -11345,9 +12400,34 @@
           <span class="bw-arrow bw-arrow-up ${(c.tx_bytes_per_s || 0) > 1024 ? 'bw-arrow-active' : ''}">↑</span>
           <span class="mono">${formatMBs(c.tx_bytes_per_s)}</span>
         </td>
-        <td>${formatBytes(c.rx_bytes)}</td>
-        <td>${formatBytes(c.tx_bytes)}</td>
-      </tr>`).join("");
+        <td class="bwc-tot" style="--w:${(((c.rx_bytes || 0) / maxRx) * 100).toFixed(1)}%">${formatBytes(c.rx_bytes)}</td>
+        <td class="bwc-tot bwc-tot-up" style="--w:${(((c.tx_bytes || 0) / maxTx) * 100).toFixed(1)}%">${formatBytes(c.tx_bytes)}</td>
+      </tr>`).join("")).join("");
+    if (!bwC.wired) {
+      bwC.wired = true;
+      nets.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-bwc-net]");
+        if (!b) return;
+        bwC.net = bwC.net === b.dataset.bwcNet ? "" : b.dataset.bwcNet;
+        try { localStorage.setItem("tw.bwc.net", bwC.net); } catch (_) { }
+        if (state.bwData) bwcRender(state.bwData.clients || []);
+      });
+      const list = document.getElementById("bwc-list");
+      const go = (e) => {
+        const li = e.target.closest("[data-bwc-ip]");
+        if (!li) return;
+        bwC.focus = bwC.focus === li.dataset.bwcIp ? "" : li.dataset.bwcIp;
+        if (state.bwData) bwcRender(state.bwData.clients || []);
+        const tr = bwC.focus && els.bwClientsBody.querySelector(`tr[data-bwc-ip="${CSS.escape(bwC.focus)}"]`);
+        if (tr) {
+          const t = tr.closest("table");
+          if (tr.classList.contains("tw-row-capped") && t) { const more = t.closest(".card").querySelector(".tw-more-btn"); if (more) more.click(); }
+          tr.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
+      };
+      list.addEventListener("click", go);
+      list.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(e); } });
+    }
   }
 
   // ── Bandwidth > Top Downloaders (3.5.0) ──────────────────────────────────
@@ -12662,12 +13742,31 @@
     const dnsOk = !!(dns.ok && dnsT.queries);
     const blocked = dnsT.nxdomain || 0;
     const allowed = Math.max(0, (dnsT.queries || 0) - blocked);
-    els.ovDnsBlocked.textContent = dnsOk && dnsT.nxdomain != null
-      ? Math.round(blocked / Math.max(1, dnsT.queries) * 100) + "%"
-      : (dnsT.queries ? formatNumber(dnsT.queries) : "—");
-    els.ovDnsBlocked.title = dnsOk && dnsT.nxdomain != null
-      ? `${formatNumber(blocked)} blocked (NXDOMAIN) of ${formatNumber(dnsT.queries)} queries`
-      : "Total queries";
+    // DNS blocked: the blocklists' real block rate over 24 h (Blocklists >
+    // Activity). Only without that data, the NXDOMAIN share, labelled as such
+    // (NXDOMAIN also counts names that simply don't exist).
+    const dbLabel = els.ovDnsBlocked.nextElementSibling;
+    const dA = d.dnsa;
+    const known = dA ? (dA.points || []).filter((p) => p[2] != null) : [];
+    const kb = known.reduce((a, p) => a + (p[1] || 0), 0), kq = known.reduce((a, p) => a + (p[1] || 0) + p[2], 0);
+    if (dA && kq) {
+      els.ovDnsBlocked.textContent = blaPct(kb, kq) + "%";
+      els.ovDnsBlocked.title = `${formatNumber(kb)} of ${formatNumber(kq)} queries blocked by your blocklists` +
+        (known.length < (dA.points || []).length ? " (counted since the router started recording queries)" : " in the last 24 hours");
+      if (dbLabel) dbLabel.textContent = "DNS blocked";
+    } else if (dA) {
+      els.ovDnsBlocked.textContent = formatNumber(dA.blocked || 0);
+      els.ovDnsBlocked.title = "Queries blocked by your blocklists in the last 24 hours (the block rate appears once query counts are recorded)";
+      if (dbLabel) dbLabel.textContent = "DNS blocked 24h";
+    } else {
+      els.ovDnsBlocked.textContent = dnsOk && dnsT.nxdomain != null
+        ? Math.round(blocked / Math.max(1, dnsT.queries) * 100) + "%"
+        : (dnsT.queries ? formatNumber(dnsT.queries) : "—");
+      els.ovDnsBlocked.title = dnsOk && dnsT.nxdomain != null
+        ? `${formatNumber(blocked)} NXDOMAIN answers of ${formatNumber(dnsT.queries)} queries: blocked domains plus names that don't exist`
+        : "Total queries";
+      if (dbLabel) dbLabel.textContent = dnsOk && dnsT.nxdomain != null ? "NXDOMAIN" : "DNS queries";
+    }
 
     const pieGreen = cssVar("--green", "#3fb950");
     const pieRed = cssVar("--red", "#f85149");
@@ -12744,8 +13843,7 @@
       : "Collecting samples…";
     if (!liveLatSnap.length) liveLatSnap = d.latHistory || [];
 
-    renderAttackMap(ovMap, sec.by_ip || [], false, sec.countries || []);
-    els.ovGeoHint.textContent = (sec.geo_db && sec.geo_db.hint) || `${formatNumber((sec.stats || {}).unique_ips || 0)} attack sources`;
+    renderOvAttacks(sec);
 
     const clients = (bw.clients || []).slice(0, 6).sort((a, b) => (b.rx_bytes_per_s || 0) - (a.rx_bytes_per_s || 0));
     // The Overview Top Talkers / Suricata cards were replaced by the Router
@@ -13082,6 +14180,38 @@
   }
 
   // ── Swap / temperature / load tiles + usage mini-bars ───────────────
+  // Overview "Attacks on your internet connection" (3.6.x): a compact summary
+  // of /api/security in place of the second full attack map; the map itself
+  // stays on Security › Attacks (the link opens it).
+  function renderOvAttacks(sec) {
+    const nums = document.getElementById("ov-atk-nums");
+    if (!nums || !sec) return;
+    const st = sec.stats || {};
+    els.ovGeoHint.textContent = (sec.geo_db && sec.geo_db.hint) || (sec.started ? `since ${TWChart.fmt.clock(sec.started)}` : "");
+    const n = (v) => esc(formatNumber(v || 0));
+    nums.innerHTML = `
+      <div><b class="tw-red">${n(st.hits)}</b><span>blocked attempts</span></div>
+      <div><b>${n(st.unique_ips)}</b><span>sources</span></div>
+      <div><b>${n(st.countries)}</b><span>countries</span></div>
+      <div><b>${n(st.hits_10m)}</b><span>in the last 10 min</span></div>`;
+    const row = (name, extra, c, lead, title) => `<li class="bla-row" title="${esc(title)}">
+        <span class="bla-name">${name}</span>
+        <span class="bla-bar" aria-hidden="true"><i style="width:${Math.max(2, (c / (lead || 1)) * 100).toFixed(1)}%"></i></span>
+        <span class="bla-num"><b>${esc(formatNumber(c))}</b>${extra}</span></li>`;
+    const cs = (sec.countries || []).slice(0, 5), hits = st.hits || 1;
+    document.getElementById("ov-atk-countries").innerHTML = cs.length
+      ? cs.map((c) => row(`${flagEmoji(c.iso)} ${esc(c.iso === "??" || !c.name ? "Unknown" : c.name)}`,
+          `<span class="muted">${Math.round((c.count / hits) * 100)} %</span>`, c.count, cs[0].count,
+          `${c.name || "Unknown"}: ${formatNumber(c.count)} blocked attempts`)).join("")
+      : '<li class="empty empty-sm">No attacks recorded yet. Blocked connection attempts from the internet show up here.</li>';
+    const ips = (sec.by_ip || []).slice().sort((a, b) => b.count - a.count).slice(0, 5);
+    document.getElementById("ov-atk-ips").innerHTML = ips.length
+      ? ips.map((x) => row(`<span class="mono">${esc(x.ip)}</span>`,
+          `<span class="muted">${esc(x.iso || "")}</span>`, x.count, ips[0].count,
+          `${x.ip} · ${[x.city, x.country].filter(Boolean).join(", ")}${x.isp ? " · " + x.isp : ""} · last port ${x.port || "?"}`)).join("")
+      : '<li class="empty empty-sm">No sources yet.</li>';
+  }
+
   function renderOvTiles(sys) {
     const usage = sys.usage || {};
     const set = (id, text, title) => {
@@ -13129,7 +14259,7 @@
 
     // DHCP pool occupancy — the "will I run out of addresses soon?" signal.
     const dhcp = sys.dhcp || {};
-    const leases = ((state.ovData || {}).leases || []);
+    const leases = lanLeases((state.ovData || {}).leases || [], dhcp.subnet);
     let poolSize = 0;
     for (const pool of (dhcp.pools || [])) {
       const range = String(pool).split("-").map((x) => x.trim());
@@ -13153,13 +14283,23 @@
     }
   }
 
+  // Leases inside the LAN's subnet (the pool tiles compare them with the
+  // LAN pool; leases of VLANs / other networks used to count against it).
+  function lanLeases(leases, subnet) {
+    const m = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(String(subnet || "").trim());
+    if (!m) return leases;
+    const toInt = (ip) => String(ip).split(".").reduce((n, o) => ((n << 8) + (parseInt(o, 10) || 0)) >>> 0, 0);
+    const bits = +m[2], mask = bits ? (0xffffffff << (32 - bits)) >>> 0 : 0, base = (toInt(m[1]) & mask) >>> 0;
+    return leases.filter((l) => /^\d+\.\d+\.\d+\.\d+$/.test(l.ip || "") && ((toInt(l.ip) & mask) >>> 0) === base);
+  }
+
   // ── LAN / DHCP panel ────────────────────────────────────────────────
   function renderOvLan(d) {
     const body = document.getElementById("ov-lan-body");
     if (!body) return;
     const sys = d.sys || {};
     const dhcp = sys.dhcp || {};
-    const leases = d.leases || [];
+    const leases = lanLeases(d.leases || [], dhcp.subnet);
     const online = leases.filter((l) => l.online).length;
 
     // Pool size from the first "start - end" range Kea reports
@@ -13377,14 +14517,16 @@
 
       if (force || now - ovTier.mid >= OV_MID_MS) {
         ovTier.mid = now;
-        const [dns, fw, sur, leaseResp, latHist, wg] = await Promise.all([
+        const [dns, fw, sur, leaseResp, latHist, wg, dnsa] = await Promise.all([
           fetchJSON("/api/dns").catch(() => ovCache.dns),
           fetchJSON("/api/firewall").catch(() => ovCache.fw),
           fetchJSON("/api/security/suricata").catch(() => ovCache.sur),
           fetchJSON("/api/leases").catch(() => ({ leases: ovCache.leases })),
           fetchJSON("/api/latency/history?hours=24").catch(() => ({ series: ovCache.latHistory })),
           fetchJSON("/api/wireguard").catch(() => ovCache.wg),
+          fetchJSON("/api/blocklists/activity?range=24h").catch(() => null),
         ]);
+        ovCache.dnsa = dnsa && dnsa.ok ? dnsa : null;
         ovCache.dns = dns || {};
         ovCache.fw = fw || {};
         ovCache.sur = sur || {};
@@ -13401,9 +14543,13 @@
       const payload = {
         sys, bw, sec,
         dns: ovCache.dns, fw: ovCache.fw, sur: ovCache.sur,
-        leases: ovCache.leases, latHistory: ovCache.latHistory, wg: ovCache.wg,
+        leases: ovCache.leases, latHistory: ovCache.latHistory, wg: ovCache.wg, dnsa: ovCache.dnsa,
       };
       renderOverview(payload);
+      // Live Performance: paint from this cycle's server-side history right
+      // away (CPU/memory and bandwidth 5 min, latency the past hour) instead of
+      // waiting for the 2 s live lane, which only runs while the charts are on screen.
+      paintLiveGraphs(sys, bw, (ovCache.latHistory || []).filter((r) => r[0] >= now / 1000 - 3700));
       renderOvTiles(sys);
       renderOvLan(payload);
       renderOvHealth();
@@ -14332,6 +15478,7 @@
     stats: '<path d="M4 20v-8M9.3 20V5M14.7 20v-6M20 20V9"/><path d="M3 20h18"/>',
     upstream: '<path d="M12 20V5M6.5 10.5 12 5l5.5 5.5"/>',
     ddns: '<path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 21v-5h-5"/>',
+    activity: '<path d="M4 20v-8M9.3 20V5M14.7 20v-6M20 20V9"/><path d="M3 20h18"/>',
     sources: '<path d="M12 3 3 7.2l9 4.2 9-4.2z"/><path d="M3 12l9 4.2 9-4.2M3 16.8 12 21l9-4.2"/>',
     rpz: '<path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6z"/>',
     whitelist: '<circle cx="12" cy="12" r="9"/><path d="m8.4 12.4 2.5 2.5 4.7-5"/>',
@@ -14491,7 +15638,8 @@
     "Router location": "map", "Attack map appearance": "map", "User Manager": "users",
     "Two-Factor Authentication": "lock", "Alerts & Notifications": "bell",
     "Monitored checks": "check", "Dynamic Leases": "users", "Local DNS Records": "globe",
-    "Blocklist Sources": "list", "Create a backup": "archive", "All backups": "layers",
+    "Blocklist Sources": "list", "Blocked vs Answered Queries": "chart", "Most Blocked Domains": "ban",
+    "Devices Blocked Most": "users", "Update History": "clock", "Create a backup": "archive", "All backups": "layers",
     "Automatic backups": "clock", "Retention": "layers", "USB copy": "usb", "Encryption": "lock",
     "Upload a backup": "upload", "Browse & restore": "search", "Backup age warning": "bell",
     "Sanitized export": "shield", "Backup activity": "list",
@@ -16999,7 +18147,7 @@
 
     let initial = (location.hash || "").replace("#", "");
     // System > Traffic Shaping moved to Bandwidth (3.4.1); the old VLANs page is
-    // Interfaces > VLANs (3.4.2); enhance.js opens the sub-tab
+    // Interfaces > Networks (3.4.2, redesign); enhance.js opens the sub-tab
     if (initial === "system/shaping") initial = "bandwidth";
     if (/^vlans(\/|$)/.test(initial)) initial = "interfaces";
     let storedView = "";
@@ -18426,7 +19574,9 @@
   function rowsOf(tbody) {
     // The "showing N of M" footer row is never capped away; an expandable
     // detail row (.tw-detail-row, e.g. "What to do") follows its parent row.
-    return Array.from(tbody.rows).filter((r) => !r.classList.contains("cs-more-row") && !r.classList.contains("tw-detail-row"));
+    // Group header rows (.tw-group-row, e.g. one per network) are not counted either;
+    // CSS hides a header whose first row is capped away.
+    return Array.from(tbody.rows).filter((r) => !r.classList.contains("cs-more-row") && !r.classList.contains("tw-detail-row") && !r.classList.contains("tw-group-row"));
   }
 
   function capRow(r, on) {

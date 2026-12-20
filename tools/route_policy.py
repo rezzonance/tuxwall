@@ -130,6 +130,8 @@ VIEWER_OK = {
     "GET /api/crowdsec/reporting/status": "community reporting status (settings are admin)",
     "GET /api/blocklists": "blocklist subscriptions",
     "GET /api/blocklists/catalog": "blocklist catalog",
+    "GET /api/blocklists/activity": "Blocklists > Activity: blocked/answered counts over time, top blocked domains "
+                                    "and devices (same audience as /api/blocklists)",
     "GET /api/rpz": "DNS firewall (RPZ) view",
     # device monitoring (3.3.7): detail (findings, destinations, countries) and the
     # local indicator list stay admin-only (also GET /api/devices/findings/recent: destinations and

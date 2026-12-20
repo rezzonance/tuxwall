@@ -706,6 +706,7 @@ body.light-theme .topbar {
   #view-blocklists #bl-table td:nth-child(n+3)::before,
   #view-blocklists #rpzf-table td:nth-child(3)::before,
   #view-blocklists #rpzf-table td:nth-child(4)::before,
+  #view-blocklists #rpzf-table td:nth-child(5)::before,
   #view-blocklists #rpz-table td:nth-child(n+2)::before,
   #view-blocklists #rpza-table td:nth-child(2)::before,
   #view-blocklists #rpza-table td:nth-child(5)::before {
@@ -723,17 +724,20 @@ body.light-theme .topbar {
     grid-column: 2 / 4; grid-row: 1;
     font-size: 12px; line-height: 1.4;
   }
-  #bl-table td:nth-child(6) {
+  /* 3.6.x: + Blocks (column 4); last check moves to its own row */
+  #bl-table td:nth-child(7) {
     grid-column: 4; grid-row: 1; justify-self: end; align-self: center;
   }
   #bl-table td:nth-child(3) { grid-column: 2; grid-row: 2; }
   #bl-table td:nth-child(4) { grid-column: 3; grid-row: 2; }
-  #bl-table td:nth-child(5) {
+  #bl-table td:nth-child(6) {
     grid-column: 4; grid-row: 2; justify-self: end; text-align: right;
   }
+  #bl-table td:nth-child(5) { grid-column: 2 / -1; grid-row: 3; }
   #bl-table td:nth-child(3)::before { content: "Domains"; }
-  #bl-table td:nth-child(4)::before { content: "Last check"; }
-  #bl-table td:nth-child(5)::before { content: "Status"; }
+  #bl-table td:nth-child(4)::before { content: "Blocks"; }
+  #bl-table td:nth-child(5)::before { content: "Last check"; }
+  #bl-table td:nth-child(6)::before { content: "Status"; }
 
   /* RPZ feeds: toggle | feed ......... | remove
                  entries | downloaded */
@@ -743,13 +747,16 @@ body.light-theme .topbar {
     grid-column: 2 / 4; grid-row: 1;
     font-size: 12px; line-height: 1.4;
   }
-  #rpzf-table td:nth-child(5) {
+  /* + Blocks (column 4); downloaded on its own row */
+  #rpzf-table td:nth-child(6) {
     grid-column: 4; grid-row: 1; justify-self: end; align-self: center;
   }
   #rpzf-table td:nth-child(3) { grid-column: 2; grid-row: 2; }
   #rpzf-table td:nth-child(4) { grid-column: 3 / -1; grid-row: 2; }
+  #rpzf-table td:nth-child(5) { grid-column: 2 / -1; grid-row: 3; }
   #rpzf-table td:nth-child(3)::before { content: "Entries"; }
-  #rpzf-table td:nth-child(4)::before { content: "Downloaded"; }
+  #rpzf-table td:nth-child(4)::before { content: "Blocks"; }
+  #rpzf-table td:nth-child(5)::before { content: "Downloaded"; }
 
   /* RPZ policies: domain ........... | remove
                     action | target | added */

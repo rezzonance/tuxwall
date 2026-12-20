@@ -44,9 +44,10 @@ Session 2 (A4/A5/A8/B):
   bell's "All alerts" button opens it.
 3.4.2 Overview Services: built from the router's essential list (groups,
   "what stops working" tooltips, Degraded, timers; Off not counted).
-3.4.2 the old VLANs page and nav item are gone (#vlans -> #interfaces/vlans),
+3.4.2 the old VLANs page and nav item are gone (#vlans -> #interfaces/networks),
   no Interfaces apply-lock UI; legacy inter-VLAN rules removable on
-  Interfaces > VLANs.
+  Interfaces > Networks (Needs attention). Interfaces tabs are static and in order;
+  the confirm banner, IPv6 card, review panel and change bar sit at view level.
 UI consistency pass (Dec 2026), so drift can't come back:
 - every checkbox (index.html and JS-built markup) is a tw-check (selection)
   or tw-toggle (on/off setting) or sits in a switch wrapper (fw-switch,
@@ -967,15 +968,29 @@ def main():
         check(gone not in dash, "dashboard.js: %s is gone" % gone)
     check(re.search(r'if \(/\^vlans\(\\/\|\$\)/\.test\(initial\)\) initial = "interfaces";', dash),
           "dashboard.js: #vlans on load -> Interfaces")
-    check('"vlans": "interfaces/vlans"' in enh and "if (/^vlans\\//.test(s)) s = \"vlans\";" in enh,
-          "enhance.js: #vlans and #vlans/... -> #interfaces/vlans")
+    check('"vlans": "interfaces/networks"' in enh and "if (/^vlans\\//.test(s)) s = \"vlans\";" in enh,
+          "enhance.js: #vlans and #vlans/... -> #interfaces/networks")
+    for old, new in (("ports", "networks"), ("vlans", "networks"), ("edit", "networks"), ("services", "diagnostics")):
+        check('"interfaces/%s": "interfaces/%s"' % (old, new) in enh, "enhance.js: #interfaces/%s -> #interfaces/%s" % (old, new))
     check('"interfaces", "vlans", "wireguard"' not in enh and 'v: "vlans"' not in enh,
           "enhance.js: no VLANs nav-group entry or shortcut")
     ifjs = read(os.path.join(ROOT, "www", "scripts", "interfaces.js"))
     for gone in ("LOCK_TEXT", "lockNav", "/api/interfaces/lock", "if-lockbar", "ni-vlans", "view-vlans"):
         check(gone not in ifjs, "interfaces.js: %s is gone (no apply lock UI, no old page)" % gone)
     check('postJSON("/api/vlans/policy/delete"' in ifjs and '"/api/vlans/policy/delete"' in api
-          and "data-vl-legacy-rm" in ifjs, "Interfaces > VLANs: legacy inter-VLAN rules removable (routed)")
+          and "data-vl-legacy-rm" in ifjs, "Interfaces > Networks: legacy inter-VLAN rules removable (routed)")
+    ix = read(os.path.join(ROOT, "www", "index.html"))
+    sec = ix[ix.find('<section id="view-interfaces"'):ix.find('<section id="view-security"')]
+    if_tabs = re.findall(r'data-if-pane="([a-z]+)"', sec)
+    check(if_tabs == ["networks", "connection", "policy", "diagnostics"], "Interfaces sub-tabs in order, all in index.html: %r" % if_tabs)
+    check('setAttribute("data-if-pane"' not in ifjs, "interfaces.js builds no sub-tabs (they are static markup)")
+    at = lambda s: sec.find(s)
+    check(0 < at('id="if-pending"') < at('id="if-v6card"') < at('id="if-subtabs"'),
+          "Interfaces: confirm banner and IPv6 card above the tabs (seen from every tab)")
+    check(at('id="if-services"') < at("<!-- view level: one review") < at('id="if-plan"') < at('id="if-changebar"'),
+          "Interfaces: one review panel and one change bar after the panes")
+    check("if-wz-modal" not in ifjs and 'data-k="wan.mode"' not in ifjs and "if-plan-pm" not in ifjs,
+          "Interfaces: Connection type is a tab (no modal, no mode select in a row); one plan panel")
     for gone in ('"/api/vlans/add"', '"/api/vlans/edit"', '"/api/vlans/delete"', '"/api/vlans/policy/add"',
                  '"/api/interfaces/lock"'):
         check(gone not in api, "api_server.py: dead route %s removed" % gone)

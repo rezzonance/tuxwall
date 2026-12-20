@@ -11,8 +11,9 @@ description: Use for questions or changes about interface roles (WAN, LAN, OPT n
   `policy {wg_raw_forward}`, optional `apply_locked` (see below). The facts file shows the current values plus link state.
 - Live: `ip -br link`, `ip -br addr`, `networkctl status`, `ip route show default` (WAN = default-route device).
 - Legacy VLAN list: `/etc/tuxwall/vlans.json` (VLAN labels; inter-VLAN rules from the former VLANs page, which
-  Interfaces -> VLANs lists and can remove). The old VLANs page is gone (3.4.2): VLANs live on Interfaces -> VLANs.
-- Dashboard: Interfaces page (Assignments, Policy matrix, VLANs). Read API (admin session):
+  Interfaces -> Networks lists under Needs attention and can remove). The old VLANs page is gone (3.4.2): VLANs are
+  network cards on Interfaces -> Networks.
+- Dashboard: Interfaces page (tabs Networks, Connection type, Access rules = the policy matrix, Diagnostics). Read API (admin session):
   `GET /api/interfaces`, `/api/interfaces/policy`, `/api/interfaces/vlans`.
 - Quickest read for you: the `tuxwall_interfaces` tool (roles, link, addresses, apply_locked, policy matrix with exceptions).
 
@@ -21,7 +22,7 @@ Since 3.4.2 the dashboard's Interface Apply is open by default for the admin: it
 and rolls back by itself unless confirmed within 60 s. That is the owner's tool, not yours: you have no admin session
 and your API token is read-only, so you cannot call `/api/interfaces/apply` - and you must not work around that. Produce a
 plan only (`POST /api/interfaces/plan` is not available to you either: describe the change, or point the owner to
-Interfaces -> Edit & plan). Never edit interfaces.json, netplan, networkd, Kea, unbound or ufw files to "apply" a plan
+Interfaces -> Networks, then Review changes). Never edit interfaces.json, netplan, networkd, Kea, unbound or ufw files to "apply" a plan
 yourself, and never change `apply_locked`. An admin can switch Apply off on purpose with `"apply_locked": "always"`
 in interfaces.json (root edit); the old `true` that TuxWall wrote up to 3.4.1 no longer locks. Present the plan and let
 the owner decide.

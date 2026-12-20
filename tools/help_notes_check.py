@@ -246,8 +246,8 @@ def mutants(html, src, scripts, plugins):
         "a slot duplicated": (html.replace(first.group(0), first.group(0) * 2, 1), src, scripts, plugins),
         "a note with one point": (html, MARK.sub(lambda m: "/*help-notes*/" + json.dumps(short) + "/*end-help-notes*/", src), scripts, plugins),
         "a note without Ask AI": (html, MARK.sub(lambda m: "/*help-notes*/" + json.dumps(noask) + "/*end-help-notes*/", src), scripts, plugins),
-        "the VLANs slot removed from interfaces.js": (html, src, dict(scripts, **{"interfaces.js": scripts["interfaces.js"].replace(
-            '\'<div class="tw-help-slot" data-help="interfaces/vlans"></div>\' +', "")}), plugins),
+        "the Networks slot removed from index.html": (html.replace('<div class="tw-help-slot" data-help="interfaces/networks"></div>', "", 1),
+                                                      src, scripts, plugins),
         "a plugin without addHelpNotes()": (html, src, scripts, {d: (m, (j or "").replace("addHelpNotes();", "") if j else j)
                                                                  for d, (m, j) in plugins.items()}),
         "a headless plugin without help": (html, src, scripts, {d: ({k: v for k, v in m.items() if k != "help"}, j)

@@ -1070,7 +1070,10 @@ def build_dns():
             "recursivereplies": int(num("total.num.recursivereplies")),
             "avg_recursion_ms": round(num("total.recursion.time.avg"), 2),
             "tcp": int(num("num.query.tcp")),
-            "udp": int(num("num.query.udp")),
+            # unbound has no num.query.udp counter (the field was always 0):
+            # every query that did not come in over TCP/TLS came in over UDP
+            "udp": int(num("num.query.udp")) if "num.query.udp" in stats
+            else max(0, int(queries) - int(num("num.query.tcp"))),
             "ipv6": int(num("num.query.ipv6")),
             "unwanted": int(num("unwanted.queries")),
             "nxdomain": int(num("num.answer.rcode.NXDOMAIN")),
@@ -1078,9 +1081,11 @@ def build_dns():
         "extended": extended,
         "caches": {
             "rrset_count": int(num("rrset.cache.count")),
-            "rrset_size": int(num("rrset.cache.size")),
+            # bytes in use: unbound reports mem.cache.rrset / mem.cache.message
+            # (no *.cache.size keys exist, so both bars were always empty)
+            "rrset_size": int(num("rrset.cache.size") or num("mem.cache.rrset")),
             "msg_count": int(num("msg.cache.count")),
-            "msg_size": int(num("msg.cache.size")),
+            "msg_size": int(num("msg.cache.size") or num("mem.cache.message")),
             "key_count": int(num("key.cache.count")),
         },
         "qtypes": qtypes,
@@ -1803,6 +1808,9 @@ WG_STATE_FILE = os.path.join(BLOCKLIST_DIR, "wireguard.json")
 # --- DNS filtering (blocklists + catalog, whitelist, client bans, RPZ entries/feeds/activity/import): www/includes/dnsfilter.py 
 import dnsfilter as _dnsf  # noqa: E402
 _dnsf.bind(_Globals(globals()))
+# --- Blocklists > Activity (blocked vs answered over time, top domains / devices): www/includes/dns_activity.py
+import dns_activity as _dnsa  # noqa: E402
+_dnsa.bind(_Globals(globals()))
 
 
 # (stays here: used across this file)
@@ -3382,14 +3390,36 @@ def build_system():
     try:
         kea = _read_kea()
         d4 = kea.get("Dhcp4", {})
-        opts = {}
+        glob = {}
         for o in d4.get("option-data", []):
-            opts[o.get("name")] = o.get("data")
-        for subnet in d4.get("subnet4", []):
-            dhcp["subnet"] = subnet.get("subnet", "")
-            dhcp["pools"] = [p.get("pool", "") for p in subnet.get("pools", [])]
+            glob[o.get("name")] = o.get("data")
+        # The summary describes the LAN's subnet (the one on the LAN
+        # interface, else the first). It used to take the LAST subnet4 entry,
+        # so with VLANs/OPT networks the Overview showed another network's
+        # subnet and pool as "LAN". Every subnet is listed in "subnets".
+        subnets = [s for s in d4.get("subnet4", []) if isinstance(s, dict)]
+        lan_if = ""
+        try:
+            lan_if = _lan_iface()
+        except Exception:
+            pass
+        chosen = next((s for s in subnets if lan_if and s.get("interface") == lan_if), None) or (subnets[0] if subnets else None)
+        dhcp["subnets"] = []
+        for subnet in subnets:
+            sopts = dict(glob)
             for o in subnet.get("option-data", []):
-                opts.setdefault(o.get("name"), o.get("data"))
+                sopts[o.get("name")] = o.get("data")
+            dhcp["subnets"].append({
+                "subnet": subnet.get("subnet", ""), "interface": subnet.get("interface", ""),
+                "pools": [p.get("pool", "") for p in subnet.get("pools", [])],
+                "router": sopts.get("routers", ""), "lan": subnet is chosen,
+            })
+        opts = dict(glob)
+        if chosen is not None:
+            dhcp["subnet"] = chosen.get("subnet", "")
+            dhcp["pools"] = [p.get("pool", "") for p in chosen.get("pools", [])]
+            for o in chosen.get("option-data", []):
+                opts[o.get("name")] = o.get("data")
         dhcp["router"] = opts.get("routers", "")
         dhcp["dns"] = opts.get("domain-name-servers", "")
         dhcp["domain"] = opts.get("domain-name", "")
@@ -5265,6 +5295,18 @@ def route_get_blocklists(self, path, identity):
     self._send(200, _dnsf.build_blocklists())
 
 
+def route_get_blocklists_activity(self, path, identity):
+    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+
+    def num(name):
+        try:
+            v = float((qs.get(name) or [""])[0])
+            return v if v == v and abs(v) < 1e11 else None
+        except ValueError:
+            return None
+    self._send(200, _dnsa.activity_view((qs.get("range") or ["24h"])[0], num("from"), num("to")))
+
+
 def route_get_blocklists_catalog(self, path, identity):
     self._send(200, _dnsf.build_blocklist_catalog())
 
@@ -5591,6 +5633,7 @@ GET_ROUTES = (
     ("/api/bandwidth/top", route_get_bandwidth_top),
     ("/api/blocklists", route_get_blocklists),
     ("/api/blocklists/catalog", route_get_blocklists_catalog),
+    ("/api/blocklists/activity", route_get_blocklists_activity),
     ("/api/rpz", route_get_rpz),
     ("/api/system", route_get_system),
     ("/api/system/fastfetch", route_get_system_fastfetch),
@@ -9771,6 +9814,7 @@ def main():
     threading.Thread(target=_crowd.build_crowdsec, name="crowdsec-warm", daemon=True).start()   # full decision list cached before the first poll
     _sec.get_security_monitor()
     _sec.get_security_hits()           # Security > Hits over time history (10 s tick, saved every 2 min)
+    _dnsa.get_dns_activity()           # Blocklists > Activity history (60 s journal + counter read, saved every 5 min)
     _bwm.start_bw_clients()            # Bandwidth > Top Downloaders per-device history (60 s sync, saved every 2 min)
     start_sqm_stats()             # Bandwidth > Traffic Shaping CAKE statistics (10 s, saved every 2 min; idle when SQM is off)
     _mon.get_system_monitor()

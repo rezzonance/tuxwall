@@ -6,21 +6,21 @@
   <title>TuxWall - Network Dashboard</title>
   <link rel="icon" type="image/png" href="/images/tux-logo.png">
   <link rel="stylesheet" href="/css/leaflet.css">
-  <link rel="stylesheet" href="/css/style.css?v=202612180115">
-  <link rel="stylesheet" href="/css/polish.css?v=202612051347">
+  <link rel="stylesheet" href="/css/style.css?v=202612200530">
+  <link rel="stylesheet" href="/css/polish.css?v=202612200500">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202612180115">
+  <link rel="stylesheet" href="/css/bento.css?v=202612200530">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
   <link rel="stylesheet" href="/css/subtab-icons.css?v=202611280850">
   <link rel="stylesheet" href="/css/themes.css?v=202612040123">
-  <link rel="stylesheet" href="/css/enhance.css?v=202612051846">
+  <link rel="stylesheet" href="/css/enhance.css?v=202612200500">
   <link rel="stylesheet" href="/css/netmap.css?v=202612051846">
   <link rel="stylesheet" href="/css/insights.css?v=202611280850">
   <link rel="stylesheet" href="/css/buttons.css?v=202611280850">
   <link rel="stylesheet" href="/css/worldmap.css?v=202611280850">
-  <link rel="stylesheet" href="/css/interfaces.css?v=202612191600">
+  <link rel="stylesheet" href="/css/interfaces.css?v=202612200125">
   <link rel="stylesheet" href="/css/firewall-plus.css?v=202611280850">
   <link rel="stylesheet" href="/css/ai-panel.css?v=202611280850">
   <link rel="stylesheet" href="/css/ai-models.css?v=202612051347">
@@ -410,14 +410,25 @@
         </div>
       </div>
 
-      <!-- ── Attack map (top talkers + Suricata moved to Router Insights) ── -->
+      <!-- ── Attacks summary (3.6.x: the full attack map lives on Security › Attacks) ── -->
       <div class="chart-grid chart-grid-map">
-        <div class="card">
+        <div class="card ov-atk" id="ov-atk">
           <div class="card-head">
-            <h2>Attack Map</h2>
+            <h2>Attacks on Your Internet Connection</h2>
             <span class="muted" id="ov-geo-hint"></span>
+            <a class="ov-post-link ov-atk-link" href="#security" data-view="security">Open the attack map</a>
           </div>
-          <div id="ov-map" class="sec-map ov-map"></div>
+          <div class="ov-atk-body">
+            <div class="ov-atk-nums" id="ov-atk-nums"></div>
+            <div class="ov-atk-col">
+              <div class="ov-atk-cap">Where they come from</div>
+              <ol class="bla-list ov-atk-list" id="ov-atk-countries" aria-label="Top attacking countries"></ol>
+            </div>
+            <div class="ov-atk-col">
+              <div class="ov-atk-cap">Most persistent sources</div>
+              <ol class="bla-list ov-atk-list" id="ov-atk-ips" aria-label="Top attacking addresses"></ol>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -467,7 +478,14 @@
       <!-- ── Pane: Dynamic leases ─────────────────────────────────────── -->
       <div class="fw-pane" data-dhcp-pane="dynamic">
       <div class="tw-help-slot" data-help="clients/dynamic"></div>
-      <div class="card">
+      <div class="card dhn-card" id="dhn-card" hidden>
+        <div class="card-head">
+          <h2>Networks</h2>
+          <span class="muted" id="dhn-sub">Address pool use and devices per network · click one to list only its devices</span>
+        </div>
+        <ol class="dhn-list" id="dhn-list" aria-label="Networks"></ol>
+      </div>
+      <div class="card card-mt">
         <div class="card-head">
           <h2>Devices</h2>
           <span class="muted" id="dev-list-hint">DHCP leases plus every device the router has seen</span>
@@ -666,28 +684,43 @@
       <!-- ── Pane: Stats ───────────────────────────────────────────── -->
       <div class="fw-pane" data-dns-pane="stats">
       <div class="tw-help-slot" data-help="dns/stats"></div>
-      <div class="card-grid">
+      <div class="card dns-time-card" id="dns-time-card">
+        <div class="card-head dns-time-head">
+          <h2>DNS Queries Over Time</h2>
+          <span class="muted" id="dns-time-sub">Last hour · per minute</span>
+          <div class="seg-btns twc-range" id="dns-range" role="radiogroup" aria-label="Time range for the DNS charts">
+            <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-range="1h">1 h</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="6h">6 h</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="24h">24 h</button>
+          </div>
+        </div>
+        <div class="twc-strip" id="dns-time-strip"></div>
+        <div class="dns-time-grid">
+          <div>
+            <div class="dns-time-cap">Queries per minute</div>
+            <div class="twc-wrap"><div id="dns-q-graph" class="twc-host dns-graph"></div></div>
+          </div>
+          <div>
+            <div class="dns-time-cap">Answer quality <span class="muted">· share of queries, %</span></div>
+            <div id="dns-h-legend" class="twc-legend dns-h-legend" aria-label="Series (toggle)"></div>
+            <div class="twc-wrap"><div id="dns-h-graph" class="twc-host dns-graph"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="card-grid card-mt">
         <div class="card">
           <div class="card-head">
             <h2>Query Types</h2>
             <span class="muted" id="dns-version"></span>
           </div>
-          <div class="table-wrap">
-            <table id="dns-qtypes">
-              <thead><tr><th>Type</th><th>Queries</th><th>Share</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
+          <ol class="bla-list dns-bars" id="dns-qtypes" aria-label="Queries by record type"></ol>
+          <p class="dns-bars-note muted" id="dns-qtypes-note"></p>
         </div>
 
         <div class="card">
           <div class="card-head"><h2>Response Codes</h2></div>
-          <div class="table-wrap">
-            <table id="dns-rcodes">
-              <thead><tr><th>RCODE</th><th>Count</th><th>Share</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
+          <ol class="bla-list dns-bars" id="dns-rcodes" aria-label="Answers by response code"></ol>
+          <p class="dns-bars-note muted" id="dns-rcodes-note"></p>
         </div>
 
         <div class="card">
@@ -883,42 +916,84 @@
         <img class="page-hero-art" src="/css/heroes/blocklists.webp" alt="" loading="lazy" decoding="async">
       </div>
       <div class="stats-row">
-        <div class="stat-card stat-c stat-c-red">
+        <div class="stat-card stat-c stat-c-red" id="bl-domains-card">
           <div class="stat-value" id="bl-domains">—</div>
-          <div class="stat-label">Blocked Domains</div>
+          <div class="stat-label">Domains on the blocklist</div>
         </div>
-        <div class="stat-card stat-c stat-c-blue">
+        <div class="stat-card stat-c stat-c-blue" id="bl-sources-card">
           <div class="stat-value" id="bl-sources">—</div>
           <div class="stat-label">Sources (enabled)</div>
         </div>
-        <div class="stat-card stat-c stat-c-green">
+        <div class="stat-card stat-c stat-c-green" id="bl-status-card">
           <div class="stat-value" id="bl-status">—</div>
           <div class="stat-label">Status</div>
         </div>
-        <div class="stat-card stat-c stat-c-amber">
+        <div class="stat-card stat-c stat-c-amber" id="bl-updated-card">
           <div class="stat-value" id="bl-updated">—</div>
           <div class="stat-label">Last Updated</div>
         </div>
-        <div class="stat-card stat-c stat-c-teal">
+        <div class="stat-card stat-c stat-c-teal" id="bl-queries-card">
           <div class="stat-value" id="bl-queries">—</div>
-          <div class="stat-label">Total Queries</div>
+          <div class="stat-label" id="bl-queries-label">Total Queries</div>
         </div>
-        <div class="stat-card stat-c stat-c-pink">
+        <div class="stat-card stat-c stat-c-pink" id="bl-blocked-card">
           <div class="stat-value" id="bl-blocked">—</div>
-          <div class="stat-label">Queries Blocked</div>
+          <div class="stat-label" id="bl-blocked-label">Queries Blocked</div>
         </div>
       </div>
 
       <!-- OPNsense-style sub-tabs -->
       <div class="fw-subtabs" id="bl-subtabs">
-        <button class="fw-subtab active" type="button" data-bl-pane="sources">Sources</button>
+        <button class="fw-subtab active" type="button" data-bl-pane="activity">Activity</button>
+        <button class="fw-subtab" type="button" data-bl-pane="sources">Sources</button>
         <button class="fw-subtab" type="button" data-bl-pane="rpz">RPZ</button>
         <button class="fw-subtab" type="button" data-bl-pane="whitelist">Whitelist</button>
         <span class="fw-subtabs-fill"></span>
       </div>
 
+      <!-- ── Pane: Activity (3.6.x: what the lists actually block) ─────── -->
+      <div class="fw-pane" data-bl-pane="activity">
+      <div class="tw-help-slot" data-help="blocklists/activity"></div>
+      <div class="card bla-chart-card" id="bla-chart-card">
+        <div class="card-head bla-head">
+          <h2>Blocked vs Answered Queries</h2>
+          <span class="muted" id="bla-sub">Last 24 hours · 15 min buckets</span>
+          <div class="seg-btns twc-range" id="bl-range" role="radiogroup" aria-label="Time range for every chart on this page">
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="1h">1 h</button>
+            <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-range="24h">24 h</button>
+            <button type="button" class="seg-btn" role="radio" aria-checked="false" tabindex="-1" data-range="7d">7 d</button>
+          </div>
+        </div>
+        <div class="twc-strip" id="bla-strip"></div>
+        <div id="bla-legend" class="twc-legend bla-legend" aria-label="Series (toggle)"></div>
+        <div class="twc-wrap"><div id="bla-graph" class="twc-host bla-graph"></div></div>
+      </div>
+
+      <div class="bla-grid">
+        <div class="card bla-list-card" id="bla-dom-card">
+          <div class="card-head">
+            <h2>Most Blocked Domains</h2>
+            <span class="muted" id="bla-dom-sub">What your devices tried to reach</span>
+          </div>
+          <div class="bla-filter" id="bla-filter" hidden>
+            <span id="bla-filter-text"></span>
+            <button type="button" class="btn btn-sm" id="bla-filter-clear">Show whole range</button>
+          </div>
+          <ol class="bla-list" id="bla-domains" aria-label="Most blocked domains"></ol>
+        </div>
+        <div class="card bla-list-card" id="bla-cli-card">
+          <div class="card-head">
+            <h2>Devices Blocked Most</h2>
+            <span class="muted" id="bla-cli-sub">Which devices asked for blocked domains</span>
+          </div>
+          <div class="bl-note bl-note-sm bla-callout" id="bla-callout" hidden></div>
+          <ol class="bla-list" id="bla-clients" aria-label="Devices blocked most"></ol>
+        </div>
+      </div>
+      </div>
+
       <!-- ── Pane: Sources ────────────────────────────────────────────── -->
-      <div class="fw-pane" data-bl-pane="sources">
+      <div class="fw-pane" data-bl-pane="sources" hidden>
       <div class="tw-help-slot" data-help="blocklists/sources"></div>
       <div class="card">
         <div class="card-head">
@@ -939,7 +1014,8 @@
               <tr>
                 <th style="width:70px">Enabled</th>
                 <th>Source URL</th>
-                <th>Domains</th>
+                <th class="bl-dom-col">Domains</th>
+                <th class="bl-hits-col" id="bl-hits-head">Blocks (24 h)</th>
                 <th>Last Check</th>
                 <th>Status</th>
                 <th style="width:80px"></th>
@@ -951,9 +1027,16 @@
         <div id="bl-empty" class="empty" hidden>No blocklist sources configured. Add one above.</div>
       </div>
 
-      <div class="card card-mt">
-        <div class="card-head"><h2>Update Log</h2></div>
-        <pre id="bl-log" class="bl-log"></pre>
+      <div class="card card-mt" id="bl-hist-card">
+        <div class="card-head">
+          <h2>Update History</h2>
+          <span class="muted">Each update: when, how the list changed, and whether it worked</span>
+        </div>
+        <ol class="bl-hist" id="bl-hist" aria-label="Blocklist updates, newest first"></ol>
+        <details class="bl-log-details">
+          <summary>Raw log of the last update</summary>
+          <pre id="bl-log" class="bl-log"></pre>
+        </details>
       </div>
       </div>
 
@@ -1019,6 +1102,7 @@
                 <th style="width:70px">Enabled</th>
                 <th>Feed URL</th>
                 <th>Entries</th>
+                <th class="bl-hits-col" id="rpzf-hits-head">Blocks (24 h)</th>
                 <th>Downloaded</th>
                 <th style="width:80px"></th>
               </tr>
@@ -1192,43 +1276,18 @@
       <!-- ── Pane: Traffic ───────────────────────────────────────────────── -->
       <div class="fw-pane" data-fw-pane="traffic" hidden>
         <div class="tw-help-slot" data-help="firewall/traffic"></div>
-        <div class="fw-grid fw-grid-3">
+        <div class="fw-grid fw-grid-3 fw-grid-traffic">
 
-          <article class="fw-card fw-split-card" data-accent="purple">
-            <div class="fw-split-head">
-              <div class="fw-split-heading">
-                <span class="fw-kicker">Traffic Split</span>
-                <p>Blocked versus allowed</p>
-              </div>
-              <span class="fw-split-total"><b id="fw-split-total">—</b><small>events</small></span>
-            </div>
-            <div class="fw-chart fw-split-chart">
-              <div class="fw-donut" id="fw-donut">
-                <svg width="150" height="150" viewBox="0 0 150 150">
-                  <circle class="ring-bg" cx="75" cy="75" r="60" fill="none" stroke-width="13"></circle>
-                  <circle class="ring-allow" cx="75" cy="75" r="60" fill="none" stroke-width="13"></circle>
-                  <circle class="ring-val" id="fw-donut-ring" cx="75" cy="75" r="60" fill="none" stroke-width="13"
-                          stroke-dasharray="376.991" stroke-dashoffset="376.991"></circle>
-                </svg>
-                <div class="fw-donut-mid"><b id="fw-block-ratio">—</b><small>blocked</small></div>
-              </div>
-              <div class="fw-legend fw-split-legend">
-                <div class="fw-legend-row is-blocked">
-                  <span class="fw-legend-dot"></span>
-                  <span class="fw-legend-copy"><small>Blocked</small><b id="fw-split-block">—</b></span>
-                  <span class="fw-legend-pct" id="fw-split-block-pct">—</span>
-                </div>
-                <div class="fw-legend-row is-allowed">
-                  <span class="fw-legend-dot"></span>
-                  <span class="fw-legend-copy"><small>Allowed</small><b id="fw-split-allow">—</b></span>
-                  <span class="fw-legend-pct" id="fw-split-allow-pct">—</span>
-                </div>
+          <article class="fw-card fw-span-full fw-time-card" data-accent="red">
+            <div class="fw-time-head">
+              <div>
+                <span class="fw-kicker">Blocked Over Time</span>
+                <p class="fw-time-sub" id="fw-time-sub">Blocked connection attempts per time slot, by port</p>
               </div>
             </div>
-            <div class="fw-split-ratio" aria-hidden="true">
-              <span class="fw-split-ratio-block" id="fw-split-ratio-block"></span>
-              <span class="fw-split-ratio-allow" id="fw-split-ratio-allow"></span>
-            </div>
+            <div class="twc-strip" id="fw-time-strip"></div>
+            <div id="fw-time-legend" class="twc-legend" aria-label="Ports (toggle)"></div>
+            <div class="twc-wrap"><div id="fw-time-graph" class="twc-host fw-time-graph"></div></div>
           </article>
 
           <article class="fw-card" data-accent="red">
@@ -1498,8 +1557,8 @@
       <div class="page-hero" data-hero="interfaces">
         <div class="page-hero-copy">
           <span class="page-hero-kicker">Interfaces</span>
-          <h2 class="page-hero-title">Ports, roles and policy</h2>
-          <p class="page-hero-sub">Which network card is WAN, LAN or an extra network, what each one serves, and what may talk to what.</p>
+          <h2 class="page-hero-title">Networks, internet connection and access</h2>
+          <p class="page-hero-sub">Each network the router serves and the port it uses, how the router reaches the internet, and which networks may talk to each other.</p>
         </div>
         <img class="page-hero-art" src="/css/heroes/vlan.webp" alt="" loading="lazy" decoding="async">
       </div>
@@ -1531,41 +1590,57 @@
       </div>
       <div class="if-validation" id="if-validation" hidden></div>
 
+      <!-- view level, seen from every tab: the confirm / roll back countdown and the IPv6 setup card -->
+      <div class="if-pending" id="if-pending" role="status" hidden></div>
+      <div class="card if-v6card" id="if-v6card" hidden></div>
+
       <div class="fw-subtabs" id="if-subtabs">
-        <button class="fw-subtab active" type="button" data-if-pane="ports">Ports &amp; roles</button>
-        <button class="fw-subtab" type="button" data-if-pane="services">Bound services</button>
-        <button class="fw-subtab" type="button" data-if-pane="policy">Policy</button>
+        <button class="fw-subtab active" type="button" data-if-pane="networks">Networks</button>
+        <button class="fw-subtab" type="button" data-if-pane="connection">Connection type</button>
+        <button class="fw-subtab" type="button" data-if-pane="policy">Access rules</button>
+        <button class="fw-subtab" type="button" data-if-pane="diagnostics">Diagnostics</button>
       </div>
 
-      <div data-if-body="ports">
-        <div class="tw-help-slot" data-help="interfaces/ports"></div>
-        <div class="if-roles" id="if-roles"></div>
-        <div class="card card-mt">
-          <div class="card-head"><h2>Network ports</h2></div>
-          <div class="table-wrap">
-            <table id="if-nic-table" class="if-nic-table">
-              <thead><tr><th>Device</th><th>Role</th><th>MAC</th><th>Driver</th><th>Speed</th><th>Link</th><th>Addresses</th></tr></thead>
-              <tbody></tbody>
-            </table>
-          </div>
+      <div data-if-body="networks">
+        <div class="tw-help-slot" data-help="interfaces/networks"></div>
+        <div class="if-nets" id="if-nets"></div>
+        <div class="if-net-add" id="if-net-add"></div>
+        <div class="card card-mt if-free" id="if-free" hidden></div>
+        <div class="card card-mt if-attn" id="if-attn" hidden></div>
+      </div>
+
+      <div data-if-body="connection" hidden>
+        <div class="tw-help-slot" data-help="interfaces/connection"></div>
+        <div class="card if-conn-now" id="if-conn-now"></div>
+        <div class="card card-mt if-wz" id="if-wz">
+          <div class="card-head"><h2>Set up the internet connection</h2></div>
+          <div class="if-wz-body" id="if-wz-body" aria-live="polite"></div>
+          <div class="if-wz-actions" id="if-wz-actions"></div>
         </div>
-      </div>
-
-      <div data-if-body="services" hidden>
-        <div class="tw-help-slot" data-help="interfaces/services"></div>
-        <div class="if-services" id="if-services"></div>
+        <div class="card card-mt if-conn-v6" id="if-conn-v6" hidden></div>
       </div>
 
       <div data-if-body="policy" hidden>
         <div class="tw-help-slot" data-help="interfaces/policy"></div>
         <div class="card">
           <div class="card-head"><h2>Who may reach whom</h2></div>
-          <p class="if-sub if-mx-intro">Effective policy read from today's firewall rules. Rows are where traffic starts, columns where it goes.</p>
+          <p class="if-sub if-mx-intro">Read from today's firewall rules. Each row is where traffic starts, each column where it goes. Select a cell to see the rules behind it.</p>
+          <div class="if-pm-bar" id="if-pm-bar"></div>
           <div class="if-mx-wrap" id="if-matrix"></div>
           <div class="if-mx-detail" id="if-mx-detail"></div>
           <ul class="if-mx-notes" id="if-mx-notes"></ul>
         </div>
       </div>
+
+      <div data-if-body="diagnostics" hidden>
+        <div class="tw-help-slot" data-help="interfaces/diagnostics"></div>
+        <p class="if-sub if-diag-intro">What the router really serves on each network, read from the running services. A grey dot means the service is off or not answering there.</p>
+        <div class="if-services" id="if-services"></div>
+      </div>
+
+      <!-- view level: one review for every kind of change (networks, connection, access rules) -->
+      <div class="if-plan" id="if-plan" aria-live="polite"></div>
+      <div class="if-changebar" id="if-changebar" role="region" aria-label="Unsaved changes" hidden></div>
 
     </section>
 
@@ -2491,8 +2566,30 @@
       <!-- ── Pane: Decisions & Alerts ─────────────────────────────────── -->
       <div class="fw-pane" data-cs-pane="decisions">
       <div class="tw-help-slot" data-help="crowdsec/decisions"></div>
-      <div class="card">
-        <div class="card-head"><h2>Active Decisions</h2></div>
+      <div class="card cs-viz-card">
+        <div class="card-head">
+          <h2>Active Bans at a Glance</h2>
+          <span class="muted" id="cs-viz-sub">Every active ban, by where it came from, why, and when it was added</span>
+        </div>
+        <div class="cs-viz">
+          <div class="cs-viz-col">
+            <div class="cs-viz-cap">Where the bans come from</div>
+            <div class="cs-origin-bar" id="cs-origin-bar" aria-hidden="true"></div>
+            <ol class="cs-origin-list" id="cs-origin-list" aria-label="Active bans by source"></ol>
+            <div class="cs-viz-cap cs-viz-cap2">Why <span class="muted">· ban reason</span></div>
+            <ol class="bla-list cs-reasons" id="cs-reasons" aria-label="Active bans by reason"></ol>
+          </div>
+          <div class="cs-viz-col">
+            <div class="cs-viz-cap">Bans added per day <span class="muted" id="cs-days-note">· still-active bans, last 30 days</span></div>
+            <div class="twc-wrap"><div id="cs-days-graph" class="twc-host cs-days-graph"></div></div>
+            <div class="twc-strip cs-days-strip" id="cs-days-strip"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card card-mt">
+        <div class="card-head"><h2>Active Decisions</h2>
+          <div class="cs-dec-filter" id="cs-dec-filter" hidden><span></span><button type="button" class="fw-chip" id="cs-dec-clear">Show every ban</button></div>
+        </div>
         <div class="table-wrap">
           <table id="cs-decisions-table">
             <thead><tr><th>IP</th><th>Scenario</th><th>Type</th><th>Origin</th><th>Expires</th></tr></thead>
@@ -2757,6 +2854,14 @@
             50% { transform: translateY(-2px); }
           }
         </style>
+        <div class="bwc-top" id="bwc-top">
+          <div class="bwc-nets" id="bwc-nets" role="group" aria-label="Traffic by network (click to show one network)"></div>
+          <div class="bwc-talk">
+            <div class="bwc-cap"><span>Top talkers</span><span class="muted" id="bwc-cap-note">received + sent since the router started counting</span>
+              <span class="bwc-key"><i class="bwc-k-dn"></i>received<i class="bwc-k-up"></i>sent</span></div>
+            <ol class="bwc-list" id="bwc-list" aria-label="Devices with the most traffic"></ol>
+          </div>
+        </div>
         <div class="table-wrap">
           <table id="bw-clients-table">
             <thead>
@@ -2935,25 +3040,6 @@
           position: relative;
         }
         
-        /* Enhanced Ubuntu logo animation */
-        .ff-logo-svg {
-          position: relative;
-          transition: transform 0.3s ease;
-        }
-        .ff-logo-svg:hover {
-          transform: scale(1.05);
-        }
-        .ff-logo-svg svg {
-          filter: drop-shadow(0 0 12px rgba(233, 84, 32, 0.4));
-        }
-        .ubu-spin {
-          animation: sys-ubu-rotate 20s linear infinite;
-          transform-origin: 50px 50px;
-        }
-        .sys-info-card:hover .ubu-spin {
-          animation: sys-ubu-rotate 8s linear infinite;
-        }
-        
         /* System info text enhancement */
         .ff-pre {
           position: relative;
@@ -2966,10 +3052,6 @@
           background: rgba(13, 17, 23, 0.6);
         }
         
-        @keyframes sys-ubu-rotate {
-          from { transform: rotate(0deg); }
-          to { transform: rotate(360deg); }
-        }
       </style>
       <div class="stats-row">
         <div class="stat-card stat-c stat-c-teal">
@@ -3029,41 +3111,6 @@
             <span class="card-head-note muted">live</span>
           </div>
           <div class="ff-wrap">
-            <div class="sys-logo-tile">
-              <div class="ff-logo-svg" title="Ubuntu">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" role="img" aria-label="Animated futuristic Ubuntu logo">
-                  <defs>
-                    <linearGradient id="ubn-metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff0c7"/><stop offset=".18" stop-color="#ffb74a"/><stop offset=".55" stop-color="#e95420"/><stop offset="1" stop-color="#7e1e11"/></linearGradient>
-                    <filter id="ubn-glow" x="-70%" y="-70%" width="240%" height="240%"><feGaussianBlur stdDeviation="5" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
-                    <pattern id="ubn-hex" width="14" height="12" patternUnits="userSpaceOnUse"><path d="M3.5 0H10.5L14 6L10.5 12H3.5L0 6Z" fill="none" stroke="#ffb052" stroke-opacity=".23" stroke-width=".8"/></pattern>
-                    <style>
-                      .ubn-spin{transform-origin:200px 200px;animation:ubn-spin-kf 24s linear infinite}
-                      .ubn-counter{transform-origin:200px 200px;animation:ubn-spin-kf 14s linear infinite reverse}
-                      .ubn-breathe{animation:ubn-pulse-kf 3.2s ease-in-out infinite}
-                      .ubn-dash{animation:ubn-dash-kf 4s linear infinite}
-                      .ubn-node{animation:ubn-pulse-kf 2.4s ease-in-out infinite}
-                      .ubn-node:nth-of-type(2){animation-delay:.8s}
-                      .ubn-node:nth-of-type(3){animation-delay:1.6s}
-                      @keyframes ubn-spin-kf{to{transform:rotate(360deg)}}
-                      @keyframes ubn-pulse-kf{50%{opacity:.65;filter:brightness(1.5)}}
-                      @keyframes ubn-dash-kf{to{stroke-dashoffset:-180}}
-                      @media(prefers-reduced-motion:reduce){.ubn-spin,.ubn-counter,.ubn-breathe,.ubn-dash,.ubn-node{animation:none!important}}
-                    </style>
-                  </defs>
-                  <g class="ubn-spin" fill="none"><ellipse cx="200" cy="200" rx="174" ry="100" transform="rotate(-28 200 200)" stroke="#e95420" stroke-width="2" opacity=".48" filter="url(#ubn-glow)"/><ellipse cx="200" cy="200" rx="174" ry="100" transform="rotate(48 200 200)" stroke="#ffad32" stroke-width="1.5" opacity=".35"/></g>
-                  <g class="ubn-counter" fill="none"><circle cx="200" cy="200" r="171" stroke="#ff9c34" stroke-opacity=".4" stroke-width="2" stroke-dasharray="2 15"/><circle cx="200" cy="200" r="155" stroke="#ffae46" stroke-width="2" stroke-dasharray="40 110" class="ubn-dash" filter="url(#ubn-glow)"/></g>
-                  <g class="ubn-breathe" filter="url(#ubn-glow)"><circle cx="200" cy="200" r="112" fill="none" stroke="#e95420" stroke-opacity=".28" stroke-width="23"/></g>
-                  <g fill="none" stroke="url(#ubn-metal)" stroke-width="42" stroke-linecap="butt">
-                    <circle cx="200" cy="200" r="104" stroke-dasharray="155 63 155 63 155 63" transform="rotate(-100 200 200)"/>
-                  </g>
-                  <g fill="none" stroke="url(#ubn-hex)" stroke-width="35"><circle cx="200" cy="200" r="104" stroke-dasharray="155 63 155 63 155 63" transform="rotate(-100 200 200)"/></g>
-                  <g fill="none" stroke="#ffd080" stroke-opacity=".72" stroke-width="2"><circle cx="200" cy="200" r="123" stroke-dasharray="155 63 155 63 155 63" transform="rotate(-100 200 200)"/><circle cx="200" cy="200" r="85" stroke-dasharray="155 63 155 63 155 63" transform="rotate(-100 200 200)"/></g>
-                  <g fill="url(#ubn-metal)" stroke="#ffd898" stroke-width="3" filter="url(#ubn-glow)"><circle class="ubn-node" cx="200" cy="67" r="25"/><circle class="ubn-node" cx="85" cy="266" r="25"/><circle class="ubn-node" cx="315" cy="266" r="25"/></g>
-                  <g fill="#fff2be" opacity=".7"><circle cx="193" cy="58" r="7"/><circle cx="78" cy="257" r="7"/><circle cx="308" cy="257" r="7"/></g>
-                </svg>
-              </div>
-              <span class="sys-logo-cap">Ubuntu</span>
-            </div>
             <div id="sys-detail" class="sys-detail"><p class="muted">Loading…</p></div>
           </div>
         </div>
@@ -4237,16 +4284,16 @@
 <script src="/scripts/devices.js?v=202612051347"></script>
 <script src="/scripts/suricata-suppress.js?v=202612051347"></script>
 <script src="/scripts/twchart.js?v=202612051744"></script>
-<script src="/scripts/dashboard.js?v=202612180115"></script>
-<script src="/scripts/enhance.js?v=202612051347"></script>
-<script src="/scripts/netmap.js?v=202612051846"></script>
+<script src="/scripts/dashboard.js?v=202612200530"></script>
+<script src="/scripts/enhance.js?v=202612192330"></script>
+<script src="/scripts/netmap.js?v=202612200500"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
-<script src="/scripts/interfaces.js?v=202612191600"></script>
-<script src="/scripts/firewall-plus.js?v=202612051347"></script>
+<script src="/scripts/interfaces.js?v=202612200135"></script>
+<script src="/scripts/firewall-plus.js?v=202612192330"></script>
 <script src="/scripts/ai-panel.js?v=202612051347"></script>
-<script src="/scripts/help-notes.js?v=202612180115"></script>
+<script src="/scripts/help-notes.js?v=202612200500"></script>
 <script src="/scripts/ai-models.js?v=202612051347"></script>
-<script src="/scripts/buttons.js?v=202612051517"></script>
+<script src="/scripts/buttons.js?v=202612200500"></script>
 <!-- IP hover card (global, positioned by JS) -->
 <div id="ip-hover-card" class="ip-hover-card" hidden></div>
 </body>

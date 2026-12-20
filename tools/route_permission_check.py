@@ -491,7 +491,7 @@ def check_gate_lists(h, d, res):
 def check_interfaces_apply(h, d, res):
     """3.4.2: Interface Apply is open by default, but only for an admin
     session: the AI assistant's read token, a viewer and no session never
-    reach it. The old VLANs page routes are gone (Interfaces > VLANs)."""
+    reach it. The old VLANs page routes are gone (Interfaces > Networks)."""
     for method, path in (("POST", "/api/interfaces/apply"), ("POST", "/api/interfaces/confirm"),
                          ("POST", "/api/interfaces/rollback"), ("POST", "/api/interfaces/plan"),
                          ("POST", "/api/interfaces/pppoe-test")):
@@ -511,7 +511,7 @@ def check_interfaces_apply(h, d, res):
         res.ok(gone not in d.routes, "interfaces", "%s should be gone (old VLANs page / apply lock)" % gone)
     for kept in ("GET /api/vlans", "POST /api/vlans/policy/delete"):
         res.ok(kept in d.routes, "interfaces", "%s is still used (network map / legacy policies on "
-                                               "Interfaces > VLANs)" % kept)
+                                               "Interfaces > Networks)" % kept)
 
 
 def check_policy_table(d, res):

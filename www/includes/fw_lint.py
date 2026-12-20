@@ -323,7 +323,7 @@ def _raw_findings(rs, ctx, cls_raw):
             out.append(_f("raw-wg-forward", "high",
                           "Raw WireGuard FORWARD accepts bypass ufw (%d path%s opened)" % (
                               len(pairs), "s" if len(pairs) > 1 else ""), detail, [],
-                          {"kind": "link", "href": "#interfaces", "label": "Open Interfaces → Policy matrix",
+                          {"kind": "link", "href": "#interfaces", "label": "Open Interfaces → Access rules",
                            "steps": ["Model the VPN in the Interfaces policy matrix (VPN → LAN / WAN allowed, "
                                      "everything else denied). Applying it writes tagged ufw route rules and "
                                      "sets policy.wg_raw_forward=false, so ensure_wg_routing stops adding "

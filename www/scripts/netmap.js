@@ -35,7 +35,8 @@
     "/api/system": 1, "/api/bandwidth": 1, "/api/security": 1, "/api/leases": 1,
     "/api/wireguard": 1, "/api/vlans": 1, "/api/dmz": 1, "/api/security/suricata": 1,
     "/api/security/honeypot": 1, "/api/security/canary": 1, "/api/security/tripwire": 1,
-    "/api/incidents": 1, "/api/crowdsec": 1, "/api/dns": 1, "/api/firewall": 1
+    "/api/incidents": 1, "/api/crowdsec": 1, "/api/dns": 1, "/api/firewall": 1,
+    "/api/interfaces": 1
   };
   function pathOf(url) {
     try { return new URL(url, location.href).pathname.replace(/\/+$/, ""); } catch (_) { return ""; }
@@ -170,14 +171,21 @@
     var dmz = data("/api/dmz") || {};
     var wanIf = (sys.wan && sys.wan.ifname) || "";
     var router = sys.dhcp && sys.dhcp.router;
-    var lan = null;
+    var lan = null, first = null;
+    // The LAN is the interface holding the LAN's DHCP gateway address; only
+    // without one, the first private interface. (It used to take the first
+    // private interface in name order, so a second network such as OPT2 on
+    // eno1 sorted before enp6s0 was drawn as "LAN" with its own clients.)
     (sys.interfaces || []).forEach(function (i) {
       if (lan || !i || i.name === wanIf || /^(lo|wg|ifb|docker|veth|br-|virbr)/.test(i.name) || i.name.indexOf(".") !== -1) return;
       (i.addrs || []).forEach(function (a) {
         if (lan || a.family !== "inet") return;
-        if (!router || a.addr === router || isPrivate(a.addr)) lan = { ifname: i.name, net: parseCidr(a.addr + "/" + a.mask) };
+        var hit = { ifname: i.name, net: parseCidr(a.addr + "/" + a.mask) };
+        if (router && a.addr === router) lan = hit;
+        else if (!first && (!router || isPrivate(a.addr))) first = hit;
       });
     });
+    lan = lan || first;
     var nodes = [{ id: "wan", kind: "globe", title: "Internet", view: "security" },
                  { id: "core", kind: "core", title: "TuxWall", view: "system" }];
     var kids = [];
@@ -186,6 +194,18 @@
       var net = null;
       (v.addresses || []).forEach(function (a) { if (!net) net = parseCidr(a); });
       kids.push({ id: "vlan-" + v.vlan_id, kind: "vlan", title: (v.label || "VLAN") + " · " + v.vlan_id, view: "vlans", ifname: v.iface, net: net, state: v.state });
+    });
+    // Every other network from Interfaces (an OPT port with its own NIC, not a
+    // VLAN): drawn like the LAN with its own subnet and client count.
+    var nets = (data("/api/interfaces") || {}).networks || [];
+    var vlIfs = {};
+    (vl.vlans || []).forEach(function (v) { vlIfs[v.iface] = 1; });
+    nets.forEach(function (n) {
+      if (!n || n.role !== "opt" || !n.device || vlIfs[n.device] || n.device.indexOf(".") !== -1) return;
+      if (lan && n.device === lan.ifname) return;
+      var sys0 = (sys.interfaces || []).filter(function (i) { return i.name === n.device; })[0] || {};
+      kids.push({ id: "net-" + n.id, kind: "lan", title: n.name || n.id, view: "clients", ifname: n.device,
+                  net: parseCidr(n.subnet), state: sys0.state });
     });
     if (wg.configured || (wg.interface && wg.interface.name)) {
       kids.push({ id: "wg", kind: "wg", title: "WireGuard", view: "wireguard", ifname: (wg.interface && wg.interface.name) || "wg0" });
@@ -483,12 +503,12 @@
     Promise.all([
       get("/api/system", 9000), get("/api/bandwidth", 9000), get("/api/security", 9000),
       get("/api/leases", 40000), get("/api/wireguard", 40000),
-      get("/api/vlans", 120000), get("/api/dmz", 120000)
+      get("/api/vlans", 120000), get("/api/dmz", 120000), get("/api/interfaces", 120000)
     ]).then(updateMap);
   }
 
   listeners.push(function (path) {
-    if (map.card && ovVisible() && /^\/api\/(system|bandwidth|security|leases|wireguard|vlans|dmz|security\/honeypot|security\/suricata)$/.test(path)) {
+    if (map.card && ovVisible() && /^\/api\/(system|bandwidth|security|leases|wireguard|vlans|dmz|interfaces|security\/honeypot|security\/suricata)$/.test(path)) {
       clearTimeout(map.upd);
       map.upd = setTimeout(updateMap, 60);
     }

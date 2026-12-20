@@ -53,6 +53,42 @@ SKIP_HOSTS = {
 }
 
 
+# Update history (3.6.x): one record per update run, newest last, capped -
+# Blocklists > Sources draws it as a timeline (time, domain change, ok/failed).
+BLOCKLIST_HISTORY_NAME = "blocklist-history.json"
+BLOCKLIST_HISTORY_MAX = 60
+_BLOCKLIST_HISTORY_LOCK = threading.Lock()
+
+
+def _blocklist_history_path():
+    return os.path.join(_host.BLOCKLIST_DIR, BLOCKLIST_HISTORY_NAME)
+
+
+def load_blocklist_history():
+    try:
+        with open(_blocklist_history_path(), "r") as f:
+            doc = json.load(f)
+        rows = doc if isinstance(doc, list) else []
+        return [r for r in rows if isinstance(r, dict) and isinstance(r.get("t"), (int, float))][-BLOCKLIST_HISTORY_MAX:]
+    except (OSError, ValueError):
+        return []
+
+
+def record_blocklist_run(entry):
+    """Append one run to the history file (atomic replace, 0644 like blocklists.json)."""
+    with _BLOCKLIST_HISTORY_LOCK:
+        rows = load_blocklist_history() + [entry]
+        rows = rows[-BLOCKLIST_HISTORY_MAX:]
+        path = _blocklist_history_path()
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump(rows, f, separators=(",", ":"))
+            os.replace(tmp, path)
+        except OSError as exc:
+            print("[blocklists] history not saved: %s" % exc, flush=True)
+
+
 def blocklist_log(line):
     BLOCKLIST_STATE["log"].append(
         "[{}] {}".format(time.strftime("%H:%M:%S"), line)
@@ -575,13 +611,14 @@ def _rpz_feeds_status(feeds):
         g["entries"] = _rpz_feed_entries(f["url"]) if mtime else 0
         g["last_updated"] = mtime
         g["last_status"] = "ok" if mtime else "pending"
+        g["zone"] = _rpz_feed_zone_name(f["url"])    # matches Blocklists > Activity's rpz_zones
         out.append(g)
     return out
 
 
 # --- RPZ activity: hit log + action counters -------------------------------
 RPZ_HIT_LINE_RE = re.compile(r"rpz:\s+applied\s+\[(?P<zone>[^\]]+)\]\s+(?P<qname>\S+)\s+"
-                             r"(?P<action>rpz-[a-z-]+)\s+(?P<client>[\d.]+)@(?P<port>\d+)\s+"
+                             r"(?P<action>rpz-[a-z-]+)\s+(?P<client>[0-9A-Fa-f.:]+)@(?P<port>\d+)\s+"
                              r"(?P<query>\S+)")
 RPZ_ACTIVITY_CACHE = {"at": 0.0, "hits": [], "lock": threading.Lock()}
 RPZ_ACTIVITY_TTL = 10
@@ -1026,9 +1063,12 @@ def last_blocklist_update():
 def run_blocklist_update():
     if not BLOCKLIST_UPDATE_LOCK.acquire(blocking=False):
         return
+    run = None
     try:
         sources = ensure_blocklist_config()
         enabled = [s for s in sources if s.get("enabled", True)]
+        run = {"t": time.time(), "ok": False, "before": count_blocked_domains(), "domains": None,
+               "sources": [], "error": None}
         BLOCKLIST_STATE["status"] = "updating"
         BLOCKLIST_STATE["last_error"] = None
         blocklist_log(
@@ -1047,6 +1087,7 @@ def run_blocklist_update():
                 src["last_error"] = msg
                 src["last_updated"] = time.time()
                 blocklist_log("  FAILED: {}".format(msg))
+                run["sources"].append({"url": url, "ok": False, "error": msg[:200]})
                 continue
             src["last_status"] = "ok"
             src["last_error"] = None
@@ -1054,6 +1095,7 @@ def run_blocklist_update():
             src["domains"] = len(domains)
             all_domains |= domains
             blocklist_log("  {} domains".format(len(domains)))
+            run["sources"].append({"url": url, "ok": True, "domains": len(domains)})
 
         save_blocklists(sources)
 
@@ -1061,6 +1103,8 @@ def run_blocklist_update():
             BLOCKLIST_STATE["last_error"] = "No domains fetched from any enabled source"
             BLOCKLIST_STATE["status"] = "error"
             blocklist_log("No domains fetched - keeping existing blocklist")
+            run["error"] = BLOCKLIST_STATE["last_error"]
+            run["domains"] = run["before"]
             return
 
         whitelist = load_whitelist()
@@ -1097,6 +1141,8 @@ def run_blocklist_update():
         BLOCKLIST_STATE["last_ok"] = now
         BLOCKLIST_STATE["last_error"] = None
         blocklist_log("Update complete - unbound reloaded")
+        run["ok"] = True
+        run["domains"] = len(all_domains)
     except Exception as exc:
         msg = str(exc)
         if os.path.exists(_host.BLOCKLIST_BACKUP):
@@ -1105,7 +1151,16 @@ def run_blocklist_update():
         BLOCKLIST_STATE["last_error"] = msg
         BLOCKLIST_STATE["status"] = "error"
         blocklist_log("FAILED: {}".format(msg))
+        if run is not None:
+            run["error"] = msg[:300]
+            run["domains"] = count_blocked_domains()
     finally:
+        try:
+            if run is not None:
+                run["dur"] = round(time.time() - run["t"], 1)
+                record_blocklist_run(run)
+        except Exception as exc:
+            print("[blocklists] history: %r" % (exc,), flush=True)
         BLOCKLIST_UPDATE_LOCK.release()
 
 
@@ -1132,4 +1187,5 @@ def build_blocklists():
             "total_domains": count_blocked_domains(),
             "log": BLOCKLIST_STATE["log"],
         },
+        "history": load_blocklist_history(),
     }

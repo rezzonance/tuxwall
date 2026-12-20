@@ -55,7 +55,7 @@ OWNERS = {
     "portforward": ("Firewall → NAT / Port Forward", "#firewall/nat"),
     "dmz": ("Firewall → NAT / DMZ", "#firewall/nat"),
     "wireguard": ("VPN → WireGuard", "#wireguard"),
-    "policy": ("Interfaces → Policy matrix", "#interfaces/policy"),
+    "policy": ("Interfaces → Access rules", "#interfaces/policy"),
     "mdns": ("mDNS reflector (Avahi)", ""),
     "management": ("Router access (installer rule)", ""),
     "traffic": ("Traffic accounting (per-client counters)", ""),

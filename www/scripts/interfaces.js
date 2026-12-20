@@ -1,16 +1,20 @@
-/* TuxWall — Interfaces page: NIC inventory, role assignments, services bound
-   to each network, the effective policy matrix, VLANs, IPv6 prefix delegation,
-   and Edit & plan (preview, apply with confirm + automatic rollback).
-   Data: GET /api/interfaces, GET /api/interfaces/policy; changes via the
-   plan/apply routes. */
+/* TuxWall — Interfaces page.
+   Tabs: Networks (one card per network with its port, edited in place; ports not
+   in use; things that need attention), Connection type (the WAN wizard), Access
+   rules (the policy matrix) and Diagnostics (the services bound to each network).
+   At view level, seen from every tab: the confirm / roll back banner, the IPv6
+   setup card (take-over / undo), one change bar and one plan review.
+   Data: GET /api/interfaces, /api/interfaces/policy, /api/interfaces/vlans;
+   changes via the plan/apply routes (preview, apply with confirm + automatic rollback). */
 (function () {
   "use strict";
   var view = document.getElementById("view-interfaces");
   if (!view) return;
 
   var state = { data: null, policy: null, at: 0, loading: false, sel: null,
-    draft: null, pedits: {}, presets: {}, plan: null, planning: false, pmEdit: false, pending: null, tick: 0,
-    vlans: null, vlAt: 0, vlLoading: false, vlPolls: 0, vlTimer: 0, focusOpt: null };
+    draft: null, draftBase: "", base: null, pedits: {}, plan: null, planning: false, pmEdit: false, pending: null, tick: 0,
+    vlans: null, vlAt: 0, vlLoading: false, vlPolls: 0, vlTimer: 0,
+    editing: {}, advOpen: {}, focusKey: "", addOpen: false, nk: 0 };
   var $ = function (s, r) { return (r || view).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || view).querySelectorAll(s)); };
 
@@ -19,6 +23,7 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  function code(v) { return "<code>" + esc(v) + "</code>"; }
   function getJSON(url) {
     return fetch(url, { credentials: "same-origin", headers: { Accept: "application/json" } })
       .then(function (r) {
@@ -28,6 +33,14 @@
         });
       });
   }
+  function postJSON(url, body) {
+    return fetch(url, { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body || {}) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { j.__status = r.status; return j; }); });
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o == null ? null : o)); }
+  // admin-only controls (editing, wizards, take-over); viewers see the same page read-only
+  function toAdmin() { var a = window.twAgent; return !(a && a.isAdmin) || a.isAdmin(); }
 
   var ROLE_LABEL = { wan: "WAN", lan: "LAN", opt: "OPT", vpn: "VPN" };
   function roleClass(role) {
@@ -54,7 +67,7 @@
     "devices get global IPv6 by SLAAC and keep using the router's ULA for DNS. The prefix follows the ISP's changes by itself. " +
     "ULA only: local IPv6 addresses, no internet over IPv6 (IPv4 still works). Off: no IPv6 router advertisements. " +
     "Subnet ID (hex) picks which /64 of the delegation the network gets; 0 is the LAN's, and a /64-only delegation " +
-    "covers just that one. Changes go through Review plan + Apply (60 s roll back).";
+    "covers just that one. Changes go through Review changes + Apply (60 s roll back).";
   function v6() { return (state.data && state.data.ipv6) || {}; }
   function v6net(id) { return (v6().nets || {})[id] || null; }
   function v6Manual() { return v6().managed === "outside"; }
@@ -72,43 +85,78 @@
     }
     return t;
   }
-  function v6Flag(n) {
-    var x = v6net(n.id);
-    if (!x) return " IPv6 RA " + yesno(n.ra);
-    var txt = x.mode === "manual" ? "manual" : x.mode === "pd" ? "PD" : x.mode === "ula" ? "ULA" : "off";
-    var on = x.mode === "manual" ? (x.prefixes || []).length > 0 : x.mode === "pd" ? x.state === "ok" : x.mode === "ula";
-    return ' IPv6 <span class="if-flag ' + (on ? "on" : "off") + '" title="' + esc(v6Tip(x)) + '">' + esc(txt) + "</span>";
-  }
-  function v6Wan() {
-    var s = v6();
-    if (!s.managed || s.managed === "off") return "";
-    var d = s.delegated || [];
-    var tip = (s.notices || []).join(" ");
-    var txt = s.managed === "outside" ? "IPv6 manual" + (d.length ? " /" + d[0].length : "") :
-      d.length ? "IPv6 PD /" + d[0].length : "no IPv6 prefix";
-    return ' · <span title="' + esc(tip || (d.length ? d.map(function (p) { return p.prefix; }).join(", ") : "")) + '">' + esc(txt) + "</span>";
-  }
+  // a pointer to the IPv6 setup card at the top of the page
+  function v6CardLink(txt) { return '<button type="button" class="if-linkbtn" data-v6-card="1">' + esc(txt || "see the IPv6 card above") + "</button>"; }
 
-  /* ------------------------------------------------------------ render */
+  /* ------------------------------------------------------------ lookups */
   function networksById() {
     var map = {};
     (state.data.networks || []).forEach(function (n) { map[n.id] = n; });
     return map;
   }
-  function roleNameFor(dev) {
-    var t = state.data.topology || {};
-    if ((t.wan || {}).device === dev) return { role: "wan", label: "WAN" };
-    if ((t.lan || {}).device === dev) return { role: "lan", label: "LAN" };
-    var hit = null;
-    (t.opt || []).forEach(function (o) {
-      if (o.device !== dev) return;
-      var id = (o.id || "opt").toUpperCase();
-      hit = { role: o.id, label: id + (o.name && o.name !== id ? " · " + o.name : "") };
-    });
-    (t.vpn || []).forEach(function (v) { if (v.device === dev) hit = { role: "vpn", label: "VPN" }; });
-    return hit || { role: "", label: "" };
+  function invOf(dev) {
+    if (!dev) return null;
+    return (state.data.inventory || []).filter(function (i) { return i.device === dev; })[0] || null;
+  }
+  function vlanOf(id) { return (((state.vlans || {}).vlans) || []).filter(function (v) { return v.id === id; })[0] || null; }
+  function ppp0() { return (state.data && state.data.pppoe) || {}; }
+  function ppp0Mtu() { return ppp0().mtu_default || 1492; }
+
+  // the draft holds every network and connection edit until Review changes + Apply
+  function netKey(o) { return o.id || o.__k; }
+  function draft() {
+    if (!state.draft) {
+      var t = clone(state.data.topology || {});
+      var b = state.data.bindings || {};
+      var pool = function (id) { var k = (b[id] || {}).kea || {}; return (((k.subnets || [])[0] || {}).pools || [])[0] || ""; };
+      if (t.lan && t.lan.dhcp && !t.lan.pool) t.lan.pool = pool("lan");
+      (t.opt || []).forEach(function (o) { if (o.dhcp && !o.pool) o.pool = pool(o.id); });
+      if (!v6Manual() && v6().nets) {
+        [["lan", t.lan]].concat((t.opt || []).map(function (o) { return [o.id, o]; })).forEach(function (p) {
+          var x = v6net(p[0]);
+          if (p[1] && x && !p[1].ipv6 && V6_LABEL[x.mode]) p[1].ipv6 = { mode: x.mode, subnet_id: x.subnet_id };
+        });
+        if (t.wan && t.wan.ipv6_pd_hint == null && v6().hint != null) t.wan.ipv6_pd_hint = v6().hint;
+      }
+      state.draft = { wan: t.wan || {}, lan: t.lan || {}, opt: t.opt || [], vpn: t.vpn || [] };
+      state.draftBase = JSON.stringify(state.draft);
+      state.base = JSON.parse(state.draftBase);
+    }
+    return state.draft;
+  }
+  function draftDirty() { return state.draft && JSON.stringify(state.draft) !== state.draftBase; }
+  function peditCount() { var n = 0; Object.keys(state.pedits).forEach(function (s) { n += Object.keys(state.pedits[s]).length; }); return n; }
+  function findNet(d, key) {
+    if (!d) return null;
+    if (key === "lan") return { o: d.lan, prefix: "lan" };
+    if (key === "wan") return { o: d.wan, prefix: "wan" };
+    for (var i = 0; i < (d.opt || []).length; i++) if (netKey(d.opt[i]) === key) return { o: d.opt[i], i: i, prefix: "opt." + i };
+    return null;
+  }
+  function draftNet(key) { return findNet(state.draft, key); }
+  function baseNet(key) { var b = findNet(state.base, key); return b ? b.o : null; }
+  function changed(key) {
+    if (!state.draft) return false;
+    var d = draftNet(key), b = baseNet(key);
+    return !!(d && b && JSON.stringify(d.o) !== JSON.stringify(b));
+  }
+  function changeList() {
+    var out = [];
+    if (state.draft) {
+      if (changed("wan")) out.push("Connection type");
+      if (changed("lan")) out.push("LAN");
+      state.draft.opt.forEach(function (o) {
+        if (!baseNet(netKey(o))) out.push((o.name || "new network") + " (new)");
+        else if (changed(netKey(o))) out.push(o.name || String(o.id).toUpperCase());
+      });
+      (state.base.opt || []).forEach(function (o) { if (!draftNet(o.id)) out.push("remove " + (o.name || o.id)); });
+    }
+    var n = peditCount();
+    if (n) out.push(n + " access rule" + (n > 1 ? "s" : ""));
+    return out;
   }
 
+  /* ------------------------------------------------------------ stats + source line */
   function renderStats() {
     var d = state.data, t = d.topology || {};
     var inv = d.inventory || [];
@@ -137,54 +185,449 @@
     vb.innerHTML = msgs.length ? "<ul>" + msgs.join("") + "</ul>" : "";
   }
 
-  function renderNics() {
-    var rows = (state.data.inventory || []).filter(function (i) { return i.kind !== "ifb"; })
-      .sort(function (a, b) {
-        var ra = roleNameFor(a.device).role ? 0 : 1, rb = roleNameFor(b.device).role ? 0 : 1;
-        return ra - rb || a.device.localeCompare(b.device);
+  /* ------------------------------------------------------------ IPv6 setup card (take-over / undo) */
+  // Shown at view level whenever IPv6 runs on a hand-made setup ("outside") or a take-over can be undone,
+  // so it is plain which setup is in use and what Take over / Undo would do.
+  function fmtWhen(ts) {
+    if (!ts) return "";
+    var d = new Date(typeof ts === "number" ? ts * 1000 : ts);
+    return isNaN(d) ? "" : d.toLocaleString();
+  }
+  function renderV6Card() {
+    var box = $("#if-v6card");
+    if (!box) return;
+    var s = v6(), admin = toAdmin();
+    if (!state.data || !state.data.ipv6) { box.hidden = true; return; }
+    var deleg = (s.delegated || []).map(function (p) { return code(p.prefix); }).join(" ");
+    // compact two-line banner: kicker + title, one short line with folded details, the action on the right
+    var ICON_WARN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>';
+    var ICON_OK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.4 12.4 2.5 2.5 4.7-5"/></svg>';
+    var banner = function (cls, icon, kicker, title, line, more, act) {
+      box.className = "card if-v6card " + cls;
+      box.innerHTML = '<div class="if-v6c"><span class="if-v6c-ic" aria-hidden="true">' + icon + "</span>" +
+        '<div class="if-v6c-main"><div class="if-v6c-top"><span class="if-v6c-kicker">' + esc(kicker) + "</span><h2>" + esc(title) + "</h2></div>" +
+        '<div class="if-v6c-line">' + line + (more ? ' <details class="if-v6c-more"><summary>How it works</summary><div class="if-v6c-more-body">' + more + "</div></details>" : "") + "</div></div>" +
+        '<div class="if-v6c-act">' + act + "</div></div>";
+      box.hidden = false;
+    };
+    if (s.managed === "outside") {
+      var why = s.reasons || [];
+      banner("is-old", ICON_WARN, "Old IPv6 setup in use", "IPv6 runs on your own hand-made setup, not on TuxWall's",
+        "TuxWall can't change it, so IPv6 on each network is locked." + (deleg ? " Prefix now: " + deleg + "." : ""),
+        "<p><strong>Taking over</strong> moves IPv6 to TuxWall's own setup: preview every file it would change (nothing changes yet), " +
+          "back up the current files, apply and check IPv6, IPv4 and DNS, then confirm within 60 s or the old setup comes back by itself. You can undo it later.</p>" +
+          (why.length ? '<p class="if-sub">What TuxWall found:</p><ul class="if-list">' + why.map(function (r) { return "<li>" + esc(r) + "</li>"; }).join("") + "</ul>" : ""),
+        admin ? '<button type="button" class="btn btn-primary btn-sm" id="if-v6to-open">Preview take-over</button>' : '<span class="if-sub">An administrator can take this over.</span>');
+      return;
+    }
+    var to = s.takeover || {};
+    if (to.available) {
+      var when = fmtWhen(to.confirmed_at || to.at);
+      banner("is-new", ICON_OK, "Managed by TuxWall", "IPv6 was taken over from your earlier hand-made setup",
+        "Your earlier files are kept in a backup" + (when ? " from " + esc(when) : "") + ".",
+        "<p>TuxWall asks the ISP for the prefix" + (deleg ? " (" + deleg + ")" : "") + " and hands it to your networks." +
+          (to.backup ? " Backup: " + code(to.backup) + "." : "") + "</p>" +
+          "<p><strong>Undo take-over</strong> puts those files back and switches the old sync-ipv6-pd timer on again: a few seconds without global IPv6; IPv4 is not affected.</p>",
+        admin ? '<button type="button" class="btn btn-sm" id="if-v6to-undo">Undo take-over</button>' : "");
+      return;
+    }
+    box.hidden = true;
+  }
+
+  /* ------------------------------------------------------------ Networks tab */
+  var PRESETS = { trusted: "Trusted LAN", internet: "Internet only (IoT)", guest: "Isolated guest", management: "Management" };
+  var PRESET_DEF = {
+    trusted: { wan: "allow", gw: "allow", out: "allow", "in": "block", in_lan: "allow" },
+    internet: { wan: "allow", gw: "dns_dhcp", out: "block", "in": "block", in_lan: "allow" },
+    guest: { wan: "allow", gw: "dns_dhcp", out: "block", "in": "block", in_lan: "block" },
+    management: { wan: "block", gw: "allow", out: "allow", "in": "block", in_lan: "block" }
+  };
+  var STATE_LABEL = { allow: "Allow", block: "Block", established: "Return only", dns_dhcp: "DNS + DHCP", custom: "Some ports", self: "—" };
+  var PSHORT = { allow: "allow", block: "block", established: "return only", dns_dhcp: "DNS + DHCP", custom: "some ports" };
+
+  function fact(k, v, cls) { return v ? '<div class="if-fact' + (cls ? " " + cls : "") + '"><div class="if-fk">' + esc(k) + '</div><div class="if-fv">' + v + "</div></div>" : ""; }
+  function badge(cls, txt) { return '<span class="if-badge ' + cls + '">' + esc(txt) + "</span>"; }
+  function linkHTML(i) {
+    if (!i) return '<span class="if-link down">not found</span>';
+    return i.carrier ? '<span class="if-link up">link up</span>' : '<span class="if-link down">' + esc(i.operstate === "up" ? "no carrier" : "no link") + "</span>";
+  }
+  function portHTML(dev, parent, vlan) {
+    var isVlan = vlan != null && vlan !== "";
+    var i = invOf(isVlan ? (dev || (parent && parent + "." + vlan)) : dev);
+    var hw = isVlan ? invOf(parent) : i;
+    var main = isVlan ? "VLAN " + esc(vlan) + ' on <strong class="if-dev">' + esc(parent || "?") + "</strong>"
+      : '<strong class="if-dev">' + esc(dev || "none chosen") + "</strong>";
+    if (!dev && !isVlan) return main;
+    var bits = [linkHTML(i)];
+    if (hw && hw.speed_mbit) bits.push(esc(fmtSpeed(hw.speed_mbit)));
+    var sub = [];
+    if (hw && hw.mac) sub.push(esc(hw.mac));
+    if (hw && hw.driver) sub.push(esc(hw.driver));
+    return main + " · " + bits.join(" · ") + (sub.length ? '<div class="if-sub if-mono">' + sub.join(" · ") + "</div>" : "");
+  }
+  function dhcpHTML(id, n, live) {
+    if (!n.dhcp) return '<span class="muted">Off · devices need a fixed address</span>';
+    var k = ((state.data.bindings || {})[id] || {}).kea || {}, s = (k.subnets || [])[0], vl = vlanOf(id);
+    var parts = ["On"];
+    if (s && (s.pools || []).length) parts.push("hands out " + s.pools.join(", ").replace(/-/g, " – "));
+    if (vl && vl.leases != null) parts.push(vl.leases + " in use");
+    if (s && s.reservations) parts.push(s.reservations + " reserved");
+    var h = esc(parts.join(" · "));
+    if (live && !s) h += ' <span class="if-warn">no DHCP range is set up yet</span>';
+    else if (s && k.listening === false) h += ' <span class="if-warn">not answering</span>';
+    return h;
+  }
+  function v6HTML(id, n) {
+    if (!state.data.ipv6) return n.ra ? "Router advertisements on" : '<span class="muted">Off</span>';
+    var x = v6net(id);
+    if (!x) return '<span class="muted">Off</span>';
+    var pf = (x.prefixes || []).map(code).join(" ");
+    if (x.mode === "manual") return "Your own setup " + (pf || '<span class="muted">no global prefix</span>') + " · " + v6CardLink();
+    if (x.mode === "off") return '<span class="muted">Off</span>';
+    var h = esc(V6_LABEL[x.mode] || x.mode) + (pf ? " " + pf : "");
+    if (x.mode === "pd" && x.state !== "ok") {
+      h += ' <span class="if-warn">' + esc(x.state === "waiting" ? "waiting for the ISP's prefix" :
+        x.state === "no-room" ? "no room in the ISP's prefix: local only for now" : "no prefix from the ISP yet: local only for now") + "</span>";
+    }
+    return h;
+  }
+  function cellState(r, c) {
+    var e = (state.pedits[r] || {})[c];
+    if (e) return e;
+    var p = state.policy;
+    return p && p.cells && p.cells[r] && p.cells[r][c] ? p.cells[r][c].state : "";
+  }
+  function presetLabel(id) {
+    var vl = vlanOf(id);
+    if (vl && vl.policy && vl.policy.preset && !peditCount()) return vl.policy.preset.label;
+    var p = state.policy;
+    if (!p || !p.cells || !p.cells[id]) return "";
+    var rows = p.rows || [];
+    for (var k in PRESET_DEF) {
+      var d = PRESET_DEF[k], ok = cellState(id, "wan") === d.wan && cellState(id, "gw") === d.gw;
+      rows.forEach(function (z) {
+        if (!ok || z.id === id || z.id === "wan") return;
+        if (cellState(id, z.id) !== d.out || cellState(z.id, id) !== (z.role === "lan" ? d.in_lan : d["in"])) ok = false;
       });
-    $("#if-nic-table tbody").innerHTML = rows.map(function (i) {
-      var r = roleNameFor(i.device);
-      var addrs = i.addresses.filter(function (a) { return a.scope !== "link"; })
-        .map(function (a) { return '<span class="if-addr' + (a.family === "inet6" ? " v6" : "") + '">' + esc(a.cidr) + "</span>"; }).join("");
-      var kind = i.kind === "vlan" ? "VLAN " + esc(i.vlan) + " on " + esc(i.parent) : esc(i.kind);
-      var link = i.carrier ? '<span class="if-link up">up</span>' : '<span class="if-link down">' + esc(i.operstate === "up" ? "no carrier" : (i.operstate || "down")) + "</span>";
-      return "<tr>" +
-        '<td data-label="Device"><strong class="if-dev">' + esc(i.device) + '</strong><div class="if-sub">' + kind + "</div></td>" +
-        '<td data-label="Role">' + roleChip(r.role, r.label) + "</td>" +
-        '<td data-label="MAC" class="if-mono">' + esc(i.mac || "—") + "</td>" +
-        '<td data-label="Driver">' + esc(i.driver || "—") + "</td>" +
-        '<td data-label="Speed">' + fmtSpeed(i.speed_mbit) + "</td>" +
-        '<td data-label="Link">' + link + "</td>" +
-        '<td data-label="Addresses">' + (addrs || '<span class="muted">—</span>') + "</td>" +
-        "</tr>";
-    }).join("") || '<tr><td colspan="7" class="muted">No interfaces found.</td></tr>';
+      if (ok) return PRESETS[k];
+    }
+    return "Custom";
   }
-
-  function renderRoles() {
-    var t = state.data.topology || {};
-    var nets = state.data.networks || [];
-    var cards = [];
-    var w = t.wan || {};
-    cards.push('<div class="if-role-card">' + roleChip("wan", "WAN") + toActions() +
-      '<div class="if-role-dev">' + esc(w.device || "unassigned") + "</div>" +
-      '<div class="if-role-meta">' + esc(w.mode === "static" ? "Static " + (w.address || "") : w.mode === "pppoe" ? "PPPoE on " + (w.port || "?") +
-        (ppp0().message ? " · " + ppp0().message.replace(/\.$/, "") : "") : "DHCP client") + v6Wan() + "</div></div>");
-    nets.forEach(function (n) {
-      var lab = n.role === "lan" ? "LAN" : n.role === "vpn" ? "VPN" : (n.id || "opt").toUpperCase();
-      var meta = [];
-      if (n.address) meta.push(esc(n.address));
-      if (n.vlan) meta.push("VLAN " + esc(n.vlan) + " on " + esc(n.parent));
-      cards.push('<div class="if-role-card">' + roleChip(n.role === "opt" ? n.id : n.role, lab) +
-        (n.name && n.name !== lab ? ' <span class="if-role-name">' + esc(n.name) + "</span>" : "") +
-        '<div class="if-role-dev">' + esc(n.device) + "</div>" +
-        '<div class="if-role-meta">' + meta.join(" · ") + "</div>" +
-        (n.role !== "vpn" ? '<div class="if-role-flags">DHCP ' + yesno(n.dhcp) + v6Flag(n) + "</div>" : "") +
-        "</div>");
+  function accessHTML(id, labIn) {
+    var p = state.policy;
+    if (!p || !p.cells || !p.cells[id]) return '<span class="muted">not in the access rules yet (they are set when you apply)</span>';
+    var chips = (p.columns || []).filter(function (c) { return c.id !== id; }).map(function (c) {
+      var cell = p.cells[id][c.id] || {}, st = cellState(id, c.id) || "block";
+      var to = c.id === "gw" ? "Router" : c.id === "wan" ? "Internet" : c.name;
+      return '<span class="if-vl-pc st-' + esc(st) + '" title="' + esc(to + ": " + (STATE_LABEL[st] || st) + (cell.source === "iptables" ? " (raw iptables rule)" : "")) + '">→ ' +
+        esc(to) + " " + esc(PSHORT[st] || st) + "</span>";
     });
-    $("#if-roles").innerHTML = cards.join("");
+    var lab = labIn || presetLabel(id);
+    return (lab ? "<strong>" + esc(lab) + "</strong> · " : "") + '<button type="button" class="if-linkbtn" data-net-rules="' + esc(id) + '">open in Access rules</button>' +
+      '<div class="if-vl-pcs">' + chips.join("") + "</div>";
+  }
+  // Access sits in its own footer at the bottom of a card, under a dividing line
+  function accessFoot(id, lab) {
+    return '<div class="if-net-access"><div class="if-fk">Access</div><div class="if-fv">' + accessHTML(id, lab) + "</div></div>";
+  }
+  function wifiHTML(id) {
+    var d = state.vlans;
+    if (!d) return "";
+    var st = (d.aps || {}).status;
+    if (st === "pending") return '<span class="muted">checking the access points…</span>';
+    if (st !== "ok") return "";
+    var list = id === "lan" ? (d.lan_ssids || []) : ((vlanOf(id) || {}).aps || []);
+    if (!list.length) return '<span class="muted">no WiFi network carries it</span>';
+    return list.map(function (c) {
+      return '<span class="if-vl-ssid"><strong>' + esc(c.ssid) + "</strong>" + (c.aps ? " on " + esc(c.aps.join(", ")) +
+        ' <span class="if-sub">' + esc(c.clients) + " client" + (c.clients === 1 ? "" : "s") + (c.match === "name" ? " · matched by name" : "") + "</span>" : "") + "</span>";
+    }).join("");
   }
 
+  function wanSummary(w) {
+    if (!w) return "";
+    if (w.mode === "pppoe") return "PPPoE login" + (w.user ? " as " + w.user : "") + " on " + (w.port || "?");
+    if (w.mode === "static") return "Fixed address " + (w.address || "?") + " via " + (w.gateway || "?") + " on " + (w.device || "?");
+    return "Automatic address from the ISP (DHCP) on " + (w.device || "?");
+  }
+  function v6WanHTML() {
+    var s = v6();
+    if (!state.data.ipv6 || !s.managed) return "";
+    var d = (s.delegated || []).map(function (p) { return code(p.prefix); }).join(" ");
+    if (s.managed === "outside") return "Your own setup" + (d ? " · " + d : "") + " · " + v6CardLink();
+    if (s.managed === "off") return '<span class="muted">Not used by any network</span>';
+    return d ? "Prefix from the ISP " + d : '<span class="if-warn">no prefix from the ISP yet</span>';
+  }
+  function wanCard() {
+    var w = (state.data.topology || {}).wan || {}, P = ppp0();
+    var ppp = w.mode === "pppoe";
+    var inv = invOf(w.device);
+    var ip4 = inv ? ((inv.addresses || []).filter(function (a) { return a.family === "inet"; })[0] || {}).cidr : "";
+    var conn = w.mode === "static" ? "Fixed address from the ISP" : ppp ? "PPPoE login" + (w.user ? " as " + esc(w.user) : "") : "Automatic address from the ISP (DHCP)";
+    if (ppp && P.message) conn = esc(conn) + ' <span class="if-sub">' + esc(P.message) + "</span>";
+    else conn = esc(conn);
+    var acts = (toAdmin() ? '<button type="button" class="btn btn-sm" data-go-pane="connection">Change connection type</button>' : "");
+    return '<article class="if-net if-net-wan' + (changed("wan") ? " is-edited" : "") + '" data-net="wan">' +
+      '<div class="if-net-head">' + roleChip("wan", "WAN") + ' <h3 class="if-net-name">Internet</h3>' + badge("edited", "change not applied") +
+      '<span class="toolbar-spacer"></span>' + acts + "</div>" +
+      '<div class="if-facts">' + fact("Port", portHTML(ppp ? w.port : w.device)) + fact("Connection", conn) +
+      fact("Public address", ip4 ? code(ip4) : '<span class="if-warn">none yet</span>') + fact("IPv6", v6WanHTML()) + "</div>" + accessFoot("wan", "From the internet") + "</article>";
+  }
+  function vpnCard(v) {
+    return '<article class="if-net if-net-vpn is-ro" data-net="' + esc(v.id) + '"><div class="if-net-head">' + roleChip("vpn", "VPN") +
+      ' <h3 class="if-net-name">' + esc(v.name || "WireGuard") + '</h3><span class="toolbar-spacer"></span>' +
+      '<button type="button" class="btn btn-sm" data-go-view="wireguard">WireGuard page</button></div>' +
+      '<div class="if-facts">' + fact("Interface", portHTML(v.device)) + fact("Address", v.address ? code(v.address) : "") + "</div>" +
+      '<p class="if-sub if-net-note">Peers, keys and the listen port are managed on the WireGuard page.</p>' + accessFoot(v.id) + "</article>";
+  }
+
+  function field(label, inner, cls, hint) {
+    return '<label class="if-f' + (cls ? " " + cls : "") + '"><span>' + esc(label) + "</span>" + inner +
+      (hint ? '<small class="if-hint">' + esc(hint) + "</small>" : "") + "</label>";
+  }
+  function inp(k, v, ph, extra) { return '<input type="text" class="if-in" data-k="' + k + '" value="' + esc(v == null ? "" : v) + '" placeholder="' + esc(ph || "") + '" spellcheck="false" autocomplete="off"' + (extra || "") + ">"; }
+  function chk(k, v, label) { return '<label class="if-chk"><input type="checkbox" class="tw-check" data-k="' + k + '"' + (v ? " checked" : "") + "> " + esc(label) + "</label>"; }
+  function nicOptions(sel, allowNone) {
+    var inv = (state.data.inventory || []).filter(function (i) { return i.kind === "ethernet"; });
+    var html = allowNone ? '<option value="">— choose a port —</option>' : "";
+    var seen = false;
+    inv.forEach(function (i) {
+      if (i.device === sel) seen = true;
+      html += '<option value="' + esc(i.device) + '"' + (i.device === sel ? " selected" : "") + ">" + esc(i.device) +
+        " · " + (i.carrier ? "link up" : "no link") + (i.speed_mbit ? " · " + fmtSpeed(i.speed_mbit) : "") + "</option>";
+    });
+    if (sel && !seen) html += '<option value="' + esc(sel) + '" selected>' + esc(sel) + "</option>";
+    return html;
+  }
+  function v6Field(prefix, n) {
+    if (!state.data.ipv6) return chk(prefix + ".ra", n.ra, "IPv6 router advertisements");
+    if (v6Manual()) return '<span class="if-v6-locked">Locked: IPv6 runs on your own setup · ' + v6CardLink("see the IPv6 card above") + "</span>";
+    var m = (n.ipv6 && n.ipv6.mode) || (n.ra ? "ula" : "off");
+    return '<select class="tw-select if-in if-v6" data-k="' + prefix + '.ipv6.mode">' +
+      ["pd", "ula", "off"].map(function (k) { return '<option value="' + k + '"' + (k === m ? " selected" : "") + ">" + esc(V6_SHORT[k]) + "</option>"; }).join("") + "</select>";
+  }
+  // the subnet ID, only for "Delegated + ULA"
+  function v6Sid(prefix, n) {
+    if (!state.data.ipv6 || v6Manual() || !n.ipv6 || n.ipv6.mode !== "pd") return "";
+    return inp(prefix + ".ipv6.subnet_id", n.ipv6.subnet_id, "ID").replace('class="if-in"', 'class="if-in if-v6-sid"');
+  }
+  // WAN: the prefix size to ask the ISP for (Connection type tab)
+  function v6WanField(w) {
+    var s = v6();
+    if (!state.data.ipv6 || !s.managed || s.managed === "outside") return "";
+    var h = w.ipv6_pd_hint == null ? s.hint : +w.ipv6_pd_hint;
+    return '<select class="tw-select if-in if-v6-hint" data-k="wan.ipv6_pd_hint"' + (toAdmin() ? "" : " disabled") + ">" +
+      [[60, "/60 · 16 networks"], [56, "/56 · 256 networks"], [0, "any size the ISP gives"]].map(function (o) {
+        return '<option value="' + o[0] + '"' + (o[0] === h ? " selected" : "") + ">" + o[1] + "</option>";
+      }).join("") + "</select>";
+  }
+  function v6WanNotes() {
+    var s = v6();
+    return state.data.ipv6 && s.managed === "tuxwall" && (s.notices || []).length ? '<p class="if-sub">' + esc(s.notices.join(" ")) + "</p>" : "";
+  }
+  function v6NextSid() {
+    var d = draft(), used = {};
+    [d.lan].concat(d.opt || []).forEach(function (o) { if (o && o.ipv6 && o.ipv6.subnet_id != null) used[parseInt(o.ipv6.subnet_id, 16)] = 1; });
+    var k = 1; while (used[k]) k++;
+    return k.toString(16);
+  }
+  function newOpt(o) {
+    o.__k = "new" + (++state.nk);
+    if (state.data && state.data.ipv6 && !v6Manual()) {
+      var lan = v6net("lan");
+      o.ipv6 = { mode: lan && lan.ula ? "ula" : "off", subnet_id: v6NextSid() };
+      o.ra = o.ipv6.mode !== "off";
+    }
+    return o;
+  }
+
+  function netForm(key, n, prefix, kind, isNew) {
+    var f = [];
+    var placeholder = kind === "lan" ? "192.168.1.1/24" : "192.168.20.1/24";
+    if (n.vlan != null && kind === "opt") {
+      f.push('<div class="if-f-pair">' + field("Shared port", '<select class="tw-select if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>", "",
+        "The port that carries tagged traffic to your switch or access point.") +
+        field("VLAN ID", inp(prefix + ".vlan", n.vlan, "e.g. 20", ' inputmode="numeric"').replace('class="if-in"', isNew ? 'class="if-in if-ed-focus"' : 'class="if-in"'), "if-f-sm", "1–4094; the switch or access point uses the same number.") + "</div>");
+    } else {
+      f.push(field("Port", '<select class="tw-select if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>", "",
+        kind === "lan" ? "The port your main switch or devices plug into." : "A port of its own for this network."));
+    }
+    if (kind !== "lan") f.push(field("Name", inp(prefix + ".name", n.name, "e.g. IoT, Guests").replace('class="if-in"', isNew && n.vlan == null ? 'class="if-in if-ed-focus"' : 'class="if-in"'), "", "Shown on the dashboard and in the access rules."));
+    f.push(field("Router address", inp(prefix + ".address", n.address, placeholder), "",
+      "The router's own address on this network and its size: /24 fits 254 devices."));
+    f.push('<div class="if-f"><span>Addresses for devices</span>' + chk(prefix + ".dhcp", n.dhcp, "Hand out addresses automatically (DHCP)") +
+      (n.dhcp ? inp(prefix + ".pool", n.pool, "first-last, blank = automatic", ' aria-label="DHCP address range"') +
+        '<small class="if-hint">The range to hand out, for example 192.168.20.20-192.168.20.250. Leave it blank and TuxWall picks one.</small>'
+        : '<small class="if-hint">Off: every device needs an address set by hand.</small>') + "</div>");
+    if (kind === "opt") {
+      f.push(field("Access", '<select class="tw-select if-in" data-preset-new="' + esc(key) + '"><option value="">' +
+        (isNew ? "Internet only (IoT): the default" : "Keep the current rules") + "</option>" +
+        Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '"' + (n.__preset === p ? " selected" : "") + ">" + esc(PRESETS[p]) + "</option>"; }).join("") +
+        "</select>", "", "What this network may reach. Fine-tune it later on Access rules."));
+    }
+    var sid = v6Sid(prefix, n);
+    f.push('<details class="if-adv" data-adv="' + esc(key) + '"' + (state.advOpen[key] ? " open" : "") + "><summary>Advanced: IPv6</summary>" +
+      '<div class="if-adv-body"><div class="if-f-pair">' + field("IPv6", v6Field(prefix, n)) + (sid ? field("Subnet ID (hex)", sid, "if-f-sm") : "") + "</div>" +
+      (v6Manual() ? "" : '<p class="if-hint">' + esc(V6_HELP) + "</p>") + "</div></details>");
+    return '<div class="if-form">' + f.join("") + "</div>";
+  }
+
+  function netCard(key) {
+    var live = networksById()[key] || null;
+    var dn = draftNet(key);
+    var isNew = !live, admin = toAdmin();
+    var kind = key === "lan" ? "lan" : "opt";
+    var n = (dn && dn.o) || live;
+    if (!n) return "";
+    var lab = key === "lan" ? "LAN" : isNew ? "NEW" : String(key).toUpperCase();
+    if (state.draft && live && !dn) {   // removed in the draft
+      return '<article class="if-net is-removed" data-net="' + esc(key) + '"><div class="if-net-head">' + roleChip(kind === "lan" ? "lan" : key, lab) +
+        ' <h3 class="if-net-name">' + esc(live.name || lab) + "</h3>" + badge("rm", "will be removed") + '<span class="toolbar-spacer"></span>' +
+        '<button type="button" class="btn btn-sm" data-net-undo="' + esc(key) + '">Keep it</button></div>' +
+        '<p class="if-sub if-net-note">Removed in your unsaved changes: its address, DHCP range and access rules go when you apply.</p></article>';
+    }
+    var editing = admin && (state.editing[key] || isNew);
+    var name = n.name && n.name !== lab ? n.name : (kind === "lan" ? "Main network" : isNew ? "New network" : "");
+    var acts = "";
+    if (admin && !editing) acts += '<button type="button" class="btn btn-sm" data-net-edit="' + esc(key) + '">Edit</button>';
+    var h = '<article class="if-net if-net-' + kind + (editing ? " is-editing" : "") + (isNew ? " is-new" : "") + (changed(key) ? " is-edited" : "") +
+      '" data-net="' + esc(key) + '"><div class="if-net-head">' + roleChip(kind === "lan" ? "lan" : (live ? key : "opt"), lab) +
+      ' <h3 class="if-net-name">' + esc(name) + "</h3>" + (isNew ? badge("new", "new · not applied") : badge("edited", "changes not applied")) +
+      '<span class="toolbar-spacer"></span>' + acts + "</div>";
+    if (editing) {
+      h += netForm(key, n, dn ? dn.prefix : "", kind, isNew);
+      h += '<div class="if-form-foot">' + (kind === "opt" ? '<button type="button" class="btn btn-sm btn-danger" data-net-rm="' + esc(key) + '">' + (isNew ? "Discard this network" : "Remove network") + "</button>" : "") +
+        '<span class="toolbar-spacer"></span>' + (!isNew ? '<button type="button" class="btn btn-sm if-revert" data-net-revert="' + esc(key) + '">Undo changes</button>' : "") +
+        (isNew ? "" : '<button type="button" class="btn btn-sm btn-primary" data-net-done="' + esc(key) + '">Done</button>') + "</div>";
+      return h + "</article>";
+    }
+    var src = live || n;
+    h += '<div class="if-facts">' + fact("Port", portHTML(src.device, src.parent, src.vlan)) +
+      fact("Address", src.address ? code(src.address) : '<span class="if-warn">none</span>') +
+      fact("DHCP", dhcpHTML(key, src, !!live)) + fact("IPv6", v6HTML(key, src)) + fact("WiFi", wifiHTML(key)) + "</div>";
+    if (changed(key)) h += '<p class="if-sub if-net-note">Your changes to this network are waiting: Review changes at the bottom of the page.</p>';
+    return h + accessFoot(key) + "</article>";
+  }
+
+  function renderNets() {
+    var box = $("#if-nets");
+    if (!box || !state.data) return;
+    var t = state.data.topology || {};
+    var cards = [wanCard(), netCard("lan")];
+    var ids = (t.opt || []).map(function (o) { return o.id; });
+    ids.forEach(function (id) { cards.push(netCard(id)); });
+    if (state.draft) state.draft.opt.forEach(function (o) { if (ids.indexOf(o.id) < 0) cards.push(netCard(netKey(o))); });
+    (t.vpn || []).forEach(function (v) { cards.push(vpnCard(v)); });
+    box.innerHTML = cards.join("");
+    renderFree(); renderAdd();
+    if (state.focusKey) {
+      var card = $('[data-net="' + state.focusKey + '"]');
+      state.focusKey = "";
+      if (card) {
+        card.scrollIntoView({ block: "center", behavior: "smooth" });
+        var el = $(".if-ed-focus", card) || $("input.if-in, select.if-in", card);
+        if (el) el.focus({ preventScroll: true });
+      }
+    }
+  }
+  function markEdited() {
+    $$("[data-net]").forEach(function (c) {
+      var k = c.getAttribute("data-net");
+      if (!c.classList.contains("is-new")) c.classList.toggle("is-edited", changed(k));
+    });
+  }
+
+  function usedDevs() {
+    var used = {}, t = state.data.topology || {};
+    var d = state.draft || { wan: t.wan, lan: t.lan, opt: t.opt || [] };
+    [d.wan, d.lan].concat(d.opt || []).forEach(function (n) {
+      if (n) [n.device, n.port, n.parent].forEach(function (x) { if (x) used[x] = 1; });
+    });
+    return used;
+  }
+  function freePorts() {
+    var u = usedDevs();
+    return (state.data.inventory || []).filter(function (i) { return i.kind === "ethernet" && !u[i.device]; });
+  }
+  function renderFree() {
+    var box = $("#if-free");
+    if (!box) return;
+    var list = freePorts();
+    box.hidden = !list.length;
+    if (!list.length) { box.innerHTML = ""; return; }
+    box.innerHTML = '<div class="card-head"><h2>Ports not in use</h2></div>' +
+      '<p class="if-sub">These ports have no network. Give one a network of its own, for example to keep guests or smart-home devices apart.</p>' +
+      '<div class="if-free-list">' + list.map(function (i) {
+        var addrs = (i.addresses || []).filter(function (a) { return a.scope !== "link"; }).map(function (a) { return code(a.cidr); }).join(" ");
+        return '<div class="if-free-row"><div class="if-free-main"><strong class="if-dev">' + esc(i.device) + "</strong> · " + linkHTML(i) +
+          (i.speed_mbit ? " · " + esc(fmtSpeed(i.speed_mbit)) : "") + '<div class="if-sub if-mono">' + esc([i.mac, i.driver].filter(Boolean).join(" · ")) + (addrs ? " · " + addrs : "") + "</div></div>" +
+          (toAdmin() ? '<button type="button" class="btn btn-sm" data-free-use="' + esc(i.device) + '">Use for a new network</button>' : "") + "</div>";
+      }).join("") + "</div>";
+  }
+  function apLine() {
+    var d = state.vlans, st = d && (d.aps || {}).status;
+    if (st !== "ok" && st !== "pending") return "";
+    return '<span class="if-ap-line"><span class="if-vl-apstat" data-state="' + esc(st) + '">' + apStatus(d) + "</span> " +
+      '<button type="button" class="if-linkbtn" id="if-vl-aps">Re-check access points</button></span>';
+  }
+  function renderAdd() {
+    var box = $("#if-net-add");
+    if (!box || !state.data) return;
+    if (!toAdmin()) { box.innerHTML = '<div class="if-add-row"><span class="toolbar-spacer"></span>' + apLine() + "</div>"; return; }
+    if (!state.addOpen) {
+      box.innerHTML = '<div class="if-add-row"><button type="button" class="btn btn-sm" id="if-add-net">Add network</button><span class="toolbar-spacer"></span>' + apLine() + "</div>";
+      return;
+    }
+    var free = freePorts();
+    box.innerHTML = '<div class="if-add-choose"><h3>Where should the new network live?</h3><div class="if-add-opts">' +
+      '<button type="button" class="if-add-opt" id="if-add-opt"' + (free.length ? "" : " disabled") + "><strong>On a port of its own</strong>" +
+      '<span class="if-sub">' + (free.length ? "Uses a free port (" + esc(free.map(function (i) { return i.device; }).join(", ")) + "). The simplest choice: plug a switch or access point into it."
+        : "No free port: every port already carries a network. Use a VLAN instead.") + "</span></button>" +
+      '<button type="button" class="if-add-opt" id="if-add-vlan"><strong>As a VLAN on a shared port</strong>' +
+      '<span class="if-sub">Tagged traffic on a port that already carries a network. Needs a switch or access point that understands VLANs.</span></button></div>' +
+      '<button type="button" class="btn btn-sm" id="if-add-cancel">Cancel</button></div>';
+  }
+  function apStatus(d) {
+    var a = d.aps || {};
+    var when = a.at ? " · checked " + new Date(a.at * 1000).toLocaleTimeString() : "";
+    switch (a.status) {
+      case "ok":
+        return "WiFi: " + a.count + " access point" + (a.count === 1 ? "" : "s") + " via the OpenWrt plugin" + when +
+          (a.vlan_list ? "" : " · SSIDs are matched by their OpenWrt network name (the APs report no switch VLANs)") +
+          (a.error ? ' · <span class="if-warn">' + esc(a.error) + "</span>" : "");
+      case "pending": return '<span class="muted">Checking the access points…</span>';
+      case "absent": return '<span class="muted">OpenWrt plugin not installed: SSIDs per VLAN are not shown.</span>';
+      case "disabled": return '<span class="muted">OpenWrt plugin is disabled: SSIDs per VLAN are not shown.</span>';
+      case "unconfigured": return '<span class="muted">OpenWrt plugin has no access points configured.</span>';
+      default: return '<span class="if-warn">Access points could not be checked' + (a.error ? ": " + esc(a.error) : "") + "</span>" + when;
+    }
+  }
+  // VLANs on the router that are not in the record, rules left from the former VLANs page, AP errors
+  function renderAttn() {
+    var box = $("#if-attn"), d = state.vlans;
+    if (!box) return;
+    var items = [], admin = toAdmin();
+    if (d) {
+      (d.vlans || []).filter(function (v) { return !v.managed; }).forEach(function (v) {
+        items.push("<li><strong>VLAN " + esc(v.vlan) + " on " + esc(v.parent || "?") + "</strong> (" + code(v.device) + ") exists on the router but not in TuxWall's record, " +
+          "so it has no access rules here." + (admin ? ' <button type="button" class="btn btn-sm" data-vl-adopt="' + esc(v.device) + '">Add to record</button>' : "") + "</li>");
+      });
+      (d.legacy_policies || []).forEach(function (x) {
+        items.push("<li>Rule " + code(x.rule || x.src + " → " + x.dst) + " from the former VLANs page (<code>/etc/tuxwall/vlans.json</code>)" +
+          (x.cell ? ": the Access rules cell " + esc(x.cell[0]) + " → " + esc(x.cell[1]) + " shows it" : ' <span class="if-warn">(no matching networks)</span>') + ". " +
+          "Remove deletes its ufw rule now; new rules belong in Access rules or Firewall." +
+          (x.id && admin ? ' <button type="button" class="btn btn-sm btn-danger" data-vl-legacy-rm="' + esc(x.id) + '" data-rule="' + esc(x.rule || "") + '">Remove</button>' : "") + "</li>");
+      });
+      var st = (d.aps || {}).status;
+      if (st && ["ok", "pending", "absent", "disabled", "unconfigured"].indexOf(st) < 0) {
+        items.push("<li>" + apStatus(d) + ' <button type="button" class="btn btn-sm" id="if-vl-aps">Check again</button></li>');
+      }
+    }
+    box.hidden = !items.length;
+    box.innerHTML = items.length ? '<div class="card-head"><h2>Needs attention</h2></div><ul class="if-attn-list">' + items.join("") + "</ul>" : "";
+  }
+
+  /* ------------------------------------------------------------ Diagnostics tab (services bound to each network) */
   function list(items) {
     if (!items.length) return '<span class="muted">none</span>';
     var li = function (a) { return a.map(function (x) { return "<li>" + x + "</li>"; }).join(""); };
@@ -195,7 +638,6 @@
   function svcRow(name, ok, body, tip) {
     return '<div class="if-svc"' + (tip ? ' title="' + esc(tip) + '"' : "") + '><div class="if-svc-name"><span class="if-dot ' + (ok ? "on" : "off") + '"></span>' + esc(name) + '</div><div class="if-svc-body">' + body + "</div></div>";
   }
-
   function renderServices() {
     var b = state.data.bindings || {};
     var nets = (state.data.networks || []).slice();
@@ -239,19 +681,19 @@
         rows.push(svcRow("WireGuard", true, "Address <code>" + esc(x.wireguard.address || "—") + "</code> · port " + esc(x.wireguard.listenport || "—")));
       }
       var lab = n.role === "wan" ? "WAN" : n.role === "lan" ? "LAN" : n.role === "vpn" ? "VPN" : (n.id || "").toUpperCase();
-      return '<div class="card if-svc-card"><div class="card-head"><h2>' + roleChip(n.role === "opt" ? n.id : n.role, lab) + " " + esc(n.name || "") +
+      return '<div class="card if-svc-card" data-svc="' + esc(n.id) + '"><div class="card-head"><h2>' + roleChip(n.role === "opt" ? n.id : n.role, lab) + " " + esc(n.name || "") +
         ' <span class="if-sub">' + esc(n.device || "") + (n.subnet ? " · " + esc(n.subnet) : "") + "</span></h2></div>" +
         '<div class="if-svc-grid">' + rows.join("") + "</div></div>";
     }).join("");
   }
 
-  var STATE_LABEL = { allow: "Allow", block: "Block", established: "Return only", dns_dhcp: "DNS + DHCP", custom: "Some ports", self: "—" };
+  /* ------------------------------------------------------------ Access rules tab (policy matrix) */
   function renderPolicy() {
     var p = state.policy;
     if (!p) return;
     var cols = p.columns || [], rows = p.rows || [];
     var head = '<tr><th class="if-mx-corner">From ↓ / To →</th>' + cols.map(function (c) {
-      return '<th scope="col"><span class="if-mx-col">' + esc(c.id === "gw" ? "Gateway" : c.name) + '</span><span class="if-sub">' + esc(c.device || (c.id === "gw" ? "router" : "")) + "</span></th>";
+      return '<th scope="col"><span class="if-mx-col">' + esc(c.id === "gw" ? "Router" : c.name) + '</span><span class="if-sub">' + esc(c.device || (c.id === "gw" ? "DNS, DHCP, dashboard" : "")) + "</span></th>";
     }).join("") + "</tr>";
     var body = rows.map(function (r) {
       return '<tr><th scope="row"><span class="if-mx-col">' + esc(r.name) + '</span><span class="if-sub">' + esc(r.device) + "</span></th>" +
@@ -271,6 +713,7 @@
     $("#if-matrix").innerHTML = "<table class=\"if-mx\" role=\"grid\" aria-label=\"Traffic policy between networks\"><thead>" + head + "</thead><tbody>" + body + "</tbody></table>";
     $("#if-mx-notes").innerHTML = (p.notes || []).map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") +
       "<li>Default policies: input " + esc((p.defaults || {}).input || "?") + ", forward " + esc((p.defaults || {}).forward || "?") + ". Replies to allowed connections always pass.</li>";
+    $("#if-matrix").classList.toggle("editing", state.pmEdit);
     showCell(state.sel);
   }
   function showCell(sel) {
@@ -285,189 +728,152 @@
       b.classList.toggle("sel", on);
       b.setAttribute("aria-selected", on ? "true" : "false");
     });
-    var code = function (a) { return a.map(function (x) { return "<li><code>" + esc(x) + "</code></li>"; }).join(""); };
+    var codes = function (a) { return a.map(function (x) { return "<li><code>" + esc(x) + "</code></li>"; }).join(""); };
     box.innerHTML = "<h3>" + esc(rn) + " → " + esc(cn) + ': <span class="if-mx-state st-' + esc(cell.state) + '">' + esc(STATE_LABEL[cell.state] || cell.state) + "</span></h3>" +
-      "<div class=\"if-sub\">Decided by" + (cell.default ? " the default policy" : "") + ":</div><ul class=\"if-list\">" + code(cell.rules || []) + "</ul>" +
-      ((cell.exceptions || []).length ? '<div class="if-sub">Narrower rules (checked first):</div><ul class="if-list">' + code(cell.exceptions) + "</ul>" : "") +
-      (cell.v6 ? '<div class="if-sub">IPv6: ' + esc(STATE_LABEL[cell.v6] || cell.v6) + "</div><ul class=\"if-list\">" + code(cell.v6_rules || []) + "</ul>" : "") +
-      ((cell.legacy || []).length ? '<div class="if-sub">From the former VLANs page (source: <code>/etc/tuxwall/vlans.json</code>; remove on the VLANs tab):</div><ul class="if-list">' +
+      "<div class=\"if-sub\">Decided by" + (cell.default ? " the default policy" : "") + ":</div><ul class=\"if-list\">" + codes(cell.rules || []) + "</ul>" +
+      ((cell.exceptions || []).length ? '<div class="if-sub">Narrower rules (checked first):</div><ul class="if-list">' + codes(cell.exceptions) + "</ul>" : "") +
+      (cell.v6 ? '<div class="if-sub">IPv6: ' + esc(STATE_LABEL[cell.v6] || cell.v6) + "</div><ul class=\"if-list\">" + codes(cell.v6_rules || []) + "</ul>" : "") +
+      ((cell.legacy || []).length ? '<div class="if-sub">From the former VLANs page (source: <code>/etc/tuxwall/vlans.json</code>; remove it under Needs attention on the Networks tab):</div><ul class="if-list">' +
         cell.legacy.map(function (lp) { return "<li>policy <code>" + esc(lp.id) + "</code> " + esc(lp.policy) + " · <code>" + esc(lp.rule) + "</code></li>"; }).join("") + "</ul>" : "") +
       (state.pmEdit ? cellEditor(sel, cell, rn, cn) : "");
   }
-
-  function render() {
-    if (!state.data) return;
-    renderStats(); renderNics(); renderRoles(); renderServices(); renderPolicy();
-    ensureEditUI(); renderPolicyBar(); renderEdit(); renderPending();
-  }
-
-  /* ------------------------------------------------------------ editor (phase 3) */
-  var PRESETS = { trusted: "Trusted LAN", internet: "Internet only (IoT)", guest: "Isolated guest", management: "Management" };
-  var PRESET_DEF = {
-    trusted: { wan: "allow", gw: "allow", out: "allow", "in": "block", in_lan: "allow" },
-    internet: { wan: "allow", gw: "dns_dhcp", out: "block", "in": "block", in_lan: "allow" },
-    guest: { wan: "allow", gw: "dns_dhcp", out: "block", "in": "block", in_lan: "block" },
-    management: { wan: "block", gw: "allow", out: "allow", "in": "block", in_lan: "block" }
-  };
-  var STEP_ICON = { netplan: "1", ipv6: "2", kea: "3", radvd: "4", unbound: "5", ufw: "6", nat: "7", avahi: "8", suricata: "9", sqm: "10", honeypot: "11", record: "12" };
-
-  function postJSON(url, body) {
-    return fetch(url, { method: "POST", credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body || {}) })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { j.__status = r.status; return j; }); });
-  }
-  function clone(o) { return JSON.parse(JSON.stringify(o == null ? null : o)); }
-
-  // Sub-tab glyphs in the shared 24px / 1.8 stroke style (dashboard.js
-  // SUBTAB_ICONS covers the other views; these tabs are partly built here).
-  var TAB_ICONS = {
-    ports: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7.5 15.5v-4h2v-2h5v2h2v4z"/>',
-    vlans: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13.2V3h10.2l7.4 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.6" cy="7.6" r="1.4"/>',
-    services: '<path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5"/>',
-    policy: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>',
-    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>'
-  };
-  function tabIcons() {
-    var strip = $("#if-subtabs");
-    if (!strip) return;
-    var added = false;
-    $$(".fw-subtab[data-if-pane]", strip).forEach(function (t) {
-      var body = TAB_ICONS[t.getAttribute("data-if-pane")];
-      if (!body || t.querySelector(".tab-ic")) return;
-      var i = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      i.setAttribute("class", "tab-ic"); i.setAttribute("viewBox", "0 0 24 24"); i.setAttribute("aria-hidden", "true");
-      i.setAttribute("fill", "none"); i.setAttribute("stroke", "currentColor");
-      i.innerHTML = body;
-      t.insertBefore(i, t.firstChild);
-      added = true;
-    });
-    // tabs got wider: let the shared strip re-measure its sliding pill
-    if (added) strip.dispatchEvent(new Event("scroll"));
-  }
-
-  function ensureEditUI() {
-    ensureVlanUI();
-    tabIcons();
-    if ($("#if-edit-tab")) return;
-    var tabs = $("#if-subtabs");
-    var b = document.createElement("button");
-    b.className = "fw-subtab"; b.type = "button"; b.id = "if-edit-tab";
-    b.setAttribute("data-if-pane", "edit"); b.setAttribute("role", "tab"); b.setAttribute("aria-selected", "false");
-    b.textContent = "Edit & plan";
-    tabs.appendChild(b);
-    $$(".fw-subtab[data-if-pane]").forEach(function (t) { t.setAttribute("role", "tab"); });
-    tabIcons();
-    var body = document.createElement("div");
-    body.setAttribute("data-if-body", "edit"); body.hidden = true;
-    body.innerHTML = '<div class="tw-help-slot" data-help="interfaces/edit"></div>' +
-      '<div class="if-pending" id="if-pending" hidden></div>' +
-      '<div class="card"><div class="card-head"><h2>Assignments</h2></div>' +
-      '<p class="if-sub if-ed-intro">Change roles, addresses and services, then review the plan: every affected file is rendered, checked with its own tool and shown as a diff. Nothing changes until Apply.</p>' +
-      '<div class="table-wrap if-ed-wrap"><div class="if-ed" id="if-ed"></div></div>' +
-      '<div class="if-ed-actions"><button type="button" class="btn btn-sm" id="if-add-opt">Add network on a port</button>' +
-      '<button type="button" class="btn btn-sm" id="if-add-vlan">Add VLAN</button>' +
-      '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" id="if-reset">Reset edits</button>' +
-      '<button type="button" class="btn btn-primary btn-sm" id="if-review">Review plan</button></div></div>' +
-      '<div class="if-plan" id="if-plan" aria-live="polite"></div>';
-    var pol = $('[data-if-body="policy"]');
-    pol.parentNode.insertBefore(body, pol.nextSibling);
-    if (window.twHelpNotes) window.twHelpNotes.hydrate(body);
-    var bar = document.createElement("div");
-    bar.className = "if-pm-bar"; bar.id = "if-pm-bar";
-    var mx = $("#if-matrix");
-    mx.parentNode.insertBefore(bar, mx);
-    var pp = document.createElement("div");
-    pp.className = "if-plan"; pp.id = "if-plan-pm";
-    $("#if-mx-notes").parentNode.appendChild(pp);
-  }
-
-  /* ---------------------------------------------- WAN connection wizard (PPPoE, 3.7.0) */
-  // Line type (presets from GET /api/interfaces .pppoe) -> port -> login; "Use these settings"
-  // fills the draft, then the usual Plan / Apply / Confirm. The password is write-only: it
-  // lives in the draft until the plan is sent and is never shown again.
-  var WZ = {};
-  function ppp0() { return (state.data && state.data.pppoe) || {}; }
-  function ppp0Mtu() { return ppp0().mtu_default || 1492; }
-  function wanMode(w, mode) {
-    if (!w) return;
-    var was = w.mode === "pppoe";
-    w.mode = mode;
-    if (mode === "pppoe" && !was) {
-      w.port = w.device && w.device !== (ppp0().ifname || "ppp0") ? w.device : w.port;
-      w.device = ppp0().ifname || "ppp0"; if (!w.mtu) w.mtu = ppp0Mtu();
-      setTimeout(wzOpen, 0);       // a login is needed: open the wizard on the PPPoE step
-    } else if (mode !== "pppoe" && was) {
-      w.device = w.port || w.device;
-      delete w.port; delete w.user; delete w.mtu; delete w.password;
+  var CELL_CHOICES = { fwd: ["allow", "block", "established"], gw: ["allow", "dns_dhcp", "block"] };
+  function cellEditor(sel, cell, rn, cn) {
+    if (sel.r === "wan") return '<p class="if-sub if-pm-ro">Traffic from the internet is managed on the Firewall and Port forwarding pages.</p>';
+    var kind = sel.c === "gw" ? "gw" : "fwd";
+    var cur = (state.pedits[sel.r] || {})[sel.c] || cell.state;
+    var h = '<div class="if-pm-edit"><label class="if-f"><span>Set ' + esc(rn) + " → " + esc(cn) + "</span>" +
+      '<select class="tw-select if-in" id="if-cell-sel">' + CELL_CHOICES[kind].map(function (s) {
+        return '<option value="' + s + '"' + (s === cur ? " selected" : "") + ">" + esc(STATE_LABEL[s]) + "</option>";
+      }).join("") + (CELL_CHOICES[kind].indexOf(cur) < 0 ? '<option value="" selected>' + esc(STATE_LABEL[cur] || cur) + " (current)</option>" : "") + "</select></label>";
+    if ((state.pedits[sel.r] || {})[sel.c]) h += '<button type="button" class="btn btn-sm" id="if-cell-undo">Undo this cell</button>';
+    h += "</div>";
+    if (cell.source === "iptables") {
+      h += '<p class="if-warnline">This cell is opened by a raw iptables rule (<code>FORWARD -i/-o wg0 ACCEPT</code>) that bypasses ufw. ' +
+        "Changing it makes the plan replace those raw rules with tagged ufw rules; existing ufw deny rules for the VPN then take effect. Nothing changes until Apply.</p>";
     }
-    if (mode !== "static") { delete w.address; delete w.gateway; }
+    if (kind === "fwd") h += '<p class="if-sub">“Return only” blocks new connections in this direction; replies to connections opened from the other side still pass (same as Block for ufw).</p>';
+    return h;
   }
-  function wzModal() {
-    var m = $("#if-wz-modal");
-    if (m) return m;
-    m = document.createElement("div");
-    m.className = "modal"; m.id = "if-wz-modal"; m.hidden = true;
-    m.innerHTML = '<div class="modal-box modal-m" role="dialog" aria-modal="true" aria-labelledby="if-wz-title">' +
-      '<button type="button" class="modal-close" id="if-wz-close" aria-label="Close">&times;</button>' +
-      '<h3 id="if-wz-title">WAN connection</h3>' +
-      '<div class="modal-body if-v6to if-wz" id="if-wz-body" aria-live="polite"></div><div class="modal-actions" id="if-wz-actions"></div></div>';
-    view.appendChild(m);
-    return m;
+  function renderPolicyBar() {
+    var bar = $("#if-pm-bar");
+    if (!bar || !state.policy) return;
+    if (!toAdmin()) { bar.innerHTML = ""; return; }
+    var n = peditCount();
+    var nets = (state.policy.rows || []).filter(function (r) { return r.id !== "wan"; });
+    bar.innerHTML = '<button type="button" class="btn btn-sm" id="if-pm-toggle" aria-pressed="' + state.pmEdit + '">' + (state.pmEdit ? "Done editing" : "Edit rules") + "</button>" +
+      (state.pmEdit ? '<span class="if-pm-preset"><span class="if-sub">Give</span><select class="tw-select if-in" id="if-pm-net" aria-label="Network">' + nets.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; }).join("") +
+        '</select><span class="if-sub">the preset</span><select class="tw-select if-in" id="if-pm-preset" aria-label="Preset">' + Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '">' + esc(PRESETS[p]) + "</option>"; }).join("") +
+        '</select><button type="button" class="btn btn-sm" id="if-pm-apply-preset">Use preset</button></span>' : "") +
+      '<span class="toolbar-spacer"></span>' + (n ? '<span class="if-sub">' + n + " rule" + (n > 1 ? "s" : "") + " changed · Review changes at the bottom of the page</span>" :
+        state.pmEdit ? '<span class="if-sub">Select a cell to change it.</span>' : "");
   }
+  function setCell(r, c, st) {
+    var cur = (((state.policy.cells || {})[r] || {})[c] || {}).state;
+    state.pedits[r] = state.pedits[r] || {};
+    if (!st || st === cur) delete state.pedits[r][c]; else state.pedits[r][c] = st;
+    if (!Object.keys(state.pedits[r]).length) delete state.pedits[r];
+  }
+  function usePreset(zid, preset) {
+    var p = PRESET_DEF[preset]; if (!p) return;
+    (state.policy.rows || []).forEach(function (z) {
+      if (z.id === zid) return;
+      if (z.id === "wan") { setCell(zid, "wan", p.wan); return; }
+      setCell(zid, z.id, p.out);
+      setCell(z.id, zid, z.role === "lan" ? p.in_lan : p["in"]);
+    });
+    setCell(zid, "gw", p.gw);
+  }
+  function policyChanged() { renderPolicy(); renderPolicyBar(); renderNets(); touched(); }
+
+  /* ------------------------------------------------------------ Connection type tab (WAN wizard, 3.7.0) */
+  // Line type (presets from GET /api/interfaces .pppoe) -> port -> details -> test; "Use these settings"
+  // puts them in the draft, then the usual Review changes / Apply / Confirm. The password is write-only:
+  // it lives in the draft until the plan is sent and is never shown again.
+  var WZ = { init: false };
+  function curWan() { return (state.draft ? state.draft.wan : (state.data.topology || {}).wan) || {}; }
   function wzPreset(id) { return (ppp0().presets || []).filter(function (p) { return p.id === id; })[0] || null; }
-  function wzOpen() {
-    var w = draft().wan || {};
+  function wzEnsure(force) {
+    if (WZ.init && !force) return;
+    var w = curWan();
     var mode = w.mode || "dhcp";
     var pre = wzPreset(w.preset);
-    if (pre && pre.id !== "custom" && pre.mode !== mode) pre = null;   // the mode was changed in the row
+    if (pre && pre.id !== "custom" && pre.mode !== mode) pre = null;
     pre = pre || (ppp0().presets || []).filter(function (p) { return p.mode === mode && p.id !== "custom"; })[0];
-    WZ = { preset: pre ? pre.id : "custom", mode: mode, port: mode === "pppoe" ? w.port : w.device, user: w.user || "", pw: "",
-           mtu: w.mtu || ppp0Mtu(), address: w.address || "", gateway: w.gateway || "", test: null, testing: false };
-    wzModal().hidden = false; wzRender();
-    var f = $("#if-wz-preset"); if (f) f.focus();
+    WZ = { init: true, preset: pre ? pre.id : "custom", mode: mode, port: mode === "pppoe" ? w.port : w.device, user: w.user || "", pw: "",
+           mtu: w.mtu || ppp0Mtu(), address: w.address || "", gateway: w.gateway || "", test: null, testing: false, err: "", msg: "" };
   }
-  function wzClose() { var m = $("#if-wz-modal"); if (m) m.hidden = true; WZ.pw = ""; }
   function wzRead() {
     [["#if-wz-user", "user"], ["#if-wz-pw", "pw"], ["#if-wz-mtu", "mtu"], ["#if-wz-addr", "address"], ["#if-wz-gw", "gateway"], ["#if-wz-port", "port"]]
-      .forEach(function (x) { var el = $(x[0]); if (el) WZ[x[1]] = x[1] === "pw" ? el.value : el.value.trim(); });
+      .forEach(function (x) {
+        var el = $(x[0]);
+        if (!el) return;
+        if (x[1] === "pw") { if (el.value) WZ.pw = el.value; }   // re-renders empty the field: keep what was typed
+        else WZ[x[1]] = el.value.trim();
+      });
+  }
+  function wzStep(n, title, body) {
+    return '<li class="if-wz-step"><span class="if-step-n">' + n + '</span><div class="if-wz-step-body"><h3>' + esc(title) + "</h3>" + body + "</div></li>";
   }
   function wzRender() {
-    var P = ppp0(), pre = wzPreset(WZ.preset), h = [];
+    var body = $("#if-wz-body"), act = $("#if-wz-actions");
+    if (!body || !state.data) return;
+    if (!toAdmin()) {
+      body.innerHTML = '<p class="if-sub">An administrator can change how the router connects to the internet.</p>';
+      act.innerHTML = "";
+      return;
+    }
+    var P = ppp0(), pre = wzPreset(WZ.preset), s = [];
     var types = (P.presets || []).map(function (p) {
-      return '<option value="' + esc(p.id) + '"' + (p.id === WZ.preset ? " selected" : "") + ">" + esc(p.label) + "</option>"; }).join("");
-    h.push('<div class="if-wz-grid">' + field("Line type", '<select class="tw-select if-in" id="if-wz-preset">' + types + "</select>") +
-      field(WZ.mode === "pppoe" ? "Port the modem / ONT is plugged into" : "WAN port", '<select class="tw-select if-in" id="if-wz-port">' + nicOptions(WZ.port, false) + "</select>") + "</div>");
-    if (pre && pre.hint) h.push('<p class="if-sub">' + esc(pre.hint) + "</p>");
-    if (WZ.preset === "custom") {
-      h.push('<div class="if-wz-grid">' + field("Mode", '<select class="tw-select if-in" id="if-wz-mode">' + [["dhcp", "DHCP client"], ["static", "Static address"], ["pppoe", "PPPoE login"]]
-        .map(function (o) { return '<option value="' + o[0] + '"' + (WZ.mode === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>") + "</div>");
+      var on = p.id === WZ.preset;
+      return '<label class="if-wz-type' + (on ? " on" : "") + '"><input type="radio" name="if-wz-preset" value="' + esc(p.id) + '"' + (on ? " checked" : "") + ">" +
+        "<span><strong>" + esc(p.label) + "</strong>" + (p.hint ? '<span class="if-sub">' + esc(p.hint) + "</span>" : "") + "</span></label>";
+    }).join("");
+    s.push(wzStep(1, "What kind of internet line do you have?", '<div class="if-wz-types" role="radiogroup" aria-label="Line type">' + types + "</div>"));
+    s.push(wzStep(2, "Which port is the " + (WZ.mode === "pppoe" ? "modem or ONT" : "modem, ONT or ISP router") + " plugged into?",
+      field("Port", '<select class="tw-select if-in" id="if-wz-port">' + nicOptions(WZ.port, false) + "</select>", "if-f-mid",
+        "The port with the cable from your modem, ONT or the ISP's router.")));
+    var d = [];
+    if (WZ.preset === "custom" || !pre) {
+      d.push(field("How does the line get its address?", '<select class="tw-select if-in" id="if-wz-mode">' + [["dhcp", "Automatically (DHCP client)"], ["static", "A fixed address from the ISP"], ["pppoe", "A PPPoE login"]]
+        .map(function (o) { return '<option value="' + o[0] + '"' + (WZ.mode === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>", "if-f-mid"));
     }
     if (WZ.mode === "pppoe") {
-      if (P.available === false) h.push('<p class="if-warn">PPPoE needs the ppp package. Install it while this connection still works: <code>sudo apt install ppp</code></p>');
-      var keep = P.active && P.password_set && WZ.user === ((draft().wan || {}).user || "");
-      h.push('<div class="if-wz-grid">' +
-        field("User name (from the ISP)", '<input type="text" class="if-in" id="if-wz-user" value="' + esc(WZ.user) + '" spellcheck="false" autocomplete="off" placeholder="name@isp">') +
-        field("Password", '<input type="password" class="if-in" id="if-wz-pw" value="" autocomplete="new-password" placeholder="' + (keep ? "unchanged - leave empty to keep it" : "from the ISP") + '">') +
-        field("MTU", '<input type="number" class="if-in" id="if-wz-mtu" value="' + esc(WZ.mtu) + '" min="' + (P.mtu_min || 1280) + '" max="' + (P.mtu_max || 1500) + '" title="1492 for most PPPoE lines; 1500 only if the ISP supports RFC 4638 (baby jumbo frames)">') + "</div>");
-      var t = WZ.test;
-      h.push('<p><button type="button" class="btn btn-sm" id="if-wz-test"' + (WZ.testing || P.available === false ? " disabled" : "") + ">" + (WZ.testing ? "Testing" : "Test line") + "</button> " +
-        '<span class="if-sub">' + (WZ.testing ? "Asking for a PPPoE server on " + esc(WZ.port) + " (a few seconds; the current connection keeps working)" :
-          t ? esc(t.message || t.error || "") : "Checks that a PPPoE server answers on this port - no login, nothing changes.") + "</span></p>");
-      if (P.active && P.message) h.push('<p class="if-sub">Now: ' + esc(P.message) + "</p>");
+      if (P.available === false) d.push('<p class="if-warn">PPPoE needs the ppp package. Install it while this connection still works: <code>sudo apt install ppp</code></p>');
+      var w = curWan();
+      var keep = (P.active && P.password_set && WZ.user === (((state.data.topology || {}).wan || {}).user || "")) || (w.password && WZ.user === (w.user || ""));
+      d.push('<div class="if-wz-grid">' +
+        field("User name", '<input type="text" class="if-in" id="if-wz-user" value="' + esc(WZ.user) + '" spellcheck="false" autocomplete="off" placeholder="name@isp">', "", "From your ISP's letter or account page.") +
+        field("Password", '<input type="password" class="if-in" id="if-wz-pw" value="" autocomplete="new-password" placeholder="' +
+          (WZ.pw ? "entered (hidden)" : keep ? "unchanged: leave it empty to keep it" : "from the ISP") + '">') +
+        field("MTU", '<input type="number" class="if-in" id="if-wz-mtu" value="' + esc(WZ.mtu) + '" min="' + (P.mtu_min || 1280) + '" max="' + (P.mtu_max || 1500) + '">', "",
+          "1492 suits most PPPoE lines; 1500 only if the ISP supports it (RFC 4638).") + "</div>");
     } else if (WZ.mode === "static") {
-      h.push('<div class="if-wz-grid">' + field("Address / prefix", '<input type="text" class="if-in" id="if-wz-addr" value="' + esc(WZ.address) + '" placeholder="203.0.113.2/24" spellcheck="false" autocomplete="off">') +
-        field("Gateway", '<input type="text" class="if-in" id="if-wz-gw" value="' + esc(WZ.gateway) + '" placeholder="203.0.113.1" spellcheck="false" autocomplete="off">') + "</div>");
+      d.push('<div class="if-wz-grid">' + field("Address / prefix", '<input type="text" class="if-in" id="if-wz-addr" value="' + esc(WZ.address) + '" placeholder="203.0.113.2/24" spellcheck="false" autocomplete="off">', "",
+        "The address and size the ISP gave you.") +
+        field("Gateway", '<input type="text" class="if-in" id="if-wz-gw" value="' + esc(WZ.gateway) + '" placeholder="203.0.113.1" spellcheck="false" autocomplete="off">', "",
+          "The ISP's side of the line.") + "</div>");
     } else {
-      h.push('<p class="if-sub">TuxWall gets its address from the ISP by DHCP.</p>');
+      d.push('<p class="if-sub">Nothing to fill in: the modem or the ISP hands the router its address automatically.</p>');
     }
-    h.push('<p class="if-sub">Nothing changes until you review the plan and apply it; a WAN change that is not confirmed within 60 s is rolled back by itself.</p>');
-    $("#if-wz-body").innerHTML = h.join("");
-    $("#if-wz-actions").innerHTML = '<button type="button" class="btn btn-sm" id="if-wz-cancel">Cancel</button>' +
-      '<button type="button" class="btn btn-sm btn-primary" id="if-wz-use"' + (WZ.mode === "pppoe" && P.available === false ? " disabled" : "") + ">Use these settings</button>";
+    s.push(wzStep(3, WZ.mode === "pppoe" ? "Your login from the ISP" : WZ.mode === "static" ? "The address from your ISP" : "Details", d.join("")));
+    if (WZ.mode === "pppoe") {
+      var t = WZ.test;
+      s.push(wzStep(4, "Test the line (optional)", '<p class="if-wz-test"><button type="button" class="btn btn-sm" id="if-wz-test"' + (WZ.testing || P.available === false ? " disabled" : "") + ">" +
+        (WZ.testing ? "Testing…" : "Test line") + '</button> <span class="if-sub">' + (WZ.testing ? "Asking for a PPPoE server on " + esc(WZ.port) + " (a few seconds; the current connection keeps working)" :
+          t ? esc(t.message || t.error || "") : "Checks that a PPPoE server answers on this port. No login, nothing changes.") + "</span></p>" +
+        (P.active && P.message ? '<p class="if-sub">Now: ' + esc(P.message) + "</p>" : "")));
+    }
+    body.innerHTML = '<ol class="if-wz-steps">' + s.join("") + "</ol>";
+    act.innerHTML = (WZ.err ? '<p class="if-err" role="alert">' + esc(WZ.err) + "</p>" : WZ.msg ? '<p class="if-ok" role="status">' + esc(WZ.msg) + "</p>" : "") +
+      '<div class="if-wz-btns"><span class="if-sub">Adds these settings to your unsaved changes. Nothing changes until you review and apply them, and a connection change you do not confirm within 60 s is undone by itself.</span>' +
+      '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" id="if-wz-reset">Revert to current</button>' +
+      '<button type="button" class="btn btn-sm btn-primary" id="if-wz-use"' + (WZ.mode === "pppoe" && P.available === false ? " disabled" : "") + ">Use these settings</button></div>";
   }
   function wzField(el) {
     wzRead();
-    if (el.id === "if-wz-preset") {
+    WZ.err = ""; WZ.msg = "";
+    if (el.name === "if-wz-preset") {
       WZ.preset = el.value; var p = wzPreset(el.value);
       if (p && p.mode && p.id !== "custom") WZ.mode = p.mode;
       if (p && p.mtu) WZ.mtu = p.mtu;
@@ -483,221 +889,76 @@
   function wzUse() {
     wzRead();
     var w = draft().wan || {}, P = ppp0(), err = "";
+    var liveUser = ((state.data.topology || {}).wan || {}).user || "";
     if (!WZ.port) err = "Choose the port.";
     else if (WZ.mode === "pppoe") {
-      var keep = P.active && P.password_set && WZ.user === (w.user || "");
+      var keep = (P.active && P.password_set && WZ.user === liveUser) || (w.password && WZ.user === (w.user || ""));
       var mtu = +WZ.mtu;
       if (!WZ.user) err = "Enter the PPPoE user name from your ISP.";
       else if (!WZ.pw && !keep) err = "Enter the PPPoE password from your ISP.";
       else if (!(mtu >= (P.mtu_min || 1280) && mtu <= (P.mtu_max || 1500))) err = "MTU must be " + (P.mtu_min || 1280) + "-" + (P.mtu_max || 1500) + ".";
     } else if (WZ.mode === "static" && (!WZ.address || !WZ.gateway)) err = "Enter the address and the gateway.";
-    if (err) { WZ.test = { error: err }; wzRender(); return; }
-    var keepKeys = {};
-    ["ipv6_pd_hint"].forEach(function (k) { if (w[k] != null) keepKeys[k] = w[k]; });
+    if (err) { WZ.err = err; WZ.msg = ""; wzRender(); return; }
     var nw = { mode: WZ.mode, preset: WZ.preset };
     if (WZ.mode === "pppoe") {
       nw.device = P.ifname || "ppp0"; nw.port = WZ.port; nw.user = WZ.user; nw.mtu = +WZ.mtu;
       if (WZ.pw) nw.password = WZ.pw;
+      else if (w.password && WZ.user === (w.user || "")) nw.password = w.password;
     } else {
       nw.device = WZ.port;
       if (WZ.mode === "static") { nw.address = WZ.address; nw.gateway = WZ.gateway; }
     }
-    Object.keys(keepKeys).forEach(function (k) { nw[k] = keepKeys[k]; });
+    if (w.ipv6_pd_hint != null) nw.ipv6_pd_hint = w.ipv6_pd_hint;
     draft().wan = nw;
-    wzClose(); renderEdit();
-    setStatus("WAN settings are in the draft: review the plan, then apply.", false);
+    WZ.pw = ""; WZ.err = "";
+    var pwEl = $("#if-wz-pw"); if (pwEl) pwEl.value = "";
+    WZ.msg = changed("wan") ? "Added to your unsaved changes: review and apply them at the bottom of the page." : "These are the settings in use now: nothing to change.";
+    renderConn(); renderNets(); touched();
   }
-
-  function draft() {
-    if (!state.draft) {
-      var t = clone(state.data.topology || {});
-      var b = state.data.bindings || {};
-      var pool = function (id) { var k = (b[id] || {}).kea || {}; return (((k.subnets || [])[0] || {}).pools || [])[0] || ""; };
-      if (t.lan && t.lan.dhcp && !t.lan.pool) t.lan.pool = pool("lan");
-      (t.opt || []).forEach(function (o) { if (o.dhcp && !o.pool) o.pool = pool(o.id); });
-      if (!v6Manual() && v6().nets) {
-        [["lan", t.lan]].concat((t.opt || []).map(function (o) { return [o.id, o]; })).forEach(function (p) {
-          var x = v6net(p[0]);
-          if (p[1] && x && !p[1].ipv6 && V6_LABEL[x.mode]) p[1].ipv6 = { mode: x.mode, subnet_id: x.subnet_id };
-        });
-        if (t.wan && t.wan.ipv6_pd_hint == null && v6().hint != null) t.wan.ipv6_pd_hint = v6().hint;
-      }
-      state.draft = { wan: t.wan || {}, lan: t.lan || {}, opt: t.opt || [], vpn: t.vpn || [] };
-      state.draftBase = JSON.stringify(state.draft);
-    }
-    return state.draft;
-  }
-  function draftDirty() { return state.draft && JSON.stringify(state.draft) !== state.draftBase; }
-  function peditCount() { var n = 0; Object.keys(state.pedits).forEach(function (s) { n += Object.keys(state.pedits[s]).length; }); return n; }
-
-  function nicOptions(sel, allowNone) {
-    var inv = (state.data.inventory || []).filter(function (i) { return i.kind === "ethernet"; });
-    var html = allowNone ? '<option value="">— unassigned —</option>' : "";
-    var seen = false;
-    inv.forEach(function (i) {
-      if (i.device === sel) seen = true;
-      html += '<option value="' + esc(i.device) + '"' + (i.device === sel ? " selected" : "") + ">" + esc(i.device) +
-        " · " + (i.carrier ? "link up" : "no link") + (i.speed_mbit ? " · " + fmtSpeed(i.speed_mbit) : "") + "</option>";
-    });
-    if (sel && !seen) html += '<option value="' + esc(sel) + '" selected>' + esc(sel) + "</option>";
-    return html;
-  }
-  function field(label, inner, cls) { return '<label class="if-f' + (cls ? " " + cls : "") + '"><span>' + esc(label) + "</span>" + inner + "</label>"; }
-  function inp(k, v, ph, extra) { return '<input type="text" class="if-in" data-k="' + k + '" value="' + esc(v || "") + '" placeholder="' + esc(ph || "") + '" spellcheck="false" autocomplete="off"' + (extra || "") + ">"; }
-  function chk(k, v, label) { return '<label class="if-chk"><input type="checkbox" class="tw-check" data-k="' + k + '"' + (v ? " checked" : "") + "> " + esc(label) + "</label>"; }
-
-  function ariaIn(html, label) { return html.replace(/^<(input|select)/, '<$1 aria-label="' + esc(label) + '"'); }
-  function chkOnly(k, v, label) { return '<input type="checkbox" class="tw-check" data-k="' + k + '"' + (v ? " checked" : "") + ' aria-label="' + esc(label) + '" title="' + esc(label) + '">'; }
-  var NONE = '<span class="muted">—</span>';
-  var ED_COLS = ["Network", "Port", "Name", "Address / prefix", "DHCP", "DHCP pool", "IPv6", "Subnet ID", "Policy preset", ""];
-  // one editor row (td cells in ED_COLS order) for the LAN or an OPT/VLAN
-  function netCells(prefix, n, kind) {
-    var c = [];
-    if (n.vlan != null && kind === "opt") {
-      c.push('<span class="if-ed-pair">' + ariaIn('<select class="tw-select if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>", "Parent port") +
-        ariaIn(inp(prefix + ".vlan", n.vlan, "VLAN", ' inputmode="numeric" title="VLAN id (1-4094)"'), "VLAN id").replace('class="if-in"', 'class="if-in if-ed-vid"') + "</span>");
-    } else {
-      c.push(ariaIn('<select class="tw-select if-in" data-k="' + prefix + '.device">' + nicOptions(n.device, kind !== "lan") + "</select>", "Port"));
-    }
-    c.push(kind !== "lan" ? ariaIn(inp(prefix + ".name", n.name, "e.g. IoT"), "Name") : NONE);
-    c.push(ariaIn(inp(prefix + ".address", n.address, "192.168.20.1/24"), "Address / prefix"));
-    c.push(chkOnly(prefix + ".dhcp", n.dhcp, "DHCP server"));
-    c.push(n.dhcp ? ariaIn(inp(prefix + ".pool", n.pool, "first-last (blank = automatic)", ' title="DHCP pool: first-last (blank = automatic)"'), "DHCP pool") : NONE);
-    c.push(v6Field(prefix, n));
-    c.push(v6Sid(prefix, n) || NONE);
-    return c;
-  }
-  function edRow(cells, cls, attrs) {
-    return '<tr' + (cls ? ' class="' + cls + '"' : "") + (attrs || "") + ">" + cells.map(function (x, i) {
-      return '<td data-label="' + esc(ED_COLS[i] || "") + '">' + x + "</td>"; }).join("") + "</tr>";
-  }
-
-  function v6Field(prefix, n) {
-    if (!state.data.ipv6) return chk(prefix + ".ra", n.ra, "IPv6 RA");
-    if (v6Manual()) {
-      return '<select class="tw-select if-in if-v6" disabled aria-label="IPv6" title="' + esc(v6Tip(v6net(n.id)) || "IPv6 managed outside TuxWall") +
-        '"><option>IPv6 manual</option></select>';
-    }
-    var m = (n.ipv6 && n.ipv6.mode) || (n.ra ? "ula" : "off");
-    return '<select class="tw-select if-in if-v6" data-k="' + prefix + '.ipv6.mode" aria-label="IPv6" title="' + esc(V6_HELP) + '">' +
-      ["pd", "ula", "off"].map(function (k) { return '<option value="' + k + '"' + (k === m ? " selected" : "") + ">" + esc(V6_SHORT[k]) + "</option>"; }).join("") + "</select>";
-  }
-  // the subnet ID sits next to the address (no extra row): only for "Delegated + ULA"
-  function v6Sid(prefix, n) {
-    if (!state.data.ipv6 || v6Manual() || !n.ipv6 || n.ipv6.mode !== "pd") return "";
-    return inp(prefix + ".ipv6.subnet_id", n.ipv6.subnet_id, "ID", ' aria-label="IPv6 subnet ID (hex)" title="' + esc(V6_HELP) + '"')
-      .replace('class="if-in"', 'class="if-in if-v6-sid"');
-  }
-  // WAN: the prefix size to ask the ISP for, next to the mode (no extra row)
-  function v6WanField(w) {
-    var s = v6();
-    if (!state.data.ipv6 || !s.managed) return "";
-    if (s.managed === "outside") {
-      var d = (s.delegated || []).map(function (p) { return p.prefix; }).join(", ");
-      return '<select class="tw-select if-in if-v6-hint" disabled aria-label="IPv6 prefix" title="IPv6 managed outside TuxWall' + esc(d ? " · " + d : "") + '"><option>manual</option></select>';
-    }
-    var h = w.ipv6_pd_hint == null ? s.hint : +w.ipv6_pd_hint;
-    return '<select class="tw-select if-in if-v6-hint" data-k="wan.ipv6_pd_hint" aria-label="IPv6 prefix size to ask the ISP for" title="' +
-      esc("IPv6 prefix size to ask the ISP for (DHCPv6-PD): /60 = 16 networks, /56 = 256, or let the ISP decide. " + V6_HELP) + '">' +
-      [[60, "/60"], [56, "/56"], [0, "any"]].map(function (o) {
-        return '<option value="' + o[0] + '"' + (o[0] === h ? " selected" : "") + ">" + o[1] + "</option>";
-      }).join("") + "</select>";
-  }
-  function v6WanNotes() {
-    var s = v6();
-    return state.data.ipv6 && s.managed === "tuxwall" && (s.notices || []).length ? '<div class="if-sub">' + esc(s.notices.join(" ")) + "</div>" : "";
-  }
-  function v6NextSid() {
-    var d = draft(), used = {};
-    [d.lan].concat(d.opt || []).forEach(function (o) { if (o && o.ipv6 && o.ipv6.subnet_id != null) used[parseInt(o.ipv6.subnet_id, 16)] = 1; });
-    var k = 1; while (used[k]) k++;
-    return k.toString(16);
-  }
-  function newOpt(o) {
-    if (state.data && state.data.ipv6 && !v6Manual()) {
-      var lan = v6net("lan");
-      o.ipv6 = { mode: lan && lan.ula ? "ula" : "off", subnet_id: v6NextSid() };
-      o.ra = o.ipv6.mode !== "off";
-    }
-    return o;
-  }
-
-  function renderEdit() {
-    var box = $("#if-ed");
+  function renderConn() {
+    var box = $("#if-conn-now");
     if (!box || !state.data) return;
-    var d = draft();
-    var rows = [];
-    var w = d.wan || {};
-    var head = function (role, label, sub, extra) {
-      return '<span class="if-ed-net">' + roleChip(role, label) + (sub ? ' <span class="if-sub">' + esc(sub) + "</span>" : "") + (extra || "") + "</span>";
-    };
-    var ppp = w.mode === "pppoe";
-    var mode = ariaIn('<select class="tw-select if-in" data-k="wan.mode" data-rerender="1">' + [["dhcp", "DHCP client"], ["static", "Static address"], ["pppoe", "PPPoE login"]]
-      .map(function (o) { return '<option value="' + o[0] + '"' + ((w.mode || "dhcp") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>", "WAN mode");
-    var wzLink = toAdmin() ? ' <a href="#" role="button" class="if-v6to-link" id="if-wz-open" title="Choose the line type (cable, fibre, DSL, PPPoE login...): the wizard fills in the WAN settings; nothing changes until you apply">Connection type…</a>' : "";
-    rows.push(edRow([head("wan", "WAN", "uplink", wzLink),
-      ariaIn('<select class="tw-select if-in" data-k="' + (ppp ? "wan.port" : "wan.device") + '">' + nicOptions(ppp ? w.port : w.device, false) + "</select>", ppp ? "PPPoE port" : "WAN port"), NONE,
-      w.mode === "static" ? '<span class="if-ed-pair">' + mode + ariaIn(inp("wan.address", w.address, "203.0.113.2/24"), "WAN address / prefix") +
-        ariaIn(inp("wan.gateway", w.gateway, "203.0.113.1", ' title="Gateway"'), "WAN gateway") + "</span>" :
-      ppp ? '<span class="if-ed-pair">' + mode + '<a href="#" role="button" class="if-v6to-link if-wz-sum" id="if-wz-edit" title="' +
-        esc("PPPoE login" + (w.user ? " " + w.user : "") + ", MTU " + (w.mtu || ppp0Mtu()) + ": change the login, password or MTU") + '">' +
-        esc(w.user ? w.user : "set the login") + "</a></span>" : mode,
-      NONE, NONE, v6WanField(w) || NONE, NONE, NONE, ""], "", ' data-ed-row="wan"'));
-    var notes = v6WanNotes();
-    if (notes) rows.push('<tr class="if-ed-note"><td colspan="' + ED_COLS.length + '">' + notes + "</td></tr>");
-    rows.push(edRow([head("lan", "LAN", "main")].concat(netCells("lan", d.lan || {}, "lan"), [NONE, ""]), "", ' data-ed-row="lan"'));
-    (d.opt || []).forEach(function (o, k) {
-      var isNew = !o.id || !(state.data.topology.opt || []).some(function (x) { return x.id === o.id; });
-      var preset = ariaIn('<select class="tw-select if-in" data-preset-new="' + k + '"><option value="">' + (isNew ? "Internet only (IoT) — default" : "keep current rules") + "</option>" +
-        Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '"' + (o.__preset === p ? " selected" : "") + ">" + esc(PRESETS[p]) + "</option>"; }).join("") + "</select>", "Policy preset");
-      rows.push(edRow([head("opt", (o.id || "new").toUpperCase(), o.vlan != null ? "VLAN" : "", isNew ? ' <span class="if-new">new</span>' : "")]
-        .concat(netCells("opt." + k, o, "opt"), [preset, '<button type="button" class="btn btn-sm" data-rm-opt="' + k + '">Remove</button>']),
-        (isNew ? "is-new" : "") + (state.focusOpt === o ? " if-focus" : ""), ' data-opt-card="' + k + '"'));
-    });
-    (d.vpn || []).forEach(function (v) {
-      rows.push('<tr class="is-ro"><td data-label="Network">' + head("vpn", "VPN") + '</td><td data-label="Port"><span class="if-dev">' + esc(v.device) + "</span></td>" +
-        '<td colspan="' + (ED_COLS.length - 2) + '" class="if-sub">' + esc([v.name, v.address].filter(Boolean).join(" · ")) + " · managed on the WireGuard page</td></tr>");
-    });
-    box.innerHTML = '<table class="if-nic-table if-ed-table"><thead><tr>' + ED_COLS.map(function (c) { return "<th>" + esc(c) + "</th>"; }).join("") +
-      "</tr></thead><tbody>" + rows.join("") + "</tbody></table>";
+    var w = (state.data.topology || {}).wan || {}, P = ppp0(), pre = wzPreset(w.preset);
+    var inv = invOf(w.device);
+    var ip4 = inv ? ((inv.addresses || []).filter(function (a) { return a.family === "inet"; })[0] || {}).cidr : "";
+    var pend = changed("wan");
+    box.innerHTML = '<div class="card-head"><h2>In use now</h2></div><div class="if-conn-body">' +
+      '<div class="if-conn-main">' + roleChip("wan", "WAN") + " <strong>" + esc(pre && pre.id !== "custom" ? pre.label : w.mode === "pppoe" ? "PPPoE login" : w.mode === "static" ? "Fixed address" : "Automatic address (DHCP)") + "</strong></div>" +
+      "<p>" + esc(wanSummary(w)) + (ip4 ? " · public address " + code(ip4) : "") + "</p>" +
+      (w.mode === "pppoe" && P.message ? '<p class="if-sub">' + esc(P.message) + "</p>" : "") +
+      (pend ? '<div class="if-conn-pending"><strong>Waiting in your unsaved changes:</strong> ' + esc(wanSummary(state.draft.wan)) +
+        (toAdmin() ? ' <button type="button" class="btn btn-sm" data-net-revert="wan">Undo</button>' : "") + "</div>" : "") + "</div>";
+    if ($("#if-wz-body") && $("#if-wz-body").firstChild) wzRead();
+    wzEnsure(); wzRender();
+    var v = $("#if-conn-v6"), s = v6();
+    if (!v) return;
+    v.hidden = !(state.data.ipv6 && s.managed);
+    if (v.hidden) return;
+    v.innerHTML = '<div class="card-head"><h2>IPv6 from your ISP</h2></div><div class="if-conn-body">' +
+      (s.managed === "outside" ? "<p>IPv6 runs on your own hand-made setup, so TuxWall does not ask the ISP for a prefix itself. " + v6CardLink("See the IPv6 card at the top of the page.") + "</p>" :
+        field("Prefix size to ask the ISP for", v6WanField(curWan()), "if-f-mid",
+          "/60 gives 16 networks, /56 gives 256. Asking for a different size can get you a new prefix from the ISP. Applies with your other changes.") + v6WanNotes()) + "</div>";
   }
 
-  function setPath(k, val) {
-    var d = draft(), parts = k.split("."), o = d;
-    for (var i = 0; i < parts.length - 1; i++) {
-      if (parts[i] === "ipv6" && !o.ipv6) o.ipv6 = {};
-      o = o[/^\d+$/.test(parts[i]) ? +parts[i] : parts[i]]; if (!o) return;
-    }
-    var last = parts[parts.length - 1];
-    if (k === "wan.mode") { wanMode(d.wan, val); return; }
-    if (last === "vlan") { val = val === "" ? "" : (/^\d+$/.test(val) ? +val : val); }
-    if (last === "ipv6_pd_hint") val = +val;
-    o[last] = val;
-    if (parts[parts.length - 2] === "ipv6" && last === "mode") {
-      var net = d[parts[0]]; if (parts.length > 3) net = net[+parts[1]];
-      if (net) { net.ra = val !== "off"; if (val !== "off" && o.subnet_id == null) o.subnet_id = net === d.lan ? "0" : v6NextSid(); }
-    }
-    if (last === "parent" || last === "vlan") { if (o.parent && o.vlan) o.device = o.parent + "." + o.vlan; }
+  /* ------------------------------------------------------------ one change bar, one review, apply, confirm */
+  var STEP_ICON = { netplan: "1", ipv6: "2", kea: "3", radvd: "4", unbound: "5", ufw: "6", nat: "7", avahi: "8", suricata: "9", sqm: "10", honeypot: "11", record: "12" };
+  function renderChangeBar() {
+    var bar = $("#if-changebar");
+    if (!bar) return;
+    var items = changeList();
+    bar.hidden = !items.length;
+    markEdited();
+    if (!items.length) { bar.innerHTML = ""; return; }
+    bar.innerHTML = '<div class="if-cb-text"><strong>' + items.length + " unsaved change" + (items.length > 1 ? "s" : "") + "</strong>" +
+      '<span class="if-sub">' + esc(items.join(" · ")) + ". Nothing changes on the router until you apply.</span></div>" +
+      '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" id="if-discard">Discard all</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" id="if-review">Review changes</button>';
   }
-
-  function ip4(s) {
-    var m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(String(s || "").trim());
-    return m ? ((+m[1] << 24) >>> 0) + (+m[2] << 16) + (+m[3] << 8) + +m[4] : null;
+  // any edit makes a shown plan stale: drop it, so Apply always matches what is on screen
+  function touched() {
+    if (state.plan || state.planning) { state.plan = null; var b = $("#if-plan"); if (b) b.innerHTML = ""; }
+    renderChangeBar();
   }
-  function dropStalePool(prefix) {
-    var parts = prefix.split("."), n = draft()[parts[0]];
-    if (parts.length > 1) n = n[+parts[1]];
-    if (!n || !n.pool) return false;
-    var a = String(n.address || "").split("/"), base = ip4(a[0]), len = +a[1];
-    var pr = String(n.pool).split("-"), lo = ip4(pr[0]), hi = ip4(pr[1]);
-    if (base == null || !(len >= 0 && len <= 32) || lo == null || hi == null) return false;
-    var mask = len ? (0xffffffff << (32 - len)) >>> 0 : 0;
-    var net = (base & mask) >>> 0;
-    if (((lo & mask) >>> 0) === net && ((hi & mask) >>> 0) === net) return false;
-    n.pool = "";
-    return true;
-  }
-
   function planBody() {
     var body = {};
     if (draftDirty()) {
@@ -705,16 +966,13 @@
       var presets = {};
       (d.opt || []).forEach(function (o, k) {
         if (o.__preset) { if (!o.id) o.id = nextOptId(d, k); presets[o.id] = o.__preset; }
-        delete o.__preset;
+        delete o.__preset; delete o.__k;
         if (o.vlan === "" || o.vlan == null) { delete o.vlan; delete o.parent; }
         if (!o.dhcp) delete o.pool;
       });
       if (d.lan && !d.lan.dhcp) delete d.lan.pool;
       body.topology = d;
       body.presets = presets;
-    } else if (state.draft) {
-      body.presets = {};
-      (state.draft.opt || []).forEach(function (o) { if (o.__preset && o.id) body.presets[o.id] = o.__preset; });
     }
     if (peditCount()) body.policy = clone(state.pedits);
     return body;
@@ -724,26 +982,25 @@
     var n = 1; while (used["opt" + n]) n++;
     return "opt" + n;
   }
-
-  function review(target) {
+  function review() {
     if (state.planning) return;
     state.planning = true;
-    var box = $(target || "#if-plan");
+    var box = $("#if-plan");
     box.innerHTML = '<div class="card if-plan-card"><span class="muted">Rendering and validating every affected file…</span></div>';
+    box.scrollIntoView({ block: "start", behavior: "smooth" });
     postJSON("/api/interfaces/plan", planBody()).then(function (p) {
-      state.plan = p; state.planTarget = target || "#if-plan";
+      state.plan = p;
       renderPlan();
     }).catch(function (e) {
       box.innerHTML = '<div class="card if-plan-card"><p class="if-err">Plan failed: ' + esc(e.message) + "</p></div>";
     }).then(function () { state.planning = false; });
   }
-
   function renderPlan() {
     var p = state.plan;
-    ["#if-plan", "#if-plan-pm"].forEach(function (s) { if (s !== state.planTarget && $(s)) $(s).innerHTML = ""; });
-    var box = $(state.planTarget || "#if-plan");
-    if (!p || !box) return;
-    var h = ['<div class="card if-plan-card"><div class="card-head"><h2>Plan</h2><span class="if-plan-sum">' + esc(p.summary || "") + "</span></div>"];
+    var box = $("#if-plan");
+    if (!box) return;
+    if (!p) { box.innerHTML = ""; return; }
+    var h = ['<div class="card if-plan-card"><div class="card-head"><h2>Review changes</h2><span class="if-plan-sum">' + esc(p.summary || "") + "</span></div>"];
     if (p.ok === false) {
       h.push('<div class="if-plan-errs"><h3>Fix these first</h3><ul>' + (p.errors || [p.error]).map(function (e) { return "<li>" + esc(e) + "</li>"; }).join("") + "</ul></div>");
       box.innerHTML = h.join("") + "</div>";
@@ -781,7 +1038,6 @@
     h.push(applyBox(p));
     box.innerHTML = h.join("") + "</div>";
   }
-
   function applyBox(p) {
     // only when an admin switched Apply off on purpose ("apply_locked": "always", 3.4.2)
     if (p.apply_locked) {
@@ -792,14 +1048,17 @@
       '<label class="if-chk"><input type="checkbox" class="tw-check" id="if-after-reboot"> Write files only; take effect after a reboot</label>' +
       '<button type="button" class="btn btn-primary btn-sm" id="if-apply">Apply plan</button></div>';
   }
-
   function diffHTML(text) {
     return '<pre class="if-diff-pre">' + String(text || "").split("\n").map(function (l) {
       var c = l.slice(0, 3) === "+++" || l.slice(0, 3) === "---" ? "f" : l[0] === "+" ? "a" : l[0] === "-" ? "d" : l.slice(0, 2) === "@@" ? "h" : "";
       return c ? '<span class="dl-' + c + '">' + esc(l) + "</span>" : esc(l);
     }).join("\n") + "</pre>";
   }
-
+  function clearDraft() {
+    state.draft = null; state.draftBase = ""; state.base = null; state.pedits = {};
+    state.editing = {}; state.addOpen = false; state.plan = null; WZ.init = false;
+    var b = $("#if-plan"); if (b) b.innerHTML = "";
+  }
   function doApply() {
     var p = state.plan;
     if (!p || p.apply_locked) return;
@@ -813,12 +1072,12 @@
       if (r.__status === 423) { state.data.apply_locked = true; p.apply_locked = true; p.lock_message = r.error; setStatus(r.error || "Apply is switched off on this router.", true); renderPlan(); return; }
       if (!r.ok) { setStatus("Apply failed: " + (r.error || r.__status), true); if (btn) { btn.disabled = false; btn.textContent = "Apply plan"; } return; }
       state.pending = { id: r.id, after_reboot: r.after_reboot, until: r.confirm_within_s ? Date.now() + r.confirm_within_s * 1000 : 0 };
-      state.plan = null; state.draft = null; state.pedits = {};
-      renderPending(); renderPlan();
+      clearDraft();
+      render();
+      var pb = $("#if-pending"); if (pb) pb.scrollIntoView({ block: "center", behavior: "smooth" });
       setStatus(r.message || "Applied.");
     });
   }
-
   function renderPending() {
     var box = $("#if-pending");
     if (!box) return;
@@ -844,7 +1103,6 @@
       }, 1000);
     }
   }
-
   function pendingAction(kind) {
     var pd = state.pending; if (!pd) return;
     postJSON("/api/interfaces/" + kind, { id: pd.id }).then(function (r) {
@@ -854,180 +1112,7 @@
     });
   }
 
-  /* ------------------------------------------------------------ policy editing (phase 4) */
-  var CELL_CHOICES = { fwd: ["allow", "block", "established"], gw: ["allow", "dns_dhcp", "block"] };
-  function cellEditor(sel, cell, rn, cn) {
-    if (sel.r === "wan") return '<p class="if-sub if-pm-ro">Traffic from the internet is managed on the Firewall and Port forwarding pages.</p>';
-    var kind = sel.c === "gw" ? "gw" : "fwd";
-    var cur = (state.pedits[sel.r] || {})[sel.c] || cell.state;
-    var h = '<div class="if-pm-edit"><label class="if-f"><span>Set ' + esc(rn) + " → " + esc(cn) + "</span>" +
-      '<select class="tw-select if-in" id="if-cell-sel">' + CELL_CHOICES[kind].map(function (s) {
-        return '<option value="' + s + '"' + (s === cur ? " selected" : "") + ">" + esc(STATE_LABEL[s]) + "</option>";
-      }).join("") + (CELL_CHOICES[kind].indexOf(cur) < 0 ? '<option value="" selected>' + esc(STATE_LABEL[cur] || cur) + " (current)</option>" : "") + "</select></label>";
-    if ((state.pedits[sel.r] || {})[sel.c]) h += '<button type="button" class="btn btn-sm" id="if-cell-undo">Undo this cell</button>';
-    h += "</div>";
-    if (cell.source === "iptables") {
-      h += '<p class="if-warnline">This cell is opened by a raw iptables rule (<code>FORWARD -i/-o wg0 ACCEPT</code>) that bypasses ufw. ' +
-        "Changing it makes the plan replace those raw rules with tagged ufw rules; existing ufw deny rules for the VPN then take effect. Nothing changes until Apply.</p>";
-    }
-    if (kind === "fwd") h += '<p class="if-sub">“Return only” blocks new connections in this direction; replies to connections opened from the other side still pass (same as Block for ufw).</p>';
-    return h;
-  }
-
-  function renderPolicyBar() {
-    var bar = $("#if-pm-bar");
-    if (!bar || !state.policy) return;
-    var n = peditCount();
-    var nets = (state.policy.rows || []).filter(function (r) { return r.id !== "wan"; });
-    bar.innerHTML = '<button type="button" class="btn btn-sm" id="if-pm-toggle" aria-pressed="' + state.pmEdit + '">' + (state.pmEdit ? "Done editing" : "Edit policy") + "</button>" +
-      (state.pmEdit ? '<span class="if-pm-preset"><select class="tw-select if-in" id="if-pm-net" aria-label="Network">' + nets.map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + "</option>"; }).join("") +
-        '</select><select class="tw-select if-in" id="if-pm-preset" aria-label="Preset">' + Object.keys(PRESETS).map(function (p) { return '<option value="' + p + '">' + esc(PRESETS[p]) + "</option>"; }).join("") +
-        '</select><button type="button" class="btn btn-sm" id="if-pm-apply-preset">Use preset</button></span>' : "") +
-      '<span class="toolbar-spacer"></span>' + (n ? '<span class="if-sub">' + n + " edited cell" + (n > 1 ? "s" : "") + '</span><button type="button" class="btn btn-sm" id="if-pm-discard">Discard edits</button>' : "") +
-      '<button type="button" class="btn btn-primary btn-sm" id="if-pm-review">Review plan</button>';
-    $("#if-matrix").classList.toggle("editing", state.pmEdit);
-  }
-
-  function setCell(r, c, st) {
-    var cur = (((state.policy.cells || {})[r] || {})[c] || {}).state;
-    state.pedits[r] = state.pedits[r] || {};
-    if (!st || st === cur) delete state.pedits[r][c]; else state.pedits[r][c] = st;
-    if (!Object.keys(state.pedits[r]).length) delete state.pedits[r];
-  }
-  function usePreset(zid, preset) {
-    var p = PRESET_DEF[preset]; if (!p) return;
-    (state.policy.rows || []).forEach(function (z) {
-      if (z.id === zid) return;
-      if (z.id === "wan") { setCell(zid, "wan", p.wan); return; }
-      setCell(zid, z.id, p.out);
-      setCell(z.id, zid, z.role === "lan" ? p.in_lan : p["in"]);
-    });
-    setCell(zid, "gw", p.gw);
-  }
-
-
-
-  /* ------------------------------------------------------------ VLANs tab */
-  function ensureVlanUI() {
-    if ($("#if-vlan-tab")) return;
-    var first = $('.fw-subtab[data-if-pane="ports"]');
-    if (!first) return;
-    var b = document.createElement("button");
-    b.className = "fw-subtab"; b.type = "button"; b.id = "if-vlan-tab";
-    b.setAttribute("data-if-pane", "vlans"); b.setAttribute("role", "tab"); b.setAttribute("aria-selected", "false");
-    b.textContent = "VLANs";
-    first.parentNode.insertBefore(b, first.nextSibling);
-    var body = document.createElement("div");
-    body.setAttribute("data-if-body", "vlans"); body.hidden = true;
-    body.innerHTML = '<div class="tw-help-slot" data-help="interfaces/vlans"></div>' +
-      '<div class="card card-mt if-vl-card"><div class="card-head"><h2>VLANs</h2><span class="toolbar-spacer"></span>' +
-      '<button type="button" class="btn btn-sm" id="if-vl-aps">Re-check access points</button>' +
-      '<button type="button" class="btn btn-primary btn-sm" id="if-vl-add">Add VLAN</button></div>' +
-      '<div class="if-vl-apstat" id="if-vl-apstat" aria-live="polite"></div>' +
-      '<div class="if-vl-list" id="if-vl-list"><span class="muted">Loading VLANs…</span></div>' +
-      '<div class="if-vl-legacy" id="if-vl-legacy"></div></div>';
-    var ports = $('[data-if-body="ports"]');
-    ports.parentNode.insertBefore(body, ports.nextSibling);
-    if (window.twHelpNotes) window.twHelpNotes.hydrate(body);
-  }
-
-  function loadVlans(force, refreshAps) {
-    if (state.vlLoading) return;
-    if (!force && state.vlans && Date.now() - state.vlAt < 30000) return;
-    state.vlLoading = true;
-    getJSON("/api/interfaces/vlans" + (refreshAps ? "?refresh=1" : "")).then(function (d) {
-      state.vlans = d; state.vlAt = Date.now();
-      renderVlans();
-      var st = (d.aps || {}).status;
-      clearTimeout(state.vlTimer);
-      if ((st === "pending" || (d.aps || {}).refreshing) && state.vlPolls < 6) {
-        state.vlPolls++;
-        state.vlTimer = setTimeout(function () { loadVlans(true); }, 4000);
-      } else { state.vlPolls = 0; }
-    }).catch(function (e) {
-      var l = $("#if-vl-list"); if (l) l.innerHTML = '<p class="if-err">Could not load VLANs: ' + esc(e.message) + "</p>";
-    }).then(function () { state.vlLoading = false; });
-  }
-
-  function apStatus(d) {
-    var a = d.aps || {};
-    var when = a.at ? " · checked " + new Date(a.at * 1000).toLocaleTimeString() : "";
-    switch (a.status) {
-      case "ok":
-        return "WiFi: " + a.count + " access point" + (a.count === 1 ? "" : "s") + " via the OpenWrt plugin" + when +
-          (a.vlan_list ? "" : " · SSIDs are matched by their OpenWrt network name (the APs report no switch VLANs)") +
-          (a.error ? ' · <span class="if-warn">' + esc(a.error) + "</span>" : "") +
-          ((d.lan_ssids || []).length ? " · untagged on the LAN: " + d.lan_ssids.map(function (c) { return "<strong>" + esc(c.ssid) + "</strong>"; }).join(", ") : "");
-      case "pending": return '<span class="muted">Checking the access points…</span>';
-      case "absent": return '<span class="muted">OpenWrt plugin not installed: SSIDs per VLAN are not shown.</span>';
-      case "disabled": return '<span class="muted">OpenWrt plugin is disabled: SSIDs per VLAN are not shown.</span>';
-      case "unconfigured": return '<span class="muted">OpenWrt plugin has no access points configured.</span>';
-      default: return '<span class="if-warn">Access points could not be checked' + (a.error ? ": " + esc(a.error) : "") + "</span>" + when;
-    }
-  }
-
-  var PSHORT = { allow: "allow", block: "block", established: "return only", dns_dhcp: "DNS + DHCP", custom: "some ports" };
-  function vlanCard(v) {
-    var link = v.link || {};
-    var lk = !link.present ? '<span class="if-link down">missing</span>' : link.carrier ? '<span class="if-link up">up</span>' : '<span class="if-link down">' + esc(link.state || "down") + "</span>";
-    var rows = [];
-    var row = function (k, val) { rows.push('<div class="if-vl-k">' + esc(k) + '</div><div class="if-vl-v">' + val + "</div>"); };
-    row("Interface", "<code>" + esc(v.device) + "</code> on <code>" + esc(v.parent || "?") + "</code> · " + lk);
-    row("Subnet", v.subnet ? "<code>" + esc(v.subnet) + "</code> · gateway <code>" + esc(v.gateway) + "</code>" : '<span class="muted">no IPv4 address</span>');
-    row("DHCP", v.dhcp ? yesno(true) + " pool <code>" + esc((v.pools || []).join(", ") || "—") + "</code> · <strong>" + esc(v.leases) + "</strong> active lease" + (v.leases === 1 ? "" : "s") +
-      (v.reservations ? " · " + esc(v.reservations) + " reserved" : "") + (v.dhcp_listening === false ? ' <span class="if-warn">Kea not listening</span>' : "") : yesno(false));
-    var x6 = v.id ? v6net(v.id) : null;
-    if (x6) row("IPv6", '<span title="' + esc(v6Tip(x6)) + '">' + esc(x6.mode === "manual" ? "manual" : V6_LABEL[x6.mode] || x6.mode) + "</span>" +
-      ((x6.prefixes || []).length ? " " + x6.prefixes.map(function (p) { return "<code>" + esc(p) + "</code>"; }).join(" ") :
-        x6.mode === "pd" ? ' <span class="muted">no /64 yet</span>' : ""));
-    else row("IPv6 RA", v.ra ? yesno(true) + " " + (v.ra_prefixes || []).map(function (p) { return "<code>" + esc(p) + "</code>"; }).join(" ") : yesno(false));
-    var p = v.policy;
-    if (p) {
-      var chips = p.out.map(function (c) {
-        return '<span class="if-vl-pc st-' + esc(c.state) + '" title="' + esc(v.name + " → " + c.name + ": " + (STATE_LABEL[c.state] || c.state) + (c.source === "iptables" ? " (raw iptables rule)" : "") + (c.exceptions && c.dst !== "gw" ? "; " + c.exceptions + " narrower rule(s) checked first" : "")) + '">→ ' +
-          esc(c.dst === "gw" ? "Gateway" : c.dst === "wan" ? "Internet" : c.name) + " " + esc(PSHORT[c.state] || c.state) + (c.exceptions && c.dst !== "gw" ? " +" + c.exceptions : "") + "</span>";
-      }).concat(p["in"].filter(function (c) { return c.src !== "wan"; }).map(function (c) {
-        return '<span class="if-vl-pc in st-' + esc(c.state) + '" title="' + esc(c.name + " → " + v.name + ": " + (STATE_LABEL[c.state] || c.state)) + '">← ' + esc(c.name) + " " + esc(PSHORT[c.state] || c.state) + "</span>";
-      }));
-      row("Policy", '<div><strong>' + esc(p.preset.label) + '</strong> <button type="button" class="btn btn-sm if-vl-mx" data-vl-mx="' + esc(v.id) + '">Matrix</button></div><div class="if-vl-pcs">' + chips.join("") + "</div>" +
-        ((p.legacy || []).length ? '<div class="if-sub">' + p.legacy.length + " polic" + (p.legacy.length === 1 ? "y" : "ies") + " from the old VLANs page (shown in the matrix cells)</div>" : ""));
-    } else {
-      row("Policy", '<span class="muted">not in the policy matrix (not in the interface record)</span>');
-    }
-    var aps = v.aps || [];
-    var ast = ((state.vlans || {}).aps || {}).status;
-    row("WiFi", aps.length ? aps.map(function (c) {
-      return '<span class="if-vl-ssid"><strong>' + esc(c.ssid) + "</strong> on " + esc(c.aps.join(", ")) + ' <span class="if-sub">' + esc(c.clients) + " client" + (c.clients === 1 ? "" : "s") + " · network " + esc(c.network) + (c.match === "name" ? " (matched by name)" : "") + "</span></span>";
-    }).join("") : '<span class="muted">' + (ast === "ok" ? "no SSID carries this VLAN" : ast === "pending" ? "checking…" : "unknown") + "</span>");
-    var acts = v.managed
-      ? '<button type="button" class="btn btn-sm" data-vl-edit="' + esc(v.id) + '">Edit</button><button type="button" class="btn btn-sm btn-danger" data-vl-rm="' + esc(v.id) + '">Remove</button>'
-      : '<button type="button" class="btn btn-sm" data-vl-adopt="' + esc(v.device) + '">Add to record</button>';
-    return '<div class="if-vl-item' + (v.managed ? "" : " unmanaged") + '" data-vl="' + esc(v.device) + '"><div class="if-vl-head">' +
-      '<span class="if-chip if-role-opt">VLAN ' + esc(v.vlan) + '</span> <strong class="if-vl-name">' + esc(v.name) + "</strong>" +
-      (v.id ? ' <span class="if-sub">' + esc(String(v.id).toUpperCase()) + "</span>" : ' <span class="if-warn">not in interfaces.json</span>') +
-      '<span class="toolbar-spacer"></span>' + acts + '</div><div class="if-vl-grid">' + rows.join("") + "</div></div>";
-  }
-
-  function renderVlans() {
-    var d = state.vlans, list = $("#if-vl-list");
-    if (!d || !list) return;
-    var apEl = $("#if-vl-apstat"), apSt = (d.aps || {}).status;
-    apEl.innerHTML = apStatus(d);
-    apEl.dataset.state = ["ok", "pending", "absent", "disabled", "unconfigured"].indexOf(apSt) >= 0 ? apSt : "error";
-    list.innerHTML = (d.vlans || []).length ? d.vlans.map(vlanCard).join("") :
-      '<p class="muted">No VLANs yet. Use Add VLAN to tag a new network on a port.</p>';
-    var lp = d.legacy_policies || [];
-    $("#if-vl-legacy").innerHTML = lp.length
-      ? '<p class="bl-note">Inter-VLAN rules from the former VLANs page (<code>/etc/tuxwall/vlans.json</code>); the matrix cells show them too. ' +
-        "Remove deletes the ufw rule and the entry; new rules: the policy matrix or Firewall.</p>" +
-        '<ul class="if-list if-vl-legacy-list">' + lp.map(function (x) {
-          return "<li><code>" + esc(x.rule || x.src + " → " + x.dst) + "</code>" +
-            (x.cell ? " → matrix cell " + esc(x.cell[0]) + "→" + esc(x.cell[1]) : ' <span class="if-warn">(no matching networks)</span>') +
-            (x.id ? ' <button type="button" class="btn btn-sm btn-danger" data-vl-legacy-rm="' + esc(x.id) + '" data-rule="' + esc(x.rule || "") + '">Remove</button>' : "") + "</li>";
-        }).join("") + "</ul>"
-      : '<p class="bl-note">No inter-VLAN rules from the former VLANs page; the matrix on the Policy tab shows the effective rules.</p>';
-  }
-
+  /* ------------------------------------------------------------ network actions */
   function showPane(pane) {
     var tab = $('.fw-subtab[data-if-pane="' + pane + '"]');
     if (tab && !tab.classList.contains("active")) tab.click();
@@ -1039,46 +1124,23 @@
     var n = 0, t = setInterval(function () { if (state.data) { clearInterval(t); fn(); } else if (++n > 200) clearInterval(t); }, 150);
     load(true);
   }
-  function focusOptCard(k, field) {
-    var card = $('[data-opt-card="' + k + '"]');
-    if (!card) return;
-    card.scrollIntoView({ block: "center", behavior: "smooth" });
-    var el = $('[data-k="opt.' + k + "." + (field || "name") + '"]', card) || $("input, select", card);
-    if (el) el.focus({ preventScroll: true });
+  function openNet(o) {
+    draft().opt.push(o);
+    state.editing[netKey(o)] = true;
+    state.focusKey = netKey(o);
+    state.addOpen = false;
+    showPane("networks"); renderNets(); touched();
   }
-  function optIndex(id) {
-    var opts = draft().opt || [];
-    for (var k = 0; k < opts.length; k++) if (opts[k].id === id) return k;
-    return -1;
+  function addNet(dev) {
+    withData(function () {
+      var free = freePorts();
+      openNet(newOpt({ name: "", device: dev || (free[0] ? free[0].device : ""), address: "", dhcp: true, ra: false }));
+    });
   }
   function vlanAdd(meta) {
     withData(function () {
       var d = draft();
-      var o = meta || newOpt({ name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false });
-      d.opt.push(o);
-      state.focusOpt = o;
-      showPane("edit"); renderEdit();
-      focusOptCard(d.opt.length - 1, meta ? "name" : "vlan");
-    });
-  }
-  function vlanEdit(id) {
-    withData(function () {
-      var k = optIndex(id);
-      if (k < 0) { setStatus("That VLAN is not in the editor's record; refresh the page.", true); return; }
-      state.focusOpt = draft().opt[k];
-      showPane("edit"); renderEdit(); focusOptCard(k, "name");
-    });
-  }
-  function vlanRemove(id) {
-    withData(function () {
-      var k = optIndex(id);
-      if (k < 0) return;
-      var o = draft().opt.splice(k, 1)[0];
-      state.focusOpt = null;
-      showPane("edit"); renderEdit();
-      setStatus("Removed " + (o.name || o.id) + " (VLAN " + o.vlan + ") from the draft. Review the plan below; nothing changes until Apply.");
-      review("#if-plan");
-      var pl = $("#if-plan"); if (pl) pl.scrollIntoView({ block: "start", behavior: "smooth" });
+      openNet(meta ? newOpt(meta) : newOpt({ name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false }));
     });
   }
   function vlanAdopt(dev) {
@@ -1086,6 +1148,35 @@
     if (!v) return;
     vlanAdd({ name: v.name !== dev ? v.name : "", vlan: +v.vlan || v.vlan, parent: v.parent, device: dev, address: v.address, dhcp: false, ra: false });
   }
+  function removeNet(key) {
+    var dn = draftNet(key);
+    if (!dn || dn.i == null) return;
+    state.draft.opt.splice(dn.i, 1);
+    delete state.editing[key];
+    renderNets(); touched();
+  }
+  function keepNet(key) {
+    var bo = baseNet(key);
+    if (!bo || draftNet(key)) return;
+    var at = 0;
+    state.base.opt.some(function (o) { if (o.id === key) return true; if (draftNet(o.id)) at++; return false; });
+    state.draft.opt.splice(at, 0, clone(bo));
+    renderNets(); touched();
+  }
+  function revertNet(key) {
+    var bo = baseNet(key), dn = draftNet(key);
+    if (!bo || !dn) return;
+    if (key === "wan") { state.draft.wan = clone(bo); WZ.init = false; renderConn(); }
+    else if (key === "lan") state.draft.lan = clone(bo);
+    else state.draft.opt[dn.i] = clone(bo);
+    renderNets(); touched();
+  }
+  function showRules(key) {
+    showPane("policy");
+    state.sel = { r: key, c: key === "wan" ? "gw" : "wan" }; showCell(state.sel);
+    var c0 = $('.if-mx-cell[data-r="' + key + '"]'); if (c0) c0.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+  function flash(el) { el.classList.add("if-flash"); setTimeout(function () { el.classList.remove("if-flash"); }, 1400); }
 
   // Rules made on the former VLANs page (vlans.json __policies__): removable here
   function legacyRemove(btn) {
@@ -1102,14 +1193,20 @@
         });
       });
   }
-  window.twIfVlanAdd = function () { if (window.twGo) window.twGo("interfaces", "vlans").then(function () { vlanAdd(); }); };
+  window.twIfVlanAdd = function () { if (window.twGo) window.twGo("interfaces", "networks").then(function () { vlanAdd(); }); };
 
+  /* ------------------------------------------------------------ loading */
   function setStatus(msg, err) {
     var s = $("#if-status");
     s.textContent = msg || "";
     s.classList.toggle("err", !!err);
   }
-
+  function render() {
+    if (!state.data) return;
+    renderStats(); renderV6Card(); renderPending();
+    renderNets(); renderAttn(); renderConn(); renderServices();
+    renderPolicy(); renderPolicyBar(); renderPlan(); renderChangeBar();
+  }
   function load(force) {
     if (state.loading) return;
     if (!force && state.data && Date.now() - state.at < 30000) return;
@@ -1124,17 +1221,31 @@
       .catch(function (e) { setStatus("Could not load interfaces: " + e.message, true); })
       .then(function () { state.loading = false; });
   }
+  function loadVlans(force, refreshAps) {
+    if (state.vlLoading) return;
+    if (!force && state.vlans && Date.now() - state.vlAt < 30000) return;
+    state.vlLoading = true;
+    getJSON("/api/interfaces/vlans" + (refreshAps ? "?refresh=1" : "")).then(function (d) {
+      state.vlans = d; state.vlAt = Date.now();
+      if (state.data) { renderNets(); renderAttn(); }
+      var st = (d.aps || {}).status;
+      clearTimeout(state.vlTimer);
+      if ((st === "pending" || (d.aps || {}).refreshing) && state.vlPolls < 6) {
+        state.vlPolls++;
+        state.vlTimer = setTimeout(function () { loadVlans(true); }, 4000);
+      } else { state.vlPolls = 0; }
+    }).catch(function (e) {
+      setStatus("Could not load VLANs and access points: " + e.message, true);
+    }).then(function () { state.vlLoading = false; });
+  }
+  function refresh() {
+    var go = function () { clearDraft(); load(true); loadVlans(true); };
+    if (!changeList().length) { go(); return; }
+    Promise.resolve(window.twConfirm("Refresh and discard your unsaved changes?")).then(function (ok) { if (ok) go(); });
+  }
 
   /* ------------------------------------------------------------ IPv6 take-over wizard (3.5.3) */
   var TO = { res: null, job: null, id: "", poll: 0, tick: 0, busy: false };
-  function toAdmin() { var a = window.twAgent; return !(a && a.isAdmin) || a.isAdmin(); }
-  function toActions() {
-    var s = v6();
-    if (!state.data || !state.data.ipv6 || !toAdmin()) return "";
-    if (s.managed === "outside") return '<a href="#" role="button" class="if-v6to-link" id="if-v6to-open" title="IPv6 is managed outside TuxWall: move this hand-made setup to TuxWall (preview first; nothing changes until you apply)">Take over…</a>';
-    if (s.takeover && s.takeover.available) return '<a href="#" role="button" class="if-v6to-link" id="if-v6to-undo" title="Restore the IPv6 setup from before the take-over (its backup)">Undo take-over</a>';
-    return "";
-  }
   function toModal() {
     var m = $("#if-v6to-modal");
     if (m) return m;
@@ -1142,7 +1253,7 @@
     m.className = "modal"; m.id = "if-v6to-modal"; m.hidden = true;
     m.innerHTML = '<div class="modal-box modal-m" role="dialog" aria-modal="true" aria-labelledby="if-v6to-title">' +
       '<button type="button" class="modal-close" id="if-v6to-close" aria-label="Close">&times;</button>' +
-      '<h3 id="if-v6to-title">Take over IPv6 prefix delegation</h3>' +
+      '<h3 id="if-v6to-title">Take over IPv6 from your own setup</h3>' +
       '<div class="modal-body if-v6to" id="if-v6to-body" aria-live="polite"></div><div class="modal-actions" id="if-v6to-actions"></div></div>';
     view.appendChild(m);
     return m;
@@ -1300,16 +1411,37 @@
     });
   }
 
+  /* ------------------------------------------------------------ tab icons */
+  // Sub-tab glyphs in the shared 24px / 1.8 stroke style (dashboard.js SUBTAB_ICONS covers the other views)
+  var TAB_ICONS = {
+    networks: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7.5 15.5v-4h2v-2h5v2h2v4z"/>',
+    connection: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.8 2.6 15.2 0 18M12 3c-2.6 2.8-2.6 15.2 0 18"/>',
+    policy: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/>',
+    diagnostics: '<path d="M3 12h4l3-8 4 16 3-8h4"/>'
+  };
+  function tabIcons() {
+    var strip = $("#if-subtabs");
+    if (!strip) return;
+    var added = false;
+    $$(".fw-subtab[data-if-pane]", strip).forEach(function (t) {
+      t.setAttribute("role", "tab");
+      t.setAttribute("aria-selected", t.classList.contains("active") ? "true" : "false");
+      var body = TAB_ICONS[t.getAttribute("data-if-pane")];
+      if (!body || t.querySelector(".tab-ic")) return;
+      var i = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      i.setAttribute("class", "tab-ic"); i.setAttribute("viewBox", "0 0 24 24"); i.setAttribute("aria-hidden", "true");
+      i.setAttribute("fill", "none"); i.setAttribute("stroke", "currentColor");
+      i.innerHTML = body;
+      t.insertBefore(i, t.firstChild);
+      added = true;
+    });
+    // tabs got wider: let the shared strip re-measure its sliding pill
+    if (added) strip.dispatchEvent(new Event("scroll"));
+  }
+
   /* ------------------------------------------------------------ events */
   view.addEventListener("click", function (e) {
     if (e.target.id === "if-v6to-modal") { toClose(); return; }
-    if (e.target.id === "if-wz-modal") { wzClose(); return; }
-    var wb = e.target.closest("#if-wz-open, #if-wz-edit, #if-wz-close, #if-wz-cancel, #if-wz-test, #if-wz-use");
-    if (wb) {
-      e.preventDefault();
-      ({ "if-wz-open": wzOpen, "if-wz-edit": wzOpen, "if-wz-close": wzClose, "if-wz-cancel": wzClose, "if-wz-test": wzTest, "if-wz-use": wzUse })[wb.id]();
-      return;
-    }
     var tb = e.target.closest("#if-v6to-open, #if-v6to-undo, #if-v6to-close, #if-v6to-cancel, #if-v6to-apply, #if-v6to-confirm, #if-v6to-rollback, #if-v6to-recheck");
     if (tb) {
       e.preventDefault();
@@ -1325,73 +1457,117 @@
         t.setAttribute("aria-selected", on ? "true" : "false");
       });
       $$("[data-if-body]").forEach(function (p) { p.hidden = p.dataset.ifBody !== tab.dataset.ifPane; });
-      if (tab.dataset.ifPane === "vlans") loadVlans(false);
+      if (tab.dataset.ifPane === "networks") loadVlans(false);
       return;
     }
     var cell = e.target.closest(".if-mx-cell");
     if (cell) { state.sel = { r: cell.dataset.r, c: cell.dataset.c }; showCell(state.sel); return; }
-    if (e.target.closest("#if-refresh")) { state.draft = null; load(true); if (state.vlans) loadVlans(true); return; }
+    if (e.target.closest("#if-refresh")) { refresh(); return; }
+    if (e.target.closest("[data-v6-card]")) {
+      e.preventDefault();
+      var vc = $("#if-v6card");
+      if (vc && !vc.hidden) { vc.scrollIntoView({ block: "center", behavior: "smooth" }); flash(vc); }
+      return;
+    }
     var t = e.target.closest("button");
     if (!t) return;
-    var d, inv, used, free;
     switch (t.id) {
-      case "if-add-opt":
-        d = draft(); used = {};
-        [d.wan, d.lan].concat(d.opt).forEach(function (n) { if (n && n.device) used[n.device] = 1; });
-        inv = (state.data.inventory || []).filter(function (i) { return i.kind === "ethernet" && !used[i.device]; });
-        free = inv[0] ? inv[0].device : "";
-        d.opt.push(newOpt({ name: "", device: free, address: "", dhcp: true, ra: false }));
-        renderEdit(); return;
-      case "if-add-vlan":
-        d = draft();
-        d.opt.push(newOpt({ name: "", vlan: "", parent: (d.lan || {}).device || "", address: "", dhcp: true, ra: false }));
-        renderEdit(); return;
-      case "if-vl-add": vlanAdd(); return;
+      case "if-add-net": state.addOpen = true; renderAdd(); return;
+      case "if-add-cancel": state.addOpen = false; renderAdd(); return;
+      case "if-add-opt": addNet(""); return;
+      case "if-add-vlan": vlanAdd(); return;
       case "if-vl-aps": state.vlPolls = 0; loadVlans(true, true); return;
-      case "if-reset": state.draft = null; state.plan = null; state.focusOpt = null; renderEdit(); renderPlan(); $("#if-plan").innerHTML = ""; return;
-      case "if-review": review("#if-plan"); return;
+      case "if-discard": clearDraft(); render(); setStatus("Unsaved changes discarded."); return;
+      case "if-review": review(); return;
       case "if-apply": doApply(); return;
       case "if-confirm": pendingAction("confirm"); return;
       case "if-rollback": pendingAction("rollback"); return;
-      case "if-pm-toggle": state.pmEdit = !state.pmEdit; renderPolicyBar(); showCell(state.sel); return;
-      case "if-pm-apply-preset": usePreset($("#if-pm-net").value, $("#if-pm-preset").value); renderPolicy(); renderPolicyBar(); return;
-      case "if-pm-discard": state.pedits = {}; renderPolicy(); renderPolicyBar(); return;
-      case "if-pm-review": review("#if-plan-pm"); return;
-      case "if-cell-undo": if (state.sel) { setCell(state.sel.r, state.sel.c, ""); renderPolicy(); renderPolicyBar(); } return;
+      case "if-wz-test": wzTest(); return;
+      case "if-wz-use": wzUse(); return;
+      case "if-wz-reset": wzEnsure(true); wzRender(); return;
+      case "if-pm-toggle": state.pmEdit = !state.pmEdit; renderPolicy(); renderPolicyBar(); return;
+      case "if-pm-apply-preset": usePreset($("#if-pm-net").value, $("#if-pm-preset").value); policyChanged(); return;
+      case "if-cell-undo": if (state.sel) { setCell(state.sel.r, state.sel.c, ""); policyChanged(); } return;
     }
-    if (t.hasAttribute("data-rm-opt")) { draft().opt.splice(+t.getAttribute("data-rm-opt"), 1); renderEdit(); return; }
-    if (t.hasAttribute("data-vl-edit")) { vlanEdit(t.getAttribute("data-vl-edit")); return; }
-    if (t.hasAttribute("data-vl-rm")) { vlanRemove(t.getAttribute("data-vl-rm")); return; }
-    if (t.hasAttribute("data-vl-adopt")) { vlanAdopt(t.getAttribute("data-vl-adopt")); return; }
+    var a = function (n) { return t.getAttribute(n); };
+    if (t.hasAttribute("data-net-edit")) { var k = a("data-net-edit"); withData(function () { draft(); state.editing[k] = true; state.focusKey = k; renderNets(); }); return; }
+    if (t.hasAttribute("data-net-done")) { delete state.editing[a("data-net-done")]; renderNets(); return; }
+    if (t.hasAttribute("data-net-rm")) { removeNet(a("data-net-rm")); return; }
+    if (t.hasAttribute("data-net-undo")) { keepNet(a("data-net-undo")); return; }
+    if (t.hasAttribute("data-net-revert")) { revertNet(a("data-net-revert")); return; }
+    if (t.hasAttribute("data-net-rules")) { showRules(a("data-net-rules")); return; }
+    if (t.hasAttribute("data-go-pane")) { showPane(a("data-go-pane")); return; }
+    if (t.hasAttribute("data-go-view")) { if (window.twGo) window.twGo(a("data-go-view")); return; }
+    if (t.hasAttribute("data-free-use")) { addNet(a("data-free-use")); return; }
+    if (t.hasAttribute("data-vl-adopt")) { vlanAdopt(a("data-vl-adopt")); return; }
     if (t.hasAttribute("data-vl-legacy-rm")) { legacyRemove(t); return; }
-    if (t.hasAttribute("data-vl-mx")) {
-      var zid = t.getAttribute("data-vl-mx");
-      showPane("policy"); state.sel = { r: zid, c: "wan" }; showCell(state.sel);
-      var c0 = $('.if-mx-cell[data-r="' + zid + '"]'); if (c0) c0.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
   });
 
   function onField(e) {
     var el = e.target;
     if (el.id === "if-v6to-hint" || (el.classList && el.classList.contains("if-v6to-net"))) { toPreview(); return; }
-    if (el.id && el.id.indexOf("if-wz-") === 0) { if (e.type === "change") wzField(el); return; }
-    if (el.id === "if-cell-sel" && state.sel) {
-      setCell(state.sel.r, state.sel.c, el.value); renderPolicy(); renderPolicyBar(); return;
-    }
+    if (el.name === "if-wz-preset" || (el.id && el.id.indexOf("if-wz-") === 0)) { if (e.type === "change") wzField(el); return; }
+    if (el.id === "if-cell-sel" && state.sel) { setCell(state.sel.r, state.sel.c, el.value); policyChanged(); return; }
     if (el.hasAttribute && el.hasAttribute("data-preset-new")) {
-      draft().opt[+el.getAttribute("data-preset-new")].__preset = el.value || undefined; return;
+      var dn = draftNet(el.getAttribute("data-preset-new"));
+      if (dn) { if (el.value) dn.o.__preset = el.value; else delete dn.o.__preset; }
+      touched(); return;
     }
     var k = el.getAttribute && el.getAttribute("data-k");
     if (!k) return;
     setPath(k, el.type === "checkbox" ? el.checked : el.value.trim());
-    if (e.type === "change" && /\.address$/.test(k) && dropStalePool(k.replace(/\.address$/, ""))) { renderEdit(); return; }
-    if (e.type === "change" && (el.type === "checkbox" || el.tagName === "SELECT")) renderEdit();
+    touched();
+    // text fields never re-render the cards (a re-render on blur would swallow the click that caused it)
+    if (e.type === "change" && /\.address$/.test(k)) {
+      var pre = k.replace(/\.address$/, "");
+      if (dropStalePool(pre)) {
+        var pi = $('[data-k="' + pre + '.pool"]'); if (pi) pi.value = "";
+        setStatus("The DHCP range no longer fit the new address, so it was cleared: TuxWall picks one, or enter your own.");
+      }
+      return;
+    }
+    if (e.type === "change" && (el.type === "checkbox" || el.tagName === "SELECT") && k !== "wan.ipv6_pd_hint") renderNets();
   }
-  view.addEventListener("input", function (e) { if (e.target.type !== "checkbox" && e.target.tagName !== "SELECT") onField(e); });
+  function setPath(k, val) {
+    var d = draft(), parts = k.split("."), o = d;
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (parts[i] === "ipv6" && !o.ipv6) o.ipv6 = {};
+      o = o[/^\d+$/.test(parts[i]) ? +parts[i] : parts[i]]; if (!o) return;
+    }
+    var last = parts[parts.length - 1];
+    if (last === "vlan") { val = val === "" ? "" : (/^\d+$/.test(val) ? +val : val); }
+    if (last === "ipv6_pd_hint") val = +val;
+    o[last] = val;
+    if (parts[parts.length - 2] === "ipv6" && last === "mode") {
+      var net = d[parts[0]]; if (parts.length > 3) net = net[+parts[1]];
+      if (net) { net.ra = val !== "off"; if (val !== "off" && o.subnet_id == null) o.subnet_id = net === d.lan ? "0" : v6NextSid(); }
+    }
+    if (last === "parent" || last === "vlan") { if (o.parent && o.vlan) o.device = o.parent + "." + o.vlan; }
+  }
+  function ip4(s) {
+    var m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(String(s || "").trim());
+    return m ? ((+m[1] << 24) >>> 0) + (+m[2] << 16) + (+m[3] << 8) + +m[4] : null;
+  }
+  function dropStalePool(prefix) {
+    var parts = prefix.split("."), n = draft()[parts[0]];
+    if (parts.length > 1) n = n[+parts[1]];
+    if (!n || !n.pool) return false;
+    var a = String(n.address || "").split("/"), base = ip4(a[0]), len = +a[1];
+    var pr = String(n.pool).split("-"), lo = ip4(pr[0]), hi = ip4(pr[1]);
+    if (base == null || !(len >= 0 && len <= 32) || lo == null || hi == null) return false;
+    var mask = len ? (0xffffffff << (32 - len)) >>> 0 : 0;
+    var net = (base & mask) >>> 0;
+    if (((lo & mask) >>> 0) === net && ((hi & mask) >>> 0) === net) return false;
+    n.pool = "";
+    return true;
+  }
+  view.addEventListener("input", function (e) { if (e.target.type !== "checkbox" && e.target.type !== "radio" && e.target.tagName !== "SELECT") onField(e); });
   view.addEventListener("change", onField);
   view.addEventListener("toggle", function (e) {
     var det = e.target;
-    if (!det.classList || !det.classList.contains("if-diff") || !det.open || !state.plan) return;
+    if (!det.classList) return;
+    if (det.classList.contains("if-adv")) { state.advOpen[det.getAttribute("data-adv")] = det.open; return; }
+    if (!det.classList.contains("if-diff") || !det.open || !state.plan) return;
     var f = (state.plan.files || [])[+det.getAttribute("data-diff")];
     var b = det.querySelector(".if-diff-body");
     if (f && b && !b.firstChild) b.innerHTML = diffHTML((state.plan.diffs || {})[f.path]);
@@ -1399,7 +1575,6 @@
 
   view.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && $("#if-v6to-modal") && !$("#if-v6to-modal").hidden) { toClose(); return; }
-    if (e.key === "Escape" && $("#if-wz-modal") && !$("#if-wz-modal").hidden) { wzClose(); return; }
     var cell = e.target.closest && e.target.closest(".if-mx-cell");
     if (!cell || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();
@@ -1408,10 +1583,10 @@
 
   function onShow() {
     load(false);
-    var vb = $('[data-if-body="vlans"]');
-    if (vb && !vb.hidden) loadVlans(false);
+    var nb = $('[data-if-body="networks"]');
+    if (nb && !nb.hidden) loadVlans(false);
   }
-  ensureEditUI();
+  tabIcons();
   new MutationObserver(function () { if (!view.hidden) onShow(); })
     .observe(view, { attributes: true, attributeFilter: ["hidden"] });
   if (!view.hidden) onShow();

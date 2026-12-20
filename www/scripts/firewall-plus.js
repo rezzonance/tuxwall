@@ -784,7 +784,7 @@
     var btns = "";
     if (plan.op && plan.op !== "template") btns += '<button type="button" class="btn btn-sm btn-primary" data-s2="fix" data-list="s" data-idx="' + i + '">Preview</button>';
     if (plan.op === "template") btns += '<button type="button" class="btn btn-sm" data-s2="tpl" data-idx="' + i + '">Show rules</button>';
-    if (s.href) btns += '<button type="button" class="btn btn-sm" data-s2="link" data-href="' + esc(s.href) + '">' + (s.href === "#interfaces" ? "Policy matrix" : "Open") + "</button>";
+    if (s.href) btns += '<button type="button" class="btn btn-sm" data-s2="link" data-href="' + esc(s.href) + '">' + (s.href === "#interfaces" ? "Access rules" : "Open") + "</button>";
     if (s.explain) btns += '<button type="button" class="btn btn-sm" data-s2="explain" data-target="' + esc(s.explain) + '">Explain</button>';
     return '<div class="fwp-f fwp-s fwp-k-' + esc(s.kind) + '"><div class="fwp-f-head"><span class="fwp-kind">' + esc(s.kind) + "</span>" +
       '<span class="fwp-f-title">' + esc(s.title) + "</span>" + st + "</div>" +
