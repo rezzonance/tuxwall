@@ -14,7 +14,9 @@ clock and sleep):
   wan:link is open; the timer restarts when the cause changes; never when disabled/listening;
 - port forwards / DMZ: a restore without a WAN starts the waiting loop, which
   restores once a WAN is found (and only then); with a WAN no loop runs;
-- the hook routable.d/50-tuxwall-wan-changed touches the stamp (and skips lo/wg/...).
+- the hook routable.d/50-tuxwall-wan-changed touches the stamp (and skips lo/wg/...);
+- 3.6.3: a boot before the trap service (tuxwall-trap) is up fails closed (bound sockets
+  closed, the ports' ufw rules removed) and waits for the trap service.
 """
 import os
 import shutil
@@ -282,6 +284,13 @@ def t_honeypot_down(A):
         d = G._honeypot_down(t1 + G.HONEY_DOWN_ALERT + 60)
         check(d and "no trap port bound" in d, "fault without an error string: 'no trap port bound'")
         with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(last_fail="trap service unavailable: tuxwall-trap is not running (no control socket)")
+        d = G._honeypot_down(t1 + G.HONEY_DOWN_ALERT + 61)
+        check(d and "trap service unavailable: tuxwall-trap is not running" in d,
+              "3.6.3: waiting for the trap service: honeypot:down names it (%r)" % d)
+        with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(last_fail=None)
+        with D.HONEY_APPLY_LOCK:
             D.HONEY_STATE.update(listening=True)
         check(G._honeypot_down(t1 + 9000) is None and G._HONEY_DOWN["since"] is None, "listening: no incident, timer reset")
         with D.HONEY_APPLY_LOCK:
@@ -426,9 +435,67 @@ def t_wait_causes(A, real_apply):
             D.HONEY_STATE.update(listening=False, error=None, waiting_since=None, waiter=None, last_fail=None, wait_causes=[])
     js = open(os.path.join(ROOT, "www", "scripts", "dashboard.js")).read()
     body = js[js.index("function honeyWaitText"):js.index("function decHoneyState")]
-    check(all('case "%s"' % k in body for k in ("port", "ports", "other")) and "for a WAN address" in body,
+    check(all('case "%s"' % k in body for k in ("port", "ports", "other", "trap")) and "for a WAN address" in body,
           "dashboard words the wait by st.waiting_for (WAN address as the default)")
     check(js.count("honeyWaitText(st)") == 3, "both the status tile and the card hint use it (+ the definition)")
+
+
+def t_boot_no_trap_service(A, real_apply, tmp):
+    """3.6.3: the dashboard starts before tuxwall-trap is up (or the service is broken). The
+    start fails closed - the sockets it bound are closed, the ufw rules for the ports go, no
+    exception - and ends in the waiting state, waiting for the trap service (not the WAN)."""
+    import socket
+    D = A._dec
+    T = D._trapctl
+    saved = (D.apply_honeypot, D._honey_load_conf, D.threading.Thread, D._honey_wan_ip, D._honey_wan6,
+             D._honey_bind, D._honey_ufw_deny, D._honey_ufw_allow, T.TRAP_SOCK, T.TRAP_UID)
+    socks, denies, allows = [], [], []
+
+    def fake_bind(port, family, addr):         # a real listening socket, on loopback
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        socks.append(s)
+        return s
+
+    class T0:                                 # the waiting thread is not started here
+        def __init__(self, target=None, name=None, daemon=None):
+            pass
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return False
+    try:
+        D.apply_honeypot = real_apply
+        D._honey_load_conf = lambda: {"enabled": True, "ports": [23, 2323], "auto_ban": False}
+        D._honey_wan_ip, D._honey_wan6, D._honey_bind = (lambda: "203.0.113.5"), (lambda: None), fake_bind
+        D._honey_ufw_deny, D._honey_ufw_allow = denies.append, allows.append
+        T.TRAP_SOCK, T.TRAP_UID = os.path.join(tmp, "no-trap", "control.sock"), os.getuid()
+        D.threading.Thread = T0
+        with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(listening=False, error=None, waiting_since=None, waiter=None, log=[],
+                                 last_fail=None, wait_causes=[], fw_closed=False, trap=None)
+        D.start_honeypot_at_boot()
+        st = D.build_honeypot()["state"]
+        check(st.get("waiting_for") == "trap" and st.get("waiting_for_wan") and st.get("error") is None
+              and not st.get("listening"), "boot without the trap service: waiting for it (%r)" % st.get("waiting_for"))
+        check(len(socks) == 2 and all(s.fileno() == -1 for s in socks), "the bound sockets were closed (root keeps none)")
+        check(denies == [23, 2323] and not allows and D.HONEY_STATE["fw_closed"],
+              "fail closed: the ufw rules of the ports removed, none opened (%r %r)" % (denies, allows))
+        logs = [l.split("] ", 1)[1] for l in D.HONEY_STATE["log"]]
+        check(any(l.startswith("trap service unavailable: tuxwall-trap is not running") for l in logs)
+              and logs[-1].startswith("waiting for the trap service (tuxwall-trap)"),
+              "log names the trap service (%r)" % logs[-2:])
+    finally:
+        (D.apply_honeypot, D._honey_load_conf, D.threading.Thread, D._honey_wan_ip, D._honey_wan6,
+         D._honey_bind, D._honey_ufw_deny, D._honey_ufw_allow, T.TRAP_SOCK, T.TRAP_UID) = saved
+        for s in socks:
+            s.close()
+        with D.HONEY_APPLY_LOCK:
+            D.HONEY_STATE.update(listening=False, error=None, waiting_since=None, waiter=None, last_fail=None,
+                                 wait_causes=[], fw_closed=False, log=[])
 
 
 def main():
@@ -442,6 +509,7 @@ def main():
         t_honeypot_status(A)
         t_honeypot_down(A)
         t_wait_causes(A, real_apply)
+        t_boot_no_trap_service(A, real_apply, tmp)
         t_nat_restore(A, tmp)
         t_hook(tmp)
     finally:

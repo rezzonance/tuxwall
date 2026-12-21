@@ -878,8 +878,11 @@ def _honeypot_down(now, wan_outage=False):
                 "it starts by itself once the WAN has one." % (held / 60.0))
     if held < HONEY_DOWN_ALERT:
         return None
+    # 3.6.3: the trap service (tuxwall-trap) missing is named too (it is a wait, not an error)
+    lf = D.HONEY_STATE.get("last_fail") or ""
     return ("Enabled and the WAN has an IPv4 address, but nothing has been listening for %d min: %s"
-            % (held / 60.0, D.HONEY_STATE.get("error") or "no trap port bound"))
+            % (held / 60.0, D.HONEY_STATE.get("error") or (lf if lf.startswith("trap service") else "")
+               or "no trap port bound"))
 
 
 def _sqm_wan_mismatch():

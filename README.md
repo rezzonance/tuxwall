@@ -105,7 +105,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 |---|---|---|
 | **Intrusion detection** | Network threat detection on WAN and LAN with daily rule updates. | Suricata IDS/IPS |
 | **Collaborative blocking** | Local decisions and community threat intelligence with automatic bans. | CrowdSec |
-| **Honeypot tarpit** | WAN-only port garden that holds scanners open and auto-bans completed handshakes. | Built into the dashboard |
+| **Honeypot tarpit** | WAN-only port garden that holds scanners open and auto-bans completed handshakes. | Built in (the dashboard binds the ports; the unprivileged `tuxwall-trap` service holds the connections) |
 | **Deception canaries** | SSH, VNC, MSSQL and Redis emulators (WAN IPv4) that capture credential sprays. | OpenCanary |
 | **File integrity** | Baseline and nightly AIDE checks with section-aware change reporting. | AIDE |
 | **Device monitoring** | Every LAN/VLAN/VPN device with health, risk score and findings: known C2 / malware contacts, Suricata alerts per device, new devices. | Zeek, Suricata, abuse.ch feeds |
@@ -473,7 +473,7 @@ TuxWall is a security appliance, so a few defaults matter:
 - **Dashboard is LAN/VPN only, over HTTPS.** nginx allows loopback, RFC1918 and `fd00::/8` clients and redirects http to https with the router's own certificate; the session cookie is `Secure` on HTTPS. Do not expose port 80/443 to the WAN.
 - **Use 2FA.** TOTP works with Google Authenticator, Aegis, 1Password and any standard authenticator. Replay protection is built in.
 - **Backups contain secrets.** Full backups include `auth.json`, WireGuard private keys and service credentials. Use the sanitized export when sharing a backup.
-- **The deception layer is deliberate exposure.** The honeypot tarpit and OpenCanary emulators bind WAN-only ports that no legitimate client should use. They can be disabled from the Deception page.
+- **The deception layer is deliberate exposure.** The honeypot tarpit and OpenCanary emulators bind WAN-only ports that no legitimate client should use. They can be disabled from the Deception page. Neither reads internet traffic as root: OpenCanary runs as its own user, and the honeypot connections are accepted and held by `tuxwall-trap.service` (own account, no capabilities, systemd sandbox) - the root dashboard only binds the ports and hands them over; when that service is not running, the honeypot ports stay closed.
 - **Community reporting is deception-only and always on.** When a trap catches a completed connection, the attacker IP and evidence are reported to the tuxwall.org community ban list. Configs, logs and personal data are never shared. If you do not want catches from your gateway shared, do not enable the deception layer. Full details are shown on the Deception page.
 
 Read-only viewers cannot change firewall rules, restart services, read backups or drive the AI agent; admin rights are required for every destructive action, and the check is enforced server-side.
@@ -652,7 +652,8 @@ The dashboard's backend is `www/includes/` (installed to `/var/www/html/includes
 - `api_server.py` - the HTTP server: sessions and permissions, the GET_ROUTES / POST_ROUTES tables and every route handler, status views, and the start-up that binds the modules below
 - `firewall.py` - ufw rules, policies and logging, the 60 s confirm-or-revert window
 - `crowdsec.py` - CrowdSec panel, bans and unbans, the custom banlist, allowlists, the nftables bouncer
-- `deception.py` - honeypot listeners, OpenCanary, the never-ban guard, deception auto-ban and reports
+- `deception.py` - honeypot (binds the trap ports, hands them to the unprivileged tuxwall-trap service, counts and bans), OpenCanary, the never-ban guard, deception auto-ban and reports
+- `trap_ctl.py` - the control channel to tuxwall-trap (pkg/usr/local/sbin/tuxwall-trap): socket handover and strict checks of every event it reports
 - `autoban.py` - repeat-offender auto-ban (Security > Attacks > Top Attackers)
 - `community.py` - tuxwall.org: badges, install registration, community auto-ban
 - `security_feed.py` - attack map, Top Attackers and Hits over time (ufw log + IDS feeds, geo/ASN lookups)

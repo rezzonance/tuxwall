@@ -11,9 +11,13 @@ open around any of it. Fix the specific thing (one IP, one port, one rule) inste
 ## Components (current state: facts file "Firewall" and "Services" sections)
 Live state without shell: `tuxwall_crowdsec_decisions` (pass `ip` to check one address), `tuxwall_security_events`,
 `tuxwall_firewall_rules` with `owner` honeypot / canary.
-- Honeypot tarpit (inside the tuxwall API): config `/var/lib/tuxwall/honeypot.json` {enabled, ports, auto_ban, ban_threshold};
-  listens on WAN decoy ports (v4 + v6) opened by ufw rules commented `tuxwall-honeypot`. Caps: 8 held connections per source,
-  256 total, 4 h max. Hits >= threshold -> CrowdSec ban (long) -> community report, once per source.
+- Honeypot tarpit: config `/var/lib/tuxwall/honeypot.json` {enabled, ports, auto_ban, ban_threshold}; WAN decoy ports
+  (v4 + v6) opened by ufw rules commented `tuxwall-honeypot`. The tuxwall API (root) binds the ports and hands the listening
+  sockets to `tuxwall-trap.service` (user `tuxwall-trap`, no capabilities, sandboxed), which accepts and holds the
+  connections and reports them back; the API never reads trap traffic. Caps: 8 held connections per source, 256 total,
+  4 h max. Hits >= threshold -> CrowdSec ban (long) -> community report, once per source (decided by the API). If
+  tuxwall-trap is down the API removes the honeypot ufw rules at once and retries every 15 s ("waiting for the trap
+  service" / "trap service lost" on the Deception page): restart it with the owner, never re-add the rules by hand.
 - OpenCanary (`opencanary.service`, user `opencanary`): fake SSH/VNC/MSSQL/Redis on the WAN IPv4 only, opened by IPv4 ufw
   rules commented `tuxwall-canary` (the SNMP decoy was retired 2026-11-19). The API's canary watchdog closes those rules when
   the canary is down and reopens them when it is back; a Finding "Canary rule ... not running / without a listener" is a
@@ -69,6 +73,6 @@ Live state without shell: `tuxwall_crowdsec_decisions` (pass `ip` to check one a
 - Unbanning ranges wholesale or flushing all decisions.
 
 ## Verify
-`systemctl is-active crowdsec crowdsec-firewall-bouncer opencanary tuxwall-tripwire`; `tuxwall-honeypot` and `tuxwall-canary`
+`systemctl is-active crowdsec crowdsec-firewall-bouncer opencanary tuxwall-tripwire tuxwall-trap`; `tuxwall-honeypot` and `tuxwall-canary`
 lines in `sudo ufw status numbered` unchanged from before; `canary_egress.py --check` exit 0; facts "Deception" line unchanged;
 Firewall > Findings shows no new deception finding.

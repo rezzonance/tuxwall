@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deception layer checks (www/includes/api_server.py), all sandboxed:
 
-  python3 tools/deception_check.py          pure tests + a loopback tarpit load test (CI)
+  python3 tools/deception_check.py          pure tests + a loopback load test through tuxwall-trap (CI)
 
 Every file path the code touches is remapped into a temp dir, subprocess.run
 is replaced by a fake (cscli/ufw/ss/systemctl/ip are recorded or answered
@@ -10,10 +10,12 @@ from fixtures, anything else fails the test), the collector transport
 here bans, opens a firewall rule or sends a report. Global addresses used
 below only ever reach the stubs.
 
-Covers: BoundedTTLMap; tarpit slot accounting (per-IP / total caps reserved
-before a thread exists, release, thread-start failure, generation stop) and
-the >= threshold with a once-per-source flag (also for connections dropped
-over capacity); accept() errors never kill a listener; the LAN guard
+Covers: BoundedTTLMap; tarpit slot accounting (per-IP / total caps, release)
+and the >= threshold with a once-per-source flag (also for connections dropped
+over capacity); since 3.6.3 the events of the trap service (tuxwall-trap)
+through the real trap_ctl checks: accept errors counted and logged once a
+minute, LAN closes, a catch thread that cannot start, the catch rate cap;
+the LAN guard
 (LAN/VLAN/WG + the delegated global IPv6 prefix, loopback, ULA); the
 never-ban guard on every ban/report path (honeypot catch, canary webhook,
 the cscli helper, _spawn_report) incl. own/recent WAN, Cloudflare/protected,
@@ -31,8 +33,11 @@ Redis commands); the canary firewall plan (IPv4 only, grace before closing,
 leftovers removed), the canary WAN IPv4 picked exactly like
 opencanary-render-conf on multi-address fixtures (documentation ranges
 treated as public inside the test) and the cached tail read of opencanary.log.
-The load test binds a sandboxed listener on 127.0.0.2 (never the WAN) and
-shows one client can no longer exceed the per-IP cap and fds stay bounded.
+The load test runs the real apply_honeypot on 127.0.0.2 (never the WAN): it
+hands the listener to the real tuxwall-trap (started as this user on a socket
+in the temp dir, stopped by its pid) and shows one client can no longer exceed
+the per-IP cap, the rest are dropped and counted, and the dashboard process
+holds no trap socket (tools/trap_service_check.py covers the service itself).
 """
 import importlib.util
 import json
@@ -335,93 +340,117 @@ def t_threshold():
           "stats total/unique")
 
 
-class FakeListenSock:
-    """accept() script: errors, connections, then the socket closes."""
-
-    def __init__(self, script):
-        self.script = list(script)
-        self.closed = False
-
-    def accept(self):
-        if not self.script:
-            self.closed = True
-            raise OSError(9, "Bad file descriptor")
-        item = self.script.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-    def fileno(self):
-        return -1 if self.closed else 3
+class FakeSock:
+    """Stands in for the control socket of a Channel fed by hand."""
 
     def close(self):
-        self.closed = True
+        pass
+
+    def shutdown(self, how):
+        pass
 
 
-class FakeConn:
-    def __init__(self):
-        self.closed = False
+def fake_channel(ports=(23,), total=None, per_ip=None):
+    """A trap_ctl.Channel past its handshake (no daemon): lines go through the real checks."""
+    ch = A._dec._trapctl.Channel(FakeSock())
+    ch.lids = ["v4:%d" % p for p in ports]
+    ch.open_lids = set(ch.lids)
+    ch.ports = set(ports)
+    ch.limits = {"total": total or A._dec.HONEY_MAX_TOTAL, "per_ip": per_ip or A._dec.HONEY_MAX_PER_IP,
+                 "hold": A._dec.HONEY_MAX_HOLD, "tick": A._dec.HONEY_TICK, "rate": 200}
+    ch.ready = True
+    return ch
 
-    def close(self):
-        self.closed = True
+
+def feed(ch, *events):
+    """Each event dict as the trap service sends it: validated, then handled."""
+    for e in events:
+        line = json.dumps(e).encode()
+        A._dec._honey_trap_event(ch, ch.parse(line))
 
 
 def t_listener():
+    """3.6.3: the trap service accepts; the dashboard counts what it reports (was: the
+    dashboard's own accept loop - same policy, same counters)."""
     reset_honey()
     A._dec._HONEY_CONF_CACHE.update(ts=time.time() + 3600,
                                conf={"enabled": True, "ports": [23], "auto_ban": True,
                                      "ban_threshold": 2, "max_hold": 10})
-    catches, tarpits = [], []
-    real_catch, real_tarpit, real_sleep = A._dec._honey_catch, A._dec._honey_tarpit, A.time.sleep
+    catches = []
+    real_catch = A._dec._honey_catch
     A._dec._honey_catch = lambda ip, port, auto: catches.append((ip, port, auto))
-    A._dec._honey_tarpit = lambda conn, ip, port, sid=None, gen=None: (tarpits.append(sid),
-                                                                  A._dec._honey_release(sid))
-    A.time.sleep = lambda s: None
-    A._dec.HONEY_ACCEPT_BACKOFF = 0
+    A._dec._HONEY_CATCH_RATE.update(win=0, n=0, logged=0)
+    now = time.time()
     try:
-        conns = [FakeConn() for _ in range(5)]
-        lan = FakeConn()
-        script = [OSError(24, "Too many open files"), (conns[0], (ATTACKER, 1)),
-                  OSError(23, "File table overflow"), (conns[1], (ATTACKER, 2)),
-                  (lan, ("192.168.1.50", 3)), (conns[2], (ATTACKER, 4)),
-                  OSError(103, "Software caused connection abort"), (conns[3], (ATTACKER2, 5))]
-        sock = FakeListenSock(script)
-        A._dec._honey_listener(sock, 23)
-        check(sock.closed and not sock.script, "listener survives EMFILE/ENFILE/ECONNABORTED")
+        ch = fake_channel()
+        feed(ch, {"ev": "aerr", "port": 23, "err": "EMFILE"},
+             {"ev": "open", "id": 1, "src": ATTACKER, "port": 23, "t": now},
+             {"ev": "aerr", "port": 23, "err": "ENFILE"},
+             {"ev": "open", "id": 2, "src": ATTACKER, "port": 23, "t": now},
+             {"ev": "lan", "port": 23},
+             {"ev": "open", "id": 3, "src": ATTACKER, "port": 23, "t": now},
+             {"ev": "aerr", "port": 23, "err": "ECONNABORTED"},
+             {"ev": "open", "id": 4, "src": ATTACKER2, "port": 23, "t": now})
+        time.sleep(0.2)                      # catch threads
         check(A._dec.HONEY_STATE["stats"]["accept_errors"] == 3, "accept errors counted")
-        check(lan.closed and A._dec.HONEY_STATE["stats"]["lan_guard"] == 1, "LAN source closed + counted")
-        check(len(tarpits) == 4, "four sources trapped")
+        check(sum("accept() failed" in l for l in A._dec.HONEY_STATE["log"]) == 1,
+              "accept errors logged once a minute per port")
+        check(A._dec.HONEY_STATE["stats"]["lan_guard"] == 1, "LAN close reported by the service: counted")
+        check(len(A._dec.HONEY_STATE["active"]) == 4 and len(ch.slots) == 4, "four sources trapped")
         check(catches == [(ATTACKER, 23, True)], "threshold 2 -> exactly one catch")
-        # thread start failure: slot released, connection closed
+        # an "open" for a source the dashboard sees as LAN / own: never a hit
+        feed(ch, {"ev": "open", "id": 5, "src": "192.168.1.50", "port": 23, "t": now})
+        check(A._dec.HONEY_STATE["stats"]["lan_guard"] == 2 and A._dec.HONEY_STATE["hits"].get("192.168.1.50") is None,
+              "a LAN source the service held anyway is never counted or caught")
+        feed(ch, {"ev": "close", "id": 1, "dur": 3.0, "sent": 1})
+        check(len(A._dec.HONEY_STATE["active"]) == 4 and A._dec.HONEY_STATE["traps"][-1]["sent"] == 1,
+              "close releases the slot and records the trap")
+        A._dec._honey_trap_forget(ch)
+        check(not A._dec.HONEY_STATE["active"] and not A._dec.HONEY_STATE["per_ip"], "connection end releases every slot")
+        # catch thread start failure: the source is retried on its next connection
         real_thread = A.threading.Thread
 
         class Boom(real_thread):
             def start(self):
                 raise RuntimeError("can't start new thread")
+        reset_honey()
+        A._dec._HONEY_CONF_CACHE["conf"]["ban_threshold"] = 1
         A.threading.Thread = Boom
         try:
-            c = FakeConn()
-            reset_honey()
-            A._dec._honey_listener(FakeListenSock([(c, (ATTACKER, 9))]), 23)
+            ch = fake_channel()
+            feed(ch, {"ev": "open", "id": 1, "src": ATTACKER, "port": 23, "t": now})
         finally:
             A.threading.Thread = real_thread
-        check(c.closed and not A._dec.HONEY_STATE["active"] and not A._dec.HONEY_STATE["per_ip"],
-              "thread-start failure: slot released, connection closed")
-        check(A._dec.HONEY_STATE["stats"]["thread_errors"] == 1, "thread error counted")
+        check(A._dec.HONEY_STATE["stats"]["thread_errors"] == 1
+              and A._dec.HONEY_STATE["hits"].get(ATTACKER)["actioned"] is False,
+              "catch thread-start failure: counted, retried on the next hit")
+        A._dec._honey_trap_forget(ch)
         # over capacity still counts toward the threshold (never skipped)
         reset_honey()
         A._dec._HONEY_CONF_CACHE["conf"]["ban_threshold"] = 3
-        for _ in range(A._dec.HONEY_MAX_PER_IP):
-            A._dec._honey_admit(ATTACKER, 23)
         catches.clear()
-        drops = [FakeConn() for _ in range(3)]
-        A._dec._honey_listener(FakeListenSock([(x, (ATTACKER, 1)) for x in drops]), 23)
-        check(all(x.closed for x in drops) and A._dec.HONEY_STATE["stats"]["dropped"] == 3,
-              "over the per-IP cap: dropped")
+        ch = fake_channel()
+        feed(ch, *[{"ev": "drop", "src": ATTACKER, "port": 23}] * 3)
+        time.sleep(0.2)
+        check(A._dec.HONEY_STATE["stats"]["dropped"] == 3, "over a cap: dropped (counted)")
         check(catches == [(ATTACKER, 23, True)], "dropped connections still reach the threshold")
+        # catch rate: a flood of new sources (a compromised service?) starts at most
+        # HONEY_CATCH_PER_MIN catches a minute; the rest are caught on their next hit
+        reset_honey()
+        A._dec._HONEY_CONF_CACHE["conf"]["ban_threshold"] = 1
+        catches.clear()
+        A._dec._HONEY_CATCH_RATE.update(win=0, n=0, logged=0)
+        ch = fake_channel()
+        n = A._dec.HONEY_CATCH_PER_MIN + 40
+        feed(ch, *[{"ev": "drop", "src": "45.95.%d.%d" % (i // 200, i % 200 + 1), "port": 23} for i in range(n)])
+        time.sleep(0.3)
+        check(len(catches) == A._dec.HONEY_CATCH_PER_MIN, "catch rate capped (%d of %d)" % (len(catches), n))
+        i = A._dec.HONEY_CATCH_PER_MIN + 5
+        late = "45.95.%d.%d" % (i // 200, i % 200 + 1)
+        check(A._dec.HONEY_STATE["hits"].get(late)["actioned"] is False, "a deferred source stays catchable")
     finally:
-        A._dec._honey_catch, A._dec._honey_tarpit, A.time.sleep = real_catch, real_tarpit, real_sleep
-        A._dec.HONEY_ACCEPT_BACKOFF = 1.0
+        A._dec._honey_catch = real_catch
+        A._dec._HONEY_CATCH_RATE.update(win=0, n=0, logged=0)
         reset_honey()
 
 
@@ -1503,35 +1532,104 @@ def t_community_removals():
             json.dump({"enabled": False}, f)
 
 
-def t_load():
-    """Sandboxed tarpit on 127.0.0.2 (never the WAN listeners): one client
-    opens 60 connections; the per-IP cap holds and fds stay bounded."""
+TRAP_BIN = os.path.join(ROOT_DIR, "pkg", "usr", "local", "sbin", "tuxwall-trap")
+
+
+def start_trap_daemon(sock_path):
+    """The real tuxwall-trap as this user, control from our uid only. -> Popen or None."""
+    import subprocess as sp
+    p = sp.Popen([sys.executable, "-I", TRAP_BIN, "run", "--socket", sock_path,
+                  "--allow-uid", str(os.getuid())], stdout=sp.DEVNULL, stderr=sp.PIPE)
+    deadline = time.time() + 10
+    while time.time() < deadline and not os.path.exists(sock_path):
+        if p.poll() is not None:
+            return None
+        time.sleep(0.05)
+    return p if os.path.exists(sock_path) else None
+
+
+def stop_trap_daemon(p):
+    if p is None:
+        return
+    p.terminate()           # by pid: only the process this test started
     try:
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("127.0.0.2", 0))
+        p.wait(timeout=5)
+    except Exception:
+        p.kill()
+        p.wait(timeout=5)
+
+
+def _listen_inodes(port):
+    """Socket inodes LISTENing on 127.0.0.2:port (from /proc/net/tcp)."""
+    want = "0200007F:%04X" % port
+    out = set()
+    with open("/proc/net/tcp") as f:
+        for line in f.readlines()[1:]:
+            parts = line.split()
+            if parts[1] == want and parts[3] == "0A":
+                out.add(parts[9])
+    return out
+
+
+def _my_socket_inodes():
+    out = set()
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            link = os.readlink("/proc/self/fd/" + fd)
+        except OSError:
+            continue
+        if link.startswith("socket:["):
+            out.add(link[8:-1])
+    return out
+
+
+def t_load():
+    """3.6.3: the real apply_honeypot hands a listener on 127.0.0.2 (never the WAN) to the
+    real tuxwall-trap (this user, sandboxed socket path); one client opens 60 connections:
+    the per-IP cap holds, the rest are dropped and counted, one catch, and the dashboard
+    process holds no trap socket at all."""
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.2", 0))
+        port = probe.getsockname()[1]
+        probe.close()
     except OSError as exc:
         print("SKIP t_load: cannot bind 127.0.0.2 (%s)" % exc)
         return
-    srv.listen(64)
-    srv.settimeout(0.5)
-    port = srv.getsockname()[1]
+    ctl = os.path.join(TMP, "trap", "control.sock")
+    os.makedirs(os.path.dirname(ctl), exist_ok=True)
+    daemon = start_trap_daemon(ctl)
+    check(daemon is not None, "load: tuxwall-trap started (%s)" % TRAP_BIN)
+    if daemon is None:
+        return
     reset_honey()
-    A._dec._HONEY_CONF_CACHE.update(ts=time.time() + 3600,
-                               conf={"enabled": True, "ports": [port], "auto_ban": True,
-                                     "ban_threshold": 1, "max_hold": 30})
+    conf = {"enabled": True, "ports": [port], "auto_ban": True, "ban_threshold": 1, "max_hold": 30}
+    A._dec._HONEY_CONF_CACHE.update(ts=time.time() + 3600, conf=dict(conf))
     catches = []
-    real = (A._dec._honey_is_lan, A._dec._honey_is_self, A._dec._honey_catch, A._dec.HONEY_TICK)
+    T = A._dec._trapctl
+    real = (A._dec._honey_is_lan, A._dec._honey_is_self, A._dec._honey_catch, A._dec.HONEY_TICK,
+            A._dec._honey_wan_ip, A._dec._honey_wan6, A._dec._honey_lan_nets, T.TRAP_SOCK, T.TRAP_UID,
+            A._dec._honey_load_conf)
     A._dec._honey_is_lan = lambda ip: False          # loopback stands in for an internet source
     A._dec._honey_is_self = lambda ip: False
     A._dec._honey_catch = lambda ip, p, auto: catches.append(ip)   # no ban, no report
     A._dec.HONEY_TICK = 0.2
-    fd_dir = "/proc/self/fd"
-    fds0 = len(os.listdir(fd_dir)) if os.path.isdir(fd_dir) else None
-    t = threading.Thread(target=A._dec._honey_listener, args=(srv, port), daemon=True)
-    t.start()
+    A._dec._honey_wan_ip = lambda: "127.0.0.2"
+    A._dec._honey_wan6 = lambda: None
+    A._dec._honey_lan_nets = lambda: [A.ipaddress.ip_network("192.0.2.0/24")]   # the service's guard
+    A._dec._honey_load_conf = lambda: dict(conf)
+    T.TRAP_SOCK, T.TRAP_UID = ctl, os.getuid()
+    A._dec._HONEY_CATCH_RATE.update(win=0, n=0, logged=0)
     clients = []
+    n_ufw = len(RUN.ufw())
     try:
+        r = A._dec.apply_honeypot(conf, touch_ufw=True)
+        check(r.get("ok") and r.get("ports") == [port], "load: handed over and served (%r)" % (r,))
+        allows = [c for c in RUN.ufw()[n_ufw:] if "allow" in c and str(port) in c]
+        check(len(allows) == 1, "load: the ufw rule opened after the service took the listener")
+        lis = _listen_inodes(port)
+        check(len(lis) == 1 and not (lis & _my_socket_inodes()),
+              "load: the dashboard process holds no trap socket (listener inode %s)" % sorted(lis))
         for _ in range(60):
             c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             c.settimeout(2)
@@ -1540,38 +1638,35 @@ def t_load():
         deadline = time.time() + 5
         while time.time() < deadline and A._dec.HONEY_STATE["stats"]["total"] < 60:
             time.sleep(0.05)
-        time.sleep(0.3)
+        time.sleep(0.5)
         with A._dec.HONEY_APPLY_LOCK:
             active = len(A._dec.HONEY_STATE["active"])
             per_ip = dict(A._dec.HONEY_STATE["per_ip"])
             st = dict(A._dec.HONEY_STATE["stats"])
-        check(st["total"] == 60, "load: 60 connections accepted (%d)" % st["total"])
+        check(st["total"] == 60, "load: 60 connections counted (%d)" % st["total"])
         check(active == A._dec.HONEY_MAX_PER_IP and per_ip.get("127.0.0.1") == A._dec.HONEY_MAX_PER_IP,
               "load: one client held to the per-IP cap (%d)" % active)
         check(st["dropped"] == 60 - A._dec.HONEY_MAX_PER_IP, "load: the rest dropped (%d)" % st["dropped"])
         check(catches == ["127.0.0.1"], "load: one catch per source")
-        tarpits = [x for x in threading.enumerate() if x.name == "honey-tarpit"]
-        check(len(tarpits) == A._dec.HONEY_MAX_PER_IP, "load: tarpit threads bounded (%d)" % len(tarpits))
-        if fds0 is not None:
-            fds = len(os.listdir(fd_dir))
-            # 60 client sockets are ours; the server side may only add its 8 held fds
-            check(fds - fds0 <= 60 + A._dec.HONEY_MAX_PER_IP + 4,
-                  "load: server-side fds bounded (+%d)" % (fds - fds0 - 60))
+        check(not [x for x in threading.enumerate() if x.name == "honey-tarpit"],
+              "load: no tarpit thread in the dashboard process")
         held = [c for c in clients if _peer_alive(c)]
         check(len(held) <= A._dec.HONEY_MAX_PER_IP + 1, "load: dropped clients see a close (%d held)" % len(held))
+        check(not (_listen_inodes(port) & _my_socket_inodes()), "load: still no trap socket here")
     finally:
+        conf["enabled"] = False
+        A._dec.apply_honeypot(conf, touch_ufw=True)
         for c in clients:
             c.close()
-        with A._dec.HONEY_APPLY_LOCK:
-            A._dec.HONEY_STATE["gen"] += 1
-        t.join(timeout=5)
-        deadline = time.time() + 5
-        while time.time() < deadline and A._dec.HONEY_STATE["active"]:
-            time.sleep(0.05)
         check(not A._dec.HONEY_STATE["active"] and not A._dec.HONEY_STATE["per_ip"],
               "load: every slot released after stop")
-        check(not t.is_alive(), "load: listener exited on the generation bump")
-        A._dec._honey_is_lan, A._dec._honey_is_self, A._dec._honey_catch, A._dec.HONEY_TICK = real
+        check(A._dec.HONEY_STATE["trap"] is None and not _listen_inodes(port),
+              "load: stopped - nothing listens on the trap port")
+        stop_trap_daemon(daemon)
+        (A._dec._honey_is_lan, A._dec._honey_is_self, A._dec._honey_catch, A._dec.HONEY_TICK,
+         A._dec._honey_wan_ip, A._dec._honey_wan6, A._dec._honey_lan_nets, T.TRAP_SOCK, T.TRAP_UID,
+         A._dec._honey_load_conf) = real
+        A._dec._HONEY_CATCH_RATE.update(win=0, n=0, logged=0)
         reset_honey()
 
 

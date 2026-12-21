@@ -15,7 +15,8 @@ description: Use when changing the TuxWall dashboard itself - HTML, JavaScript, 
   (a route handler in api_server.py calls into them; edit the module, not api_server.py):
   - `firewall.py` - ufw rules, policies and logging, the 60 s confirm-or-revert window
   - `crowdsec.py` - CrowdSec panel, bans and unbans, the custom banlist, allowlists, the nftables bouncer
-  - `deception.py` - honeypot listeners, OpenCanary, the never-ban guard, deception auto-ban and reports
+  - `deception.py` - honeypot (binds the trap ports, hands them to the unprivileged tuxwall-trap service, counts and bans), OpenCanary, the never-ban guard, deception auto-ban and reports
+  - `trap_ctl.py` - the control channel to tuxwall-trap: socket handover, strict checks of every event (the daemon is untrusted)
   - `autoban.py` - repeat-offender auto-ban (Security > Attacks > Top Attackers)
   - `community.py` - tuxwall.org: badges, install registration, community auto-ban
   - `security_feed.py` - attack map, Top Attackers and Hits over time (ufw log + IDS feeds, geo/ASN lookups)

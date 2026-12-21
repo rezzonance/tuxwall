@@ -615,6 +615,16 @@
     },
     {
       "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-trap",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-trap",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
       "resource": "sudo tuxwall-diag service tuxwall-tripwire",
       "effect": "allow"
     },
@@ -931,6 +941,16 @@
     {
       "action": "shell",
       "resource": "sudo /usr/local/sbin/tuxwall-diag service opencanary -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo tuxwall-diag service tuxwall-trap -n 200",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo /usr/local/sbin/tuxwall-diag service tuxwall-trap -n 200",
       "effect": "allow"
     },
     {

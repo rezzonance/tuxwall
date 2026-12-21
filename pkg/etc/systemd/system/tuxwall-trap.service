@@ -1,0 +1,62 @@
+[Unit]
+Description=Tuxwall honeypot tarpit (unprivileged; the dashboard hands it the trap sockets)
+Documentation=file:///usr/local/sbin/tuxwall-trap
+# The dashboard (tuxwall.service, root) binds the honeypot ports on the WAN
+# address and passes the listening sockets over /run/tuxwall-trap/control.sock.
+# This service accepts and holds the internet connections; it needs no
+# capability, no network of its own and no writable file.
+Before=tuxwall.service
+
+[Service]
+Type=simple
+User=tuxwall-trap
+Group=tuxwall-trap
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/tuxwall-trap run
+Restart=always
+RestartSec=2
+RuntimeDirectory=tuxwall-trap
+RuntimeDirectoryMode=0700
+UMask=0077
+
+# no capabilities at all: the sockets arrive already bound
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+
+# sandbox
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# its own empty network namespace: the handed-over sockets keep working (they
+# belong to the host namespace), but the daemon cannot open a connection
+PrivateNetwork=yes
+# only the control socket; accept() on the handed-over sockets is not socket()
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# PrivateUsers= stays off: SO_PEERCRED would then show the dashboard (uid 0)
+# as the overflow uid and every control connection would be refused
+
+# 256 held connections + 32 listeners in one single-threaded process
+MemoryMax=96M
+TasksMax=8
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

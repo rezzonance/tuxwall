@@ -84,6 +84,10 @@ a fake `systemctl` (first in PATH, records its calls) and a temp marker:
   values); tuxwall-wait-lan on a fake clock (late LAN, missing VLAN,
   unplugged port + carrier grace, address match, timeout) and end to end
   on sysfs/ip fixtures (3 s cap after boot, exit 0 always).
+- trap_unit_setup (3.6.3): the tuxwall-trap system account (nologin, no
+  home), the unit enabled + restarted before the dashboard restarts, never
+  fails the postinst; prerm remove stops/disables it, postrm purge removes
+  the account.
 """
 import json
 import os
@@ -1621,6 +1625,55 @@ def t_quarantine_unit():
           and "CapabilityBoundingSet=CAP_NET_ADMIN" in unit, "quarantine unit: before the network, restore, NET_ADMIN only")
 
 
+def t_trap_unit():
+    """Honeypot trap service (3.6.3): its own system account (no shell, no home), enabled and
+    (re)started BEFORE the dashboard restarts; never fails the postinst; stopped/disabled on
+    remove, the account removed on purge."""
+    fn = func("trap_unit_setup")
+    check("trap_unit_setup()" in fn, "postinst defines trap_unit_setup")
+    body = SRC[SRC.index('step 14 "'):]
+    i_trap, i_dash = body.find("$(trap_unit_setup)"), body.find("systemctl restart tuxwall.service")
+    check(0 <= i_trap < i_dash, "configure sets up the trap service before the dashboard restart")
+
+    def go(db, env=None):
+        d = tempfile.mkdtemp(prefix="pkg-trap-")
+        fakebin(d, DW_FAKES)
+        with open(d + "/db", "w") as f:
+            f.write("".join(x + "\n" for x in db))
+        e = {"FAKE_DB": d + "/db"}
+        e.update(env or {})
+        rc, calls, out, err = bash_run(d, fn + "trap_unit_setup\n", env=e)
+        shutil.rmtree(d)
+        return rc, calls, out
+    rc, calls, out = go([])
+    check(rc == 0 and calls[:1] == ["useradd --system --user-group --no-create-home --home-dir /nonexistent "
+                                    "--shell /usr/sbin/nologin tuxwall-trap"],
+          "fresh install: system account without shell or home (%r)" % calls[:1])
+    check(calls[1:] == ["systemctl daemon-reload", "systemctl enable tuxwall-trap.service",
+                        "systemctl restart tuxwall-trap.service"] and "running as tuxwall-trap" in out,
+          "fresh install: enabled and started (%r %r)" % (calls, out))
+    rc, calls, out = go(["passwd tuxwall-trap"])
+    check(rc == 0 and not any(c.startswith("useradd") for c in calls)
+          and "systemctl restart tuxwall-trap.service" in calls, "upgrade: account kept, service restarted")
+    rc, calls, out = go([], env={"FAKE_USERADD_FAIL": "1"})
+    check(rc == 0 and not any(c.startswith("systemctl") for c in calls) and "could not create" in out,
+          "useradd failure: not started, postinst continues")
+    d = tempfile.mkdtemp(prefix="pkg-trap-")
+    fakebin(d, {"systemctl": '#!/bin/sh\necho "systemctl $*" >> "$FAKE_LOG"\n[ "$1" = restart ] && exit 1\nexit 0\n',
+                "getent": "#!/bin/sh\nexit 0\n"})
+    rc, calls, out, err = bash_run(d, fn + "trap_unit_setup\n")
+    shutil.rmtree(d)
+    check(rc == 0 and "did not start" in out and "journalctl -u tuxwall-trap" in out,
+          "a failed start is a note, never a failed postinst (%r)" % out)
+    check("tuxwall-trap.service" in SRC[:SRC.index("UI_ON=0")], "the install summary counts the trap service (UI_CORE_UNITS)")
+    prerm = open(PRERM).read()
+    rm = prerm[prerm.index('if [ "$1" = remove ]'):]
+    check("stop tuxwall-trap.service" in rm and "disable tuxwall-trap.service" in rm,
+          "prerm remove: trap service stopped and disabled (left to the postinst on upgrade)")
+    postrm = open(os.path.join(ROOT_DIR, "pkg", "DEBIAN", "postrm")).read()
+    check("userdel tuxwall-trap" in postrm[postrm.index("purge)"):], "postrm purge: the trap account removed")
+
+
 # ── install/upgrade output (3.3.9) ───────────────────────────────────────────
 UI_STALE = ("<this-host>", "AI threat summaries", "llm.json", "Optional extras", "dig adnxs.com",
             "Kea DHCP leases page", "Watch blocklist progress", "[%s/9]", "\u2588", "\u2591", "tuxwall installed. Dashboard")
@@ -1769,7 +1822,7 @@ def t_ui():
         check(re.search(r"\u2717 TuxWall 9\.9\.9 upgraded from 3\.3\.7 \u2014 4 steps in \S+ \(1 skipped\), 1 note, 1 problem", flat),
               "summary: problem mark with the counts (%s)" % flat[:200])
         check("Dashboard  http://192.168.1.1/" in box and "log in again: the dashboard restarted" in box
-              and "Services   8/8 active" in box and "AI assistant: new password set (security fix)" in box
+              and "Services   9/9 active" in box and "AI assistant: new password set (security fix)" in box
               and "Speedtest (traffic shaping)" in box and "Full log   " + logdir[:30] in box
               and box.rstrip().endswith("\u256f"), "summary box: dashboard, re-login, services, changes, tips, log (%s)" % box)
         check(all(len(x) == 72 for x in box.splitlines() if x[:1] in "\u256d\u2502\u2570"), "summary box is aligned to the width")
@@ -1802,7 +1855,7 @@ def t_ui():
         # fresh install header/summary; a core unit down -> problem, named
         rc, out, err = plain(PREV="", FAKE_DOWN="tuxwall-agent.service")
         check(rc == 0 and out.startswith("TuxWall 9.9.9 \u2014 installing") and "9.9.9 installed" in out
-              and "create the administrator" in out and "7/8 active (not running: tuxwall-agent)" in out
+              and "create the administrator" in out and "8/9 active (not running: tuxwall-agent)" in out
               and logs() and logs()[0].startswith("install-"), "fresh install wording, a stopped unit is reported")
         # dashboard address: TuxWall HTTPS / owner-managed / http
         with open(root + "/etc/nginx/snippets/tuxwall-tls.conf", "w") as f:
@@ -2304,6 +2357,7 @@ def main():
     t_agent_password_migration()
     t_devicewatch_setup()
     t_quarantine_unit()
+    t_trap_unit()
     t_boot_dropins()
     t_nonlocal_bind()
     t_unbound_freebind()

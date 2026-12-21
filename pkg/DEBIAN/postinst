@@ -31,7 +31,8 @@ UI_LISTEN_SNIPPET=/etc/nginx/snippets/tuxwall-listen.conf
 UI_TLS_BIN=/usr/local/sbin/tuxwall-tls
 UI_GEOIP_DB=/var/lib/tuxwall/dbip-city-lite.mmdb
 UI_CORE_UNITS="tuxwall.service nginx.service unbound.service tuxwall-nat.service tuxwall-agent.service
-               tuxwall-devicewatch.service tuxwall-tripwire.service tuxwall-quarantine.service"
+               tuxwall-devicewatch.service tuxwall-tripwire.service tuxwall-quarantine.service
+               tuxwall-trap.service"
 UI_ON=0 UI_COLOR=0 UI_UTF8=0 UI_W=100 UI_OPEN=0 UI_DONE=0
 UI_LOG="" UI_BUF="" UI_OUT="" UI_ERR="" UI_FROM="" UI_VER="" UI_TITLE="" UI_SKIP=""
 UI_SEQ=0 UI_SKIPS=0 UI_NOTES=0 UI_PROBLEMS=0 UI_S_NOTES=0 UI_S_PROBLEMS=0
@@ -494,6 +495,33 @@ quarantine_unit_setup() {   # -> one status line, never fails
     echo "device quarantine: table loaded"
   else
     echo "device quarantine: table not loaded (journalctl -u tuxwall-quarantine)"
+  fi
+}
+
+# Honeypot trap service (3.6.3): tuxwall-trap.service accepts and holds the
+# honeypot connections as its own unprivileged account (no capabilities, no
+# login shell, no home); the dashboard binds the trap ports and hands it the
+# listening sockets, so no internet connection is read by a root process.
+# Always enabled: it listens on nothing until the dashboard hands it sockets
+# (the honeypot setting decides). Run BEFORE the dashboard restarts, so an
+# enabled honeypot comes back by itself after an upgrade (the dashboard also
+# retries every 15 s while the service is missing, with the trap ports closed).
+# tools/pkg_scripts_check.py runs this function against fake commands.
+trap_unit_setup() {         # -> one status line, never fails
+  local user=tuxwall-trap
+  if ! getent passwd "$user" >/dev/null 2>&1; then
+    if ! useradd --system --user-group --no-create-home --home-dir /nonexistent \
+         --shell /usr/sbin/nologin "$user" >/dev/null 2>&1; then
+      echo "honeypot trap service: could not create the $user user - not started (the honeypot stays closed)"
+      return 0
+    fi
+  fi
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable tuxwall-trap.service >/dev/null 2>&1 || true
+  if systemctl restart tuxwall-trap.service >/dev/null 2>&1; then
+    echo "honeypot trap service: running as $user"
+  else
+    echo "honeypot trap service: did not start (journalctl -u tuxwall-trap) - the honeypot stays closed until it runs"
   fi
 }
 
@@ -2010,6 +2038,8 @@ PY
     echo "   $(webroot_dir_perms)"
     echo "   $(alerts_json_perms)"
     echo "   $(ddns_json_perms)"
+    # the honeypot trap service first: the dashboard hands it the trap sockets at start
+    echo "   $(trap_unit_setup)"
     systemctl restart tuxwall.service || true
     echo "   $(vnstat_track_ifaces)"
     echo "   $(vnstat_hourly_days)"

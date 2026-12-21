@@ -103,6 +103,9 @@ REQUIRED = {
     # the OpenCanary config renderer (opencanary.service ExecStartPre): in the package from 3.6.0,
     # before only deploy-opencanary.sh installed it (a router could keep an old copy for months)
     "./usr/local/sbin/opencanary-render-conf": "-rwxr-xr-x",
+    # the honeypot trap service (3.6.3): the unprivileged daemon the dashboard hands the trap sockets to
+    "./usr/local/sbin/tuxwall-trap": "-rwxr-xr-x",
+    "./etc/systemd/system/tuxwall-trap.service": "-rw-r--r--",
     # the OpenCanary deployment (3.7.x): shipped inactive (postinst never runs it), was scripts/opencanary/;
     # Security > Deception > Install canaries runs the deploy script (tools/canary_install_check.py)
     "./usr/local/share/tuxwall/scripts/opencanary/deploy-opencanary.sh": "-rwxr-xr-x",

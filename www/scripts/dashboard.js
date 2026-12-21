@@ -4307,6 +4307,8 @@
         long: "Waiting — no valid port in the honeypot settings; set the ports on the honeypot card" };
       case "other": return { short: "retrying the start",
         long: "Waiting — the start failed; retrying every 15 s" };
+      case "trap": return { short: "for the trap service",
+        long: "Waiting for the trap service (tuxwall-trap) — the ports stay closed until it runs; starts by itself" };
       default: return { short: "for a WAN address",
         long: "Waiting for the WAN address — starts by itself once the WAN has one" };
     }

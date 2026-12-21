@@ -122,7 +122,8 @@ ask instead of guessing.
 - Never cut LAN/IPv4 access or the admin's session. Ask the owner before
   any risky network change (firewall, NAT, routes, interfaces, DHCP/DNS).
 - Deception layer must never lose protection: honeypot ports
-  (`tuxwall-honeypot` rules), OpenCanary (`tuxwall-canary*` rules) and its
+  (`tuxwall-honeypot` rules, served by the unprivileged
+  `tuxwall-trap.service`), OpenCanary (`tuxwall-canary*` rules) and its
   egress containment in `/etc/ufw/before*.rules`, the tripwire, CrowdSec +
   bouncer. Don't remove, disable or route around them.
 - Interface changes: you never apply them. The owner applies plans on
@@ -198,10 +199,10 @@ first in any outage:
   unbound, kea-dhcp4-server, radvd, systemd-networkd, networkd-dispatcher,
   wg-quick@wg0, ufw, tuxwall-nat, tuxwall-sqm, chrony, ssh.socket, ssh,
   nginx, suricata, crowdsec, crowdsec-firewall-bouncer, zeek, opencanary,
-  tuxwall-tripwire, tuxwall-quarantine, tuxwall, tuxwall-agent,
-  tuxwall-devicewatch, cloudflared, tuxwall-blocklist-update.timer,
-  tuxwall-devicewatch-feeds.timer, suricata-update.timer,
-  crowdsec-hubupdate.timer, tuxwall-tls-renew.timer,
+  tuxwall-trap, tuxwall-tripwire, tuxwall-quarantine, tuxwall,
+  tuxwall-agent, tuxwall-devicewatch, cloudflared,
+  tuxwall-blocklist-update.timer, tuxwall-devicewatch-feeds.timer,
+  suricata-update.timer, crowdsec-hubupdate.timer, tuxwall-tls-renew.timer,
   tuxwall-kea-mirror.timer, dailyaidecheck.timer, crowdsec-dedupe.timer
 - More log lines: `sudo tuxwall-diag kea -n 200`,
   `sudo tuxwall-diag boot -n 200`

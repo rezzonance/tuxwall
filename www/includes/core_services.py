@@ -106,6 +106,8 @@ ENTRIES = (
       procs="zeek"),
     E("opencanary.service", "Honeypot (OpenCanary)", "security",
       "The WAN honeypot stops catching scanners (no canary bans).", may_be_off=True),
+    E("tuxwall-trap.service", "Honeypot trap service", "security",
+      "The honeypot tarpit stops: its WAN ports close and no scanner is trapped or banned."),
     E("tuxwall-tripwire.service", "Tripwire", "security",
       "Intrusion-class events no longer trigger the kill switch or its alerts.", may_be_off=True),
     E("tuxwall-quarantine.service", "Device quarantine", "security",

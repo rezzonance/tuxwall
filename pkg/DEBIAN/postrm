@@ -42,6 +42,11 @@ case "$1" in
       userdel tuxwall-devicewatch >/dev/null 2>&1 || true
     fi
     getent group tuxwall-devicewatch >/dev/null 2>&1 && groupdel tuxwall-devicewatch >/dev/null 2>&1 || true
+    # honeypot trap service account (3.6.3)
+    if getent passwd tuxwall-trap >/dev/null 2>&1; then
+      userdel tuxwall-trap >/dev/null 2>&1 || true
+    fi
+    getent group tuxwall-trap >/dev/null 2>&1 && groupdel tuxwall-trap >/dev/null 2>&1 || true
     systemctl daemon-reload 2>/dev/null || true
     ;;
 esac

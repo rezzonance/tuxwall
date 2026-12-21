@@ -25,6 +25,7 @@ import threading
 import time
 from collections import OrderedDict
 
+import trap_ctl as _trapctl  # the honeypot trap service's control channel (3.6.3)
 import wan as _wan          # WAN lookups (3.6.0 step 3a)
 
 _host = None
@@ -1827,6 +1828,17 @@ def start_canary_fw_watchdog():
 # hold each connection open with a clamped TCP window (tarpit), and auto-ban
 # the source via CrowdSec. Any connection to these ports is hostile by
 # definition, so no reputation cross-checking is needed before a ban.
+#
+# 3.6.3: this process (root) never accepts or reads a trap connection. It
+# binds the ports, hands the listening sockets to tuxwall-trap (an
+# unprivileged, sandboxed service: pkg/usr/local/sbin/tuxwall-trap) over
+# /run/tuxwall-trap/control.sock and closes its own copies; the firewall rule
+# opens only once the service confirmed it serves them. The service reports
+# opens/closes/drops as untrusted events (trap_ctl.py validates them); every
+# decision - hit count, threshold, never-ban guard, ban, report, firewall -
+# stays here. No service, a broken service or a dropped control connection =
+# no trap: the ufw allow rules go at once and the start is retried (fail
+# closed, there is no in-process fallback).
 def _honey_wan_iface():
     """The deception layer's WAN: wan.primary_wan(), re-read on every use (an
     import-time constant would freeze the answer from whenever the API happened
@@ -1849,17 +1861,22 @@ HONEY_REASON = "honeypot/tuxwall"
 # could hold unlimited threads/fds), and the hit counter is a bounded TTL map.
 HONEY_HITS_MAX = 20000       # distinct sources remembered for the threshold
 HONEY_HITS_TTL = 86400       # ... for a day after their last connection
-HONEY_ACCEPT_BACKOFF = 1.0   # seconds to pause after an accept() error
+HONEY_TRAP_RATE = 200        # accepts a second (all ports) the trap service may make
+HONEY_TRAP_PING = 30         # s of silence before the dashboard pings the trap service
+HONEY_CATCH_PER_MIN = 60     # new catches (ban + report) started per minute; the rest wait
+#                              for their next hit (bounds what a compromised trap service could
+#                              make root ban; real scanners come back)
 
 HONEY_STATE = {
     "listening": False,
     "wan_ip": None,
     "wan_ip6": None,
     "ports": [],
-    "threads": [],
+    "trap": None,            # trap_ctl.Channel to tuxwall-trap while the traps are served
+    "fw_closed": False,      # the trap service went away and its ufw rules were removed (3.6.3)
     "active": {},            # slot id -> {"ip","port","connected_at"}
     "per_ip": {},            # ip -> live tarpit slots
-    "gen": 0,                # bumped on stop: older tarpit threads exit
+    "gen": 0,                # bumped on every stop / loss of the trap service
     "traps": [],              # closed connection history (bounded)
     "hits": BoundedTTLMap(HONEY_HITS_MAX, HONEY_HITS_TTL),  # ip -> {"hits","first","last","actioned"}
     "stats": {"total": 0, "unique": 0, "wasted": 0, "banned": 0, "lan_guard": 0,
@@ -1868,7 +1885,7 @@ HONEY_STATE = {
     "log": [],
     "started_at": None,
     "error": None,
-    "sockets": {},      # port -> live bound trap socket
+    "sockets": {},      # listener id ("v4:23") -> port, served by tuxwall-trap (no socket here)
     "watchdog": None,
     "waiting_since": None,  # enabled, but the start found no WAN IPv4 yet: retrying (3.6.0)
     "last_fail": None,      # why the last start failed (apply_honeypot's error): names the wait
@@ -1880,12 +1897,13 @@ HONEY_STATE = {
 # (routable.d/50-tuxwall-wan-changed), until it listens or is disabled. Before 3.6.0 the boot
 # start was the only attempt: a WAN lease later than the API start left the traps dark.
 HONEY_WAIT_RETRY = 15
-HONEY_STOP = threading.Event()
 HONEY_APPLY_LOCK = threading.RLock()
+HONEY_START_LOCK = threading.RLock()   # serialises apply_honeypot (never taken under HONEY_APPLY_LOCK)
 HONEY_SLOT_IDS = itertools.count(1)
 HONEY_LAN_TTL = 300
 _HONEY_LAN = {"ts": 0.0, "nets": None}
 _HONEY_ACCEPT_ERR_LOGGED = {}
+_HONEY_CATCH_RATE = {"win": 0, "n": 0, "logged": 0}
 
 
 _LAN_NETS_WAN_KNOWN = [True]     # last state seen by _deception_lan_nets (logs a change once)
@@ -2175,46 +2193,15 @@ def _honey_release(sid):
         return a
 
 
-def _honey_tarpit(conn, ip, port, sid=None, gen=None):
-    """Hold one scanner connection open, dribbling one byte per tick."""
-    start = time.time()
-    sent = 0
-    try:
-        conn.settimeout(HONEY_TICK)
-        try:
-            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_WINDOW_CLAMP, 1)
-        except (AttributeError, OSError):
-            pass
-        while (not HONEY_STOP.is_set()
-               and (gen is None or HONEY_STATE["gen"] == gen)
-               and time.time() - start < HONEY_MAX_HOLD):
-            try:
-                if not conn.recv(1024):
-                    break  # remote closed
-            except socket.timeout:
-                pass
-            except OSError:
-                break
-            try:
-                conn.send(b"\x00")
-                sent += 1
-            except OSError:
-                break
-    finally:
-        try:
-            conn.close()
-        except OSError:
-            pass
-        duration = time.time() - start
-        if sid is not None:
-            _honey_release(sid)
-        with HONEY_APPLY_LOCK:
-            HONEY_STATE["stats"]["wasted"] += duration
-            HONEY_STATE["traps"].append({
-                "ip": ip, "port": port, "connected_at": start,
-                "duration": duration, "sent": sent,
-            })
-            HONEY_STATE["traps"] = HONEY_STATE["traps"][-400:]
+def _honey_trapped(ip, port, start, duration, sent):
+    """One tarpit connection ended (reported by the trap service, or lost with it)."""
+    with HONEY_APPLY_LOCK:
+        HONEY_STATE["stats"]["wasted"] += duration
+        HONEY_STATE["traps"].append({
+            "ip": ip, "port": port, "connected_at": start,
+            "duration": duration, "sent": sent,
+        })
+        HONEY_STATE["traps"] = HONEY_STATE["traps"][-400:]
 
 
 def _honey_bind(port, family, addr):
@@ -2260,105 +2247,228 @@ def _honey_conf_cached():
 def _honey_accept_error(port, exc):
     """accept() failed with the socket still open (EMFILE/ENFILE/ENOBUFS/
     ENOMEM/ECONNABORTED...): count it, log at most once a minute per port,
-    and keep the trap alive - an error must never kill the listener."""
+    and keep the trap alive - an error must never kill the listener. Since
+    3.6.3 the trap service accepts and reports the errno name (`exc` is that
+    checked name, e.g. "EMFILE")."""
     with HONEY_APPLY_LOCK:
         HONEY_STATE["stats"]["accept_errors"] += 1
         now = time.time()
         if now - _HONEY_ACCEPT_ERR_LOGGED.get(port, 0) < 60:
             return
         _HONEY_ACCEPT_ERR_LOGGED[port] = now
-    _honey_log("port {}: accept() failed ({}) - trap kept, retrying".format(
-        port, errno.errorcode.get(getattr(exc, "errno", 0) or 0, exc)))
+    name = exc if isinstance(exc, str) else errno.errorcode.get(getattr(exc, "errno", 0) or 0, exc)
+    _honey_log("port {}: accept() failed ({}) - trap kept, retrying".format(port, name))
 
 
-def _honey_close(conn):
-    try:
-        conn.close()
-    except OSError:
-        pass
-
-
-def _honey_listener(sock, port):
-    """Accept loop for one bound honeypot socket."""
+def _honey_catch_allowed(now=None):
+    """At most HONEY_CATCH_PER_MIN catches start per minute (3.6.3): the sources come from
+    the unprivileged trap service, so a compromised one must not make root ban the internet."""
+    now = time.time() if now is None else now
+    win = int(now // 60)
     with HONEY_APPLY_LOCK:
-        gen = HONEY_STATE["gen"]
-    try:
-        while not HONEY_STOP.is_set() and HONEY_STATE["gen"] == gen:
-            try:
-                conn, addr = sock.accept()
-            except socket.timeout:
-                continue
-            except OSError as exc:
-                if HONEY_STOP.is_set() or sock.fileno() == -1 or HONEY_STATE["gen"] != gen:
-                    return
-                _honey_accept_error(port, exc)
-                time.sleep(HONEY_ACCEPT_BACKOFF)
-                continue
-            ip = addr[0]
-            if _honey_is_lan(ip) or _honey_is_self(ip):
-                with HONEY_APPLY_LOCK:
-                    HONEY_STATE["stats"]["lan_guard"] += 1
-                _honey_close(conn)
-                continue
-            conf = _honey_conf_cached()
-            _, act = _honey_count_hit(ip, conf.get("ban_threshold") or 1)
-            if act:
-                try:
-                    threading.Thread(target=_honey_catch,
-                                     args=(ip, port, bool(conf.get("auto_ban"))),
-                                     name="honey-catch", daemon=True).start()
-                except RuntimeError:
-                    _honey_unaction(ip)
-                    with HONEY_APPLY_LOCK:
-                        HONEY_STATE["stats"]["thread_errors"] += 1
-            sid = _honey_admit(ip, port)
-            if sid is None:
-                # over capacity: drop instead of trap so threads/fds stay bounded
-                _honey_close(conn)
-                continue
-            try:
-                threading.Thread(target=_honey_tarpit, args=(conn, ip, port, sid, gen),
-                                 name="honey-tarpit", daemon=True).start()
-            except RuntimeError:
-                _honey_release(sid)
-                _honey_close(conn)
-                with HONEY_APPLY_LOCK:
-                    HONEY_STATE["stats"]["thread_errors"] += 1
-    finally:
+        r = _HONEY_CATCH_RATE
+        if r["win"] != win:
+            r.update(win=win, n=0)
+        if r["n"] < HONEY_CATCH_PER_MIN:
+            r["n"] += 1
+            return True
+        log = r["logged"] != win
+        r["logged"] = win
+    if log:
+        _honey_log("more than {} new sources this minute: the rest are caught on their next hit"
+                   .format(HONEY_CATCH_PER_MIN))
+    return False
+
+
+def _honey_hit(ip, port):
+    """One connection from ip (held or dropped over capacity): count it toward the threshold,
+    start the catch once it is reached. False for the LAN / own address (counted as a guard
+    close, never a hit)."""
+    if _honey_is_lan(ip) or _honey_is_self(ip):
+        with HONEY_APPLY_LOCK:
+            HONEY_STATE["stats"]["lan_guard"] += 1
+        return False
+    conf = _honey_conf_cached()
+    _, act = _honey_count_hit(ip, conf.get("ban_threshold") or 1)
+    if act:
+        if not _honey_catch_allowed():
+            _honey_unaction(ip)
+            return True
         try:
-            sock.close()
-        except OSError:
-            pass
+            threading.Thread(target=_honey_catch,
+                             args=(ip, port, bool(conf.get("auto_ban"))),
+                             name="honey-catch", daemon=True).start()
+        except RuntimeError:
+            _honey_unaction(ip)
+            with HONEY_APPLY_LOCK:
+                HONEY_STATE["stats"]["thread_errors"] += 1
+    return True
+
+
+def _honey_trap_event(ch, ev):
+    """Act on one event from the trap service. `ev` already passed trap_ctl's checks (shape,
+    canonical address, a port of this connection, limits); policy stays here."""
+    kind = ev["ev"]
+    if kind == "open":
+        ip, port = ev["src"], ev["port"]
+        _honey_hit(ip, port)
+        sid = _honey_admit(ip, port)
+        if sid is None:     # trap_ctl enforces the same caps: only a stale slot gets here
+            raise _trapctl.ProtocolError("more open connections than the limits allow")
+        ch.slots[ev["id"]] = sid
+    elif kind == "close":
+        sid = ch.slots.pop(ev["id"], None)
+        a = _honey_release(sid) if sid is not None else None
+        if a is not None:
+            # our own clock for the duration; the service only says how many bytes it sent
+            _honey_trapped(a["ip"], a["port"], a["connected_at"],
+                           max(0.0, time.time() - a["connected_at"]), int(ev["sent"]))
+    elif kind == "drop":
+        # over capacity: the service closed it; it still counts toward the threshold
+        if _honey_hit(ev["src"], ev["port"]):
+            with HONEY_APPLY_LOCK:
+                HONEY_STATE["stats"]["dropped"] += 1
+    elif kind == "lan":
+        with HONEY_APPLY_LOCK:
+            HONEY_STATE["stats"]["lan_guard"] += 1
+    elif kind == "aerr":
+        _honey_accept_error(ev["port"], ev["err"])
+    elif kind == "lclosed":
+        _honey_listener_closed(ch, ev["lid"])
+
+
+def _honey_listener_closed(ch, lid):
+    """The service closed one listener (its accept failed for good): the port loses its ufw
+    rule unless the other family still listens; the last one ends the connection (retried)."""
+    port = int(lid.split(":")[1])
+    with HONEY_APPLY_LOCK:
+        if HONEY_STATE["trap"] is not ch:
+            return
+        HONEY_STATE["sockets"].pop(lid, None)
+        still = port in HONEY_STATE["sockets"].values()
+        if not still and port in HONEY_STATE["ports"]:
+            HONEY_STATE["ports"].remove(port)
+        left = bool(HONEY_STATE["sockets"])
+    if not still:
+        _honey_ufw_deny(port)
+        _honey_log("trap on port {} died - firewall rule removed".format(port))
+    if not left:
+        raise _trapctl.TrapError("every trap listener failed")
+
+
+def _honey_trap_forget(ch):
+    """Release the slots still open on a finished control connection (the service closed
+    those connections with it; their byte count is unknown: 0)."""
+    now = time.time()
+    for cid in list(ch.slots):
+        a = _honey_release(ch.slots.pop(cid))
+        if a is not None:
+            _honey_trapped(a["ip"], a["port"], a["connected_at"], max(0.0, now - a["connected_at"]), 0)
+
+
+def _honey_trap_config():
+    """What the trap service needs for its own LAN guard: the never-trap networks (cached
+    LAN/VLAN/VPN list) and our WAN addresses."""
+    nets = [str(n) for n in _honey_lan_nets()][:500]
+    with HONEY_APPLY_LOCK:
+        own = [a for a in (HONEY_STATE.get("wan_ip"), HONEY_STATE.get("wan_ip6")) if a]
+    return nets, own
+
+
+def _honey_trap_reader(ch):
+    """Read the trap service's events until the connection ends. Anything wrong - EOF, a
+    malformed or implausible event, no answer to a ping, an error in our own handling - ends
+    it the same way: _honey_trap_lost (fail closed)."""
+    try:
+        while True:
+            line = ch.readline(HONEY_TRAP_PING)
+            if line is None:
+                ch.ping()            # silence: is it still there? (2nd silent period -> lost)
+            else:
+                ev = ch.parse(line)
+                if ev["ev"] not in ("pong", "stopped"):
+                    _honey_trap_event(ch, ev)
+            if time.time() - ch.cfg_at >= HONEY_LAN_TTL and not ch.stopping:
+                ch.refresh(*_honey_trap_config())
+    except EOFError:
+        why = "the trap service closed the connection"
+    except _trapctl.ProtocolError as exc:
+        why = "trap service misbehaved and was disconnected: %s" % exc
+    except _trapctl.TrapError as exc:
+        why = str(exc)
+    except OSError as exc:
+        why = "control connection error: %s" % (exc.strerror or type(exc).__name__)
+    except Exception as exc:     # our own bug: still never a trap without its watcher
+        why = "event handling failed: %s" % type(exc).__name__
+        print("[honeypot] trap event handling: %r" % (exc,), flush=True)
+    _honey_trap_lost(ch, why)
+
+
+def _honey_trap_lost(ch, why):
+    """The control connection to the trap service ended. A connection we stopped (disable,
+    rebind) only gets cleaned up. The live one: every trap is dead - the ufw allow rules go at
+    once (a rule never outlives its trap), then the start is retried until the service is back."""
+    with HONEY_APPLY_LOCK:
+        ch.dead = True
+        current = HONEY_STATE["trap"] is ch
+        if current:
+            HONEY_STATE["trap"] = None
+            HONEY_STATE["gen"] += 1
+            ports = list(HONEY_STATE["ports"])
+            HONEY_STATE.update(listening=False, ports=[], sockets={})
+    ch.close()
+    _honey_trap_forget(ch)
+    if not current or ch.stopping:
+        return
+    for p in ports:
+        _honey_ufw_deny(p)
+    msg = "trap service lost ({}) - firewall rules removed, retrying".format(why)
+    with HONEY_APPLY_LOCK:
+        HONEY_STATE["fw_closed"] = True
+        HONEY_STATE["last_fail"] = "trap service unavailable: " + why
+    _honey_log(msg)
+    if _honey_load_conf().get("enabled"):
+        _honey_wait_for_wan()
+        with HONEY_APPLY_LOCK:
+            HONEY_STATE["error"] = msg    # shown on the Deception page until a retry works
+
+
+def _honey_trap_start(bound, wan_ip, wan_ip6):
+    """Hand the bound listening sockets to tuxwall-trap -> the ready Channel, or TrapError.
+    The caller closes its own copies of the sockets whatever happens."""
+    ch = _trapctl.Channel.open()
+    try:
+        listeners = [(lid, int(lid.split(":")[1]), sock) for lid, sock in sorted(bound.items())]
+        nets = [str(n) for n in _honey_lan_nets()][:500]
+        own = [a for a in (wan_ip, wan_ip6) if a]
+        ch.listen(listeners, nets, own, {"total": HONEY_MAX_TOTAL, "per_ip": HONEY_MAX_PER_IP,
+                                         "hold": HONEY_MAX_HOLD, "tick": HONEY_TICK,
+                                         "rate": HONEY_TRAP_RATE})
+    except BaseException:
+        ch.close()
+        raise
+    return ch
+
+
+def _honey_fail_closed(ports):
+    """No trap service: no rule may stay open for these ports (also the persisted ones a
+    boot start would otherwise keep); the next successful start opens them again."""
+    for p in ports:
+        _honey_ufw_deny(p)
+    with HONEY_APPLY_LOCK:
+        HONEY_STATE["fw_closed"] = True
 
 
 def _honey_watchdog():
-    """Keep firewall rules no wider than the live trap sockets.
-
-    Every 60s: any port whose trap socket has died immediately loses its
-    UFW allow rule, so a service that later grabs that port can never
-    inherit WAN exposure from a dead tarpit. Exits when the honeypot is
-    no longer listening.
-    """
+    """Rebind on WAN address changes while listening (every 60 s); exits when
+    the honeypot is no longer listening. A dead trap no longer waits for this
+    loop (3.6.3): the trap service reports a failed listener at once, and a
+    lost control connection removes every rule at once (_honey_trap_lost)."""
     while True:
         time.sleep(60)
         with HONEY_APPLY_LOCK:
             if not HONEY_STATE["listening"]:
                 return
-            socks = dict(HONEY_STATE.get("sockets") or {})
-        dead = [p for p, s in socks.items() if s.fileno() == -1]
-        for port in dead:
-            _honey_ufw_deny(port)
-            with HONEY_APPLY_LOCK:
-                HONEY_STATE["sockets"].pop(port, None)
-                if port in HONEY_STATE["ports"]:
-                    HONEY_STATE["ports"].remove(port)
-            _honey_log("watchdog: trap on port {} died - firewall rule removed".format(port))
-        if dead:
-            with HONEY_APPLY_LOCK:
-                if not HONEY_STATE["sockets"] and HONEY_STATE["listening"]:
-                    HONEY_STATE["listening"] = False
-                    HONEY_STATE["error"] = "all traps died - firewall rules removed"
-                    _honey_log("all traps dead - honeypot stopped")
 
         # Rebind on WAN address changes. Dynamic WAN addresses (Xfinity
         # IPv4 and IPv6) can appear seconds after boot — a boot-time bind
@@ -2431,39 +2541,52 @@ def _honey_ufw_deny(port):
 
 
 def _honey_stop_listeners():
+    """Stop the traps of the current control connection: the service closes every listener
+    and held connection, reports the closes, and ends the connection."""
     with HONEY_APPLY_LOCK:
-        HONEY_STATE["gen"] += 1     # listeners + tarpits of this generation exit
-    HONEY_STOP.set()
-    for t in HONEY_STATE["threads"]:
-        t.join(timeout=3)
-    HONEY_STATE["threads"] = []
-    HONEY_STOP.clear()
+        ch = HONEY_STATE["trap"]
+        HONEY_STATE["trap"] = None
+        HONEY_STATE["gen"] += 1
+    if ch is not None:
+        ch.stop()
+        t = ch.reader
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=3)
+        ch.close()
+        _honey_trap_forget(ch)
     with HONEY_APPLY_LOCK:
         HONEY_STATE["listening"] = False
         HONEY_STATE["ports"] = []
         HONEY_STATE["sockets"] = {}
-        # live tarpit slots stay counted until their threads close them
-        # (within one HONEY_TICK): resetting the map here let a WAN rebind
-        # double the real number of held fds
 
 
 def apply_honeypot(conf, touch_ufw=False):
+    """(Re)start or stop the honeypot listeners per conf: one start at a time (3.6.3; the
+    watchdog, the waiting loop and the API can all call it)."""
+    with HONEY_START_LOCK:
+        return _honey_apply(conf, touch_ufw)
+
+
+def _honey_apply(conf, touch_ufw=False):
     """(Re)start or stop the honeypot listeners per conf.
 
     touch_ufw=True adds/removes the WAN allow rules (used by the API
-    endpoint; skipped at boot since UFW rules persist).
+    endpoint; skipped at boot since UFW rules persist - unless a lost trap
+    service removed them, then the next successful start opens them again).
+    The listening sockets are bound here (root) and handed to tuxwall-trap;
+    this process keeps none of them.
     """
     with HONEY_APPLY_LOCK:
-        if HONEY_STATE["threads"]:
-            busy = True
-        else:
-            busy = False
+        busy = HONEY_STATE["trap"] is not None
     if busy:
         _honey_stop_listeners()
     if not conf.get("enabled"):
         if touch_ufw:
             for p in _honey_valid_ports(conf.get("ports")):
                 _honey_ufw_deny(p)
+        with HONEY_APPLY_LOCK:      # switched off: a lost trap service is no longer an error
+            if (HONEY_STATE["error"] or "").startswith("trap service"):
+                HONEY_STATE["error"] = None
         _honey_log("honeypot disabled")
         return {"ok": True, "enabled": False}
     wan_ip = _honey_wan_ip()
@@ -2476,8 +2599,8 @@ def apply_honeypot(conf, touch_ufw=False):
         HONEY_STATE["last_fail"] = "no valid ports configured"
         return {"ok": False, "error": HONEY_STATE["last_fail"]}
     wan_ip6 = _honey_wan6()
-    # bind every port FIRST (both families); only bound ports get the
-    # firewall allow rule (one UFW rule covers v4 and v6)
+    # bind every port FIRST (both families); only bound ports that the trap
+    # service then serves get the firewall allow rule (one UFW rule covers v4 and v6)
     bound = {}
     for p in ports:
         sock = _honey_bind(p, socket.AF_INET, wan_ip)
@@ -2491,32 +2614,55 @@ def apply_honeypot(conf, touch_ufw=False):
         HONEY_STATE["last_fail"] = "no ports could be bound on {}".format(wan_ip)
         return {"ok": False, "error": HONEY_STATE["last_fail"]}
     bound_ports = sorted({int(k.split(":")[1]) for k in bound})
-    if touch_ufw:
-        for p in bound_ports:
-            _honey_ufw_allow(p)
-    for key, sock in bound.items():
-        t = threading.Thread(
-            target=_honey_listener, args=(sock, int(key.split(":")[1])),
-            daemon=True)
-        t.start()
-        with HONEY_APPLY_LOCK:
-            HONEY_STATE["threads"].append(t)
+    ch, why = None, None
+    try:
+        ch = _honey_trap_start(bound, wan_ip, wan_ip6)
+    except _trapctl.TrapError as exc:
+        why = str(exc)
+    finally:
+        for sock in bound.values():      # handed over (or not): root keeps no trap socket
+            try:
+                sock.close()
+            except OSError:
+                pass
+    if ch is None:
+        HONEY_STATE["last_fail"] = "trap service unavailable: {}".format(why)
+        _honey_log(HONEY_STATE["last_fail"] + " - nothing listens, firewall rules removed")
+        _honey_fail_closed(ports)
+        return {"ok": False, "error": HONEY_STATE["last_fail"]}
     with HONEY_APPLY_LOCK:
-        HONEY_STATE["sockets"] = dict(bound)
+        open_fw = touch_ufw or HONEY_STATE["fw_closed"]
+        HONEY_STATE["trap"] = ch
+        HONEY_STATE["sockets"] = {lid: int(lid.split(":")[1]) for lid in bound}
         HONEY_STATE["listening"] = True
         HONEY_STATE["wan_ip"] = wan_ip
         HONEY_STATE["wan_ip6"] = wan_ip6
         HONEY_STATE["ports"] = bound_ports
         HONEY_STATE["started_at"] = time.time()
-        if HONEY_STATE["error"] and HONEY_STATE["error"].startswith("port "):
-            HONEY_STATE["error"] = None  # bind errors from this cycle are stale
+        err = HONEY_STATE["error"] or ""
+        if err.startswith("port ") or err.startswith("trap service"):
+            HONEY_STATE["error"] = None  # bind / trap service errors from before are stale
+    t = threading.Thread(target=_honey_trap_reader, args=(ch,), name="honey-trap-ctl", daemon=True)
+    ch.reader = t
+    t.start()
+    if open_fw:
+        for p in bound_ports:
+            _honey_ufw_allow(p)
+        with HONEY_APPLY_LOCK:
+            HONEY_STATE["fw_closed"] = False
+            dead = ch.dead
+        if dead:                         # lost while the rules were being added
+            for p in bound_ports:
+                _honey_ufw_deny(p)
+            with HONEY_APPLY_LOCK:
+                HONEY_STATE["fw_closed"] = True
     wd = HONEY_STATE.get("watchdog")
     if not wd or not wd.is_alive():
         wd = threading.Thread(target=_honey_watchdog, daemon=True)
         wd.start()
         with HONEY_APPLY_LOCK:
             HONEY_STATE["watchdog"] = wd
-    _honey_log("honeypot active on {}{} ports {}{}".format(
+    _honey_log("honeypot active on {}{} ports {}{} (served by tuxwall-trap)".format(
         wan_ip, " / " + wan_ip6 if wan_ip6 else "", bound_ports,
         "" if len(bound_ports) == len(ports)
         else " (skipped {})".format(sorted(set(ports) - set(bound_ports)))))
@@ -2539,7 +2685,8 @@ def start_honeypot_at_boot():
 # What a failed start waits for (3.6.0): the log and the dashboard name the cause - it is not
 # always the WAN address (a port another program holds, no valid port in the settings).
 HONEY_WAIT_TEXT = {"wan": "the WAN address", "port": "a free honeypot port",
-                   "ports": "a valid port in the honeypot settings", "other": "the honeypot to start"}
+                   "ports": "a valid port in the honeypot settings", "other": "the honeypot to start",
+                   "trap": "the trap service (tuxwall-trap)"}
 
 
 def _honey_wait_cause(err):
@@ -2551,6 +2698,8 @@ def _honey_wait_cause(err):
         return "port"
     if e.startswith("no valid ports"):
         return "ports"
+    if e.startswith("trap service"):
+        return "trap"
     return "other"
 
 
@@ -2630,10 +2779,12 @@ def build_honeypot():
             "started_at": HONEY_STATE["started_at"],
             "error": HONEY_STATE["error"],
             # waiting for a WAN IPv4 (a notice); a retry that fails otherwise shows its error instead
-            "waiting_for_wan": HONEY_STATE["waiting_since"] if not HONEY_STATE["error"] else None,
+            "waiting_for_wan": (HONEY_STATE["waiting_since"]
+                                if not HONEY_STATE["error"] and not HONEY_STATE["listening"] else None),
             # what it waits for: "wan" | "port" | "ports" | "other" (3.6.0; None when not waiting)
             "waiting_for": ((HONEY_STATE["wait_causes"] or ["other"])[-1]
-                            if HONEY_STATE["waiting_since"] and not HONEY_STATE["error"] else None),
+                            if HONEY_STATE["waiting_since"] and not HONEY_STATE["error"]
+                            and not HONEY_STATE["listening"] else None),
             "stats": dict(HONEY_STATE["stats"]),
             "active_count": len(HONEY_STATE["active"]),
             "limits": {"total": HONEY_MAX_TOTAL, "per_ip": HONEY_MAX_PER_IP,
@@ -2658,8 +2809,9 @@ def build_honeypot():
         "ok": True,
         "conf": _honey_load_conf(),
         "state": state,
-        "hint": ("Listening sockets bind the WAN address only; LAN/WG "
-                 "sources are closed immediately and never counted."),
+        "hint": ("Listening sockets bind the WAN address only and are served by the "
+                 "unprivileged tuxwall-trap service; LAN/WG sources are closed "
+                 "immediately and never counted."),
     }
 
 

@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""tuxwall-trap - the WAN honeypot's tarpit, run without root (3.6.3).
+
+The dashboard API (tuxwall.service, root) decides everything about the
+honeypot: the ports, the WAN addresses, the firewall rules, the hit counting,
+the CrowdSec ban and the community report. It binds each trap port on the WAN
+address only and hands the LISTENING sockets to this daemon over a Unix
+socket (SCM_RIGHTS), then closes its own copies. From then on every accept(),
+recv() and send() on a trap connection happens here, as the unprivileged
+tuxwall-trap account in a systemd sandbox with no capabilities: internet
+traffic is never read by a root process.
+
+What this daemon does, nothing more:
+  - accepts on the listeners it was handed (at most `rate` accepts a second
+    in total; an accept() error pauses that listener for one second);
+  - closes a LAN / VPN / own-address source at once (the networks and
+    addresses come from the dashboard) and reports a "lan" event;
+  - caps held connections (`total` overall, `per_ip` per source); a
+    connection over a cap is closed and reported as "drop" (it still counts
+    toward the ban threshold on the dashboard);
+  - holds every other connection as a tarpit: TCP window clamped to 1, one
+    NUL byte every `tick` seconds, whatever the client sends is read and
+    thrown away, closed after `hold` seconds at most;
+  - reports each step to the dashboard as one JSON object per line.
+
+Control socket: /run/tuxwall-trap/control.sock (mode 0600, the unit's
+RuntimeDirectory). Only uid 0 may connect (SO_PEERCRED); any other peer is
+closed unread. One control connection at a time: a new root connection
+replaces the old one. When the control connection ends - the dashboard
+restarted, stopped the honeypot, or the line broke - every listener and
+every held connection is closed at once: nothing listens without a
+dashboard that can see it and keep the firewall in step.
+
+Protocol (newline-delimited JSON; dashboard -> daemon):
+  {"op":"hello","v":1}
+  {"op":"listen","listeners":[{"lid":"v4:23","port":23},...],
+   "lan":["192.0.2.0/24",...],"self":["203.0.113.5",...],
+   "limits":{"total":256,"per_ip":8,"hold":14400,"tick":10,"rate":200}}
+      sent with exactly one listening socket per listener (same order)
+  {"op":"config","lan":[...],"self":[...]}      refresh, same connection
+  {"op":"ping","n":N}
+  {"op":"stop"}           close everything, report, then end the connection
+daemon -> dashboard:
+  {"ev":"hello","v":1}
+  {"ev":"ready","lids":[...]}          the listeners are being served
+  {"ev":"error","msg":"..."}           the listen request was refused
+  {"ev":"open","id":N,"src":"...","port":P,"t":T}
+  {"ev":"close","id":N,"dur":S,"sent":B}
+  {"ev":"drop","src":"...","port":P}   over a cap, closed
+  {"ev":"lan","port":P}                LAN / own address, closed
+  {"ev":"aerr","port":P,"err":"EMFILE"}
+  {"ev":"lclosed","lid":"v4:23"}       a listener failed and was closed
+  {"ev":"pong","n":N}
+  {"ev":"stopped"}
+
+The dashboard treats every byte from here as untrusted (www/includes/
+trap_ctl.py): a malformed or implausible event disconnects this daemon, which
+then closes everything. tools/trap_service_check.py runs it on loopback.
+
+  tuxwall-trap run [--socket PATH] [--allow-uid UID]
+"""
+import argparse
+import errno
+import ipaddress
+import json
+import os
+import selectors
+import signal
+import socket
+import stat
+import struct
+import sys
+import time
+
+PROTO = 1
+CONTROL_SOCK = "/run/tuxwall-trap/control.sock"
+MAX_IN_LINE = 64 * 1024        # bytes in one line from the dashboard
+MAX_IN_FDS = 64                # file descriptors waiting for a listen line
+MAX_OUT = 1024 * 1024          # unsent events before the dashboard counts as stuck
+MAX_LISTENERS = 32             # 16 ports x 2 families (the dashboard's own cap)
+MAX_NETS = 512
+READ_CHUNK = 1024              # bytes read (and dropped) per readable tarpit socket
+LIMITS = {                     # key: (default, lowest, highest)
+    "total": (256, 1, 4096),
+    "per_ip": (8, 1, 4096),
+    "hold": (4 * 3600.0, 1.0, 7 * 86400.0),
+    "tick": (10.0, 0.05, 600.0),
+    "rate": (200, 1, 100000),
+}
+ACCEPT_BACKOFF = 1.0
+STOP = [False]
+
+
+def log(msg):
+    print("tuxwall-trap: %s" % msg, file=sys.stderr, flush=True)
+
+
+def plain_ip(text):
+    """'::ffff:198.51.100.7' -> IPv4Address; scope ids dropped; None if invalid."""
+    try:
+        a = ipaddress.ip_address(str(text).split("%")[0])
+    except ValueError:
+        return None
+    if a.version == 6 and a.ipv4_mapped is not None:
+        return a.ipv4_mapped
+    return a
+
+
+def parse_limits(raw):
+    out = {}
+    raw = raw if isinstance(raw, dict) else {}
+    for k, (dflt, lo, hi) in LIMITS.items():
+        v = raw.get(k, dflt)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            v = dflt
+        v = max(lo, min(hi, v))
+        out[k] = float(v) if isinstance(dflt, float) else int(v)
+    return out
+
+
+def parse_nets(raw):
+    nets = []
+    for n in (raw if isinstance(raw, list) else [])[:MAX_NETS]:
+        try:
+            nets.append(ipaddress.ip_network(str(n), strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def parse_addrs(raw):
+    out = set()
+    for a in (raw if isinstance(raw, list) else [])[:MAX_NETS]:
+        p = plain_ip(a)
+        if p is not None:
+            out.add(p)
+    return out
+
+
+class Held:
+    __slots__ = ("sock", "cid", "src", "port", "start", "next_tick", "sent")
+
+    def __init__(self, sock, cid, src, port, now, tick):
+        self.sock, self.cid, self.src, self.port = sock, cid, src, port
+        self.start, self.next_tick, self.sent = now, now + tick, 0
+
+
+class Listener:
+    __slots__ = ("sock", "lid", "port", "paused_until", "registered")
+
+    def __init__(self, sock, lid, port):
+        self.sock, self.lid, self.port = sock, lid, port
+        self.paused_until = 0.0
+        self.registered = False
+
+
+class Session:
+    """One control connection from the dashboard and everything it owns."""
+
+    def __init__(self, daemon, sock):
+        self.d, self.sock = daemon, sock
+        self.inbuf = bytearray()
+        self.outbuf = bytearray()
+        self.fds = []
+        self.listeners = {}          # fileno -> Listener
+        self.held = {}               # fileno -> Held
+        self.per_ip = {}
+        self.lan = []
+        self.own = set()
+        self.limits = parse_limits({})
+        self.next_id = 1
+        self.rate_window = 0
+        self.rate_used = 0
+        self.closing = False
+        self.hello = False
+        sock.setblocking(False)
+        daemon.sel.register(sock, selectors.EVENT_READ, ("ctl", self))
+
+    # -- output -------------------------------------------------------------
+    def emit(self, obj):
+        if self.closing and obj.get("ev") not in ("close", "stopped"):
+            return
+        self.outbuf += json.dumps(obj, separators=(",", ":")).encode() + b"\n"
+        if len(self.outbuf) > MAX_OUT:
+            log("the dashboard does not read its events - control connection dropped")
+            self.d.end_session(self, flush=False)
+            return
+        self.flush()
+
+    def flush(self):
+        while self.outbuf:
+            try:
+                n = self.sock.send(self.outbuf)
+            except (BlockingIOError, InterruptedError):
+                break
+            except OSError:
+                self.d.end_session(self, flush=False)
+                return
+            del self.outbuf[:n]
+        self.d.watch_ctl(self, bool(self.outbuf))
+
+    # -- input --------------------------------------------------------------
+    def on_readable(self):
+        try:
+            data, fds, _flags, _addr = socket.recv_fds(self.sock, 65536, MAX_IN_FDS)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            self.d.end_session(self, flush=False)
+            return
+        self.fds.extend(fds)
+        if not data:
+            self.d.end_session(self, flush=False)
+            return
+        if len(self.fds) > MAX_IN_FDS:
+            log("too many file descriptors from the dashboard - control connection dropped")
+            self.d.end_session(self, flush=False)
+            return
+        self.inbuf += data
+        while self.d.session is self and not self.closing:
+            nl = self.inbuf.find(b"\n")
+            if nl < 0:
+                if len(self.inbuf) > MAX_IN_LINE:
+                    log("control line too long - control connection dropped")
+                    self.d.end_session(self, flush=False)
+                return
+            line = bytes(self.inbuf[:nl])
+            del self.inbuf[:nl + 1]
+            try:
+                msg = json.loads(line.decode("utf-8"))
+            except ValueError:
+                msg = None
+            if not isinstance(msg, dict):
+                log("unreadable control line - control connection dropped")
+                self.d.end_session(self, flush=False)
+                return
+            self.on_message(msg)
+
+    def take_fds(self, n):
+        got, self.fds = self.fds[:n], self.fds[n:]
+        return got
+
+    def drop_fds(self):
+        for fd in self.fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds = []
+
+    def on_message(self, msg):
+        op = msg.get("op")
+        if op == "hello":
+            self.hello = True
+            self.emit({"ev": "hello", "v": PROTO})
+        elif not self.hello:
+            log("control message before hello - control connection dropped")
+            self.d.end_session(self, flush=False)
+        elif op == "listen":
+            self.on_listen(msg)
+        elif op == "config":
+            self.lan = parse_nets(msg.get("lan"))
+            self.own = parse_addrs(msg.get("self"))
+        elif op == "ping":
+            n = msg.get("n")
+            self.emit({"ev": "pong", "n": n if isinstance(n, int) and not isinstance(n, bool) else 0})
+        elif op == "stop":
+            self.d.end_session(self, flush=True)
+        else:
+            log("unknown control op - ignored")
+
+    def on_listen(self, msg):
+        spec = msg.get("listeners")
+        if self.listeners or not isinstance(spec, list) or not 0 < len(spec) <= MAX_LISTENERS:
+            self.drop_fds()
+            self.emit({"ev": "error", "msg": "bad listen request"})
+            return
+        fds = self.take_fds(len(spec))
+        socks, err = [], None
+        for item, fd in zip(spec, fds):
+            try:
+                s = socket.socket(fileno=fd)
+            except OSError:
+                os.close(fd)
+                err = err or "not a socket"
+                continue
+            socks.append(s)
+            if err:
+                continue
+            lid = item.get("lid") if isinstance(item, dict) else None
+            port = item.get("port") if isinstance(item, dict) else None
+            if (not isinstance(lid, str) or not isinstance(port, int) or isinstance(port, bool)
+                    or not 1 <= port <= 65535):
+                err = "bad listener entry"
+            elif s.type != socket.SOCK_STREAM or s.family not in (socket.AF_INET, socket.AF_INET6):
+                err = "not a TCP socket"
+            elif not s.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+                err = "not a listening socket"
+            elif s.getsockname()[1] != port:
+                err = "port mismatch"
+        if len(fds) != len(spec):
+            err = err or "%d sockets for %d listeners" % (len(fds), len(spec))
+        if err:
+            for s in socks:
+                s.close()
+            self.drop_fds()
+            self.emit({"ev": "error", "msg": err})
+            return
+        self.lan = parse_nets(msg.get("lan"))
+        self.own = parse_addrs(msg.get("self"))
+        self.limits = parse_limits(msg.get("limits"))
+        for item, s in zip(spec, socks):
+            s.setblocking(False)
+            lst = Listener(s, item["lid"], item["port"])
+            self.listeners[s.fileno()] = lst
+            self.d.watch_listener(lst, True)
+        self.emit({"ev": "ready", "lids": [it["lid"] for it in spec]})
+        log("serving %d trap listener(s) on port(s) %s" % (
+            len(spec), ",".join(str(p) for p in sorted({it["port"] for it in spec}))))
+
+    # -- traps --------------------------------------------------------------
+    def is_ours(self, a):
+        if a is None or (a.version == 6 and not a.is_global):
+            return True
+        if a in self.own:
+            return True
+        return any(a.version == n.version and a in n for n in self.lan)
+
+    def on_accept(self, lst, now):
+        while self.d.session is self and lst.registered:
+            win = int(now)
+            if win != self.rate_window:
+                self.rate_window, self.rate_used = win, 0
+            if self.rate_used >= self.limits["rate"]:
+                self.pause_all(win + 1)
+                return
+            try:
+                conn, addr = lst.sock.accept()
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError as exc:
+                code = exc.errno or 0
+                if code in (errno.EBADF, errno.ENOTSOCK, errno.EINVAL):
+                    self.close_listener(lst)
+                    return
+                self.emit({"ev": "aerr", "port": lst.port, "err": errno.errorcode.get(code, "unknown")})
+                lst.paused_until = now + ACCEPT_BACKOFF
+                self.d.watch_listener(lst, False)
+                return
+            self.rate_used += 1
+            self.admit(conn, addr, lst.port, now)
+
+    def admit(self, conn, addr, port, now):
+        a = plain_ip(addr[0] if addr else "")
+        if self.is_ours(a):
+            conn.close()
+            self.emit({"ev": "lan", "port": port})
+            return
+        src = str(a)
+        if len(self.held) >= self.limits["total"] or self.per_ip.get(src, 0) >= self.limits["per_ip"]:
+            conn.close()
+            self.emit({"ev": "drop", "src": src, "port": port})
+            return
+        try:
+            conn.setblocking(False)
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_WINDOW_CLAMP, 1)
+            except (AttributeError, OSError):
+                pass
+            self.d.sel.register(conn, selectors.EVENT_READ, ("held", self))
+        except (OSError, ValueError):
+            conn.close()
+            return
+        cid = self.next_id
+        self.next_id += 1
+        h = Held(conn, cid, src, port, now, self.limits["tick"])
+        self.held[conn.fileno()] = h
+        self.per_ip[src] = self.per_ip.get(src, 0) + 1
+        self.emit({"ev": "open", "id": cid, "src": src, "port": port, "t": round(now, 3)})
+
+    def on_held_readable(self, fd, now):
+        h = self.held.get(fd)
+        if h is None:
+            return
+        try:
+            data = h.sock.recv(READ_CHUNK)     # read and dropped: never parsed
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            data = b""
+        if not data:
+            self.release(fd, now)
+
+    def release(self, fd, now, report=True):
+        h = self.held.pop(fd, None)
+        if h is None:
+            return
+        try:
+            self.d.sel.unregister(h.sock)
+        except (KeyError, ValueError):
+            pass
+        try:
+            h.sock.close()
+        except OSError:
+            pass
+        n = self.per_ip.get(h.src, 0) - 1
+        if n > 0:
+            self.per_ip[h.src] = n
+        else:
+            self.per_ip.pop(h.src, None)
+        if report:
+            self.emit({"ev": "close", "id": h.cid, "dur": round(max(0.0, now - h.start), 3), "sent": h.sent})
+
+    def tick(self, now):
+        """Dribble, expire, and wake paused listeners."""
+        hold = self.limits["hold"]
+        tick = self.limits["tick"]
+        for fd, h in list(self.held.items()):
+            if now - h.start >= hold:
+                self.release(fd, now)
+                continue
+            if now >= h.next_tick:
+                h.next_tick = now + tick
+                try:
+                    if h.sock.send(b"\x00"):
+                        h.sent += 1
+                except (BlockingIOError, InterruptedError):
+                    pass                     # window clamped full: try next tick
+                except OSError:
+                    self.release(fd, now)
+        for lst in list(self.listeners.values()):
+            if not lst.registered and now >= lst.paused_until:
+                self.d.watch_listener(lst, True)
+
+    def next_due(self, now):
+        due = now + 1.0
+        for h in self.held.values():
+            due = min(due, h.next_tick, h.start + self.limits["hold"])
+        for lst in self.listeners.values():
+            if not lst.registered:
+                due = min(due, lst.paused_until)
+        return max(0.0, due - now)
+
+    def pause_all(self, until):
+        for lst in self.listeners.values():
+            lst.paused_until = max(lst.paused_until, until)
+            self.d.watch_listener(lst, False)
+
+    def close_listener(self, lst, report=True):
+        self.d.watch_listener(lst, False)
+        self.listeners.pop(lst.sock.fileno(), None)
+        try:
+            lst.sock.close()
+        except OSError:
+            pass
+        if report:
+            self.emit({"ev": "lclosed", "lid": lst.lid})
+
+    def close_all(self, report):
+        now = time.time()
+        for lst in list(self.listeners.values()):
+            self.close_listener(lst, report=False)
+        self.listeners = {}
+        for fd in list(self.held):
+            self.release(fd, now, report=report)
+        self.drop_fds()
+
+
+class Daemon:
+    def __init__(self, path, allow_uid):
+        self.path, self.allow_uid = path, allow_uid
+        self.sel = selectors.DefaultSelector()
+        self.session = None
+        self.srv = None
+
+    def listen(self):
+        old = os.umask(0o077)
+        try:
+            try:
+                st = os.lstat(self.path)
+                if stat.S_ISSOCK(st.st_mode):
+                    os.unlink(self.path)
+            except FileNotFoundError:
+                pass
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(self.path)
+        finally:
+            os.umask(old)
+        os.chmod(self.path, 0o600)
+        srv.listen(4)
+        srv.setblocking(False)
+        self.srv = srv
+        self.sel.register(srv, selectors.EVENT_READ, ("srv", None))
+
+    def watch_ctl(self, sess, want_write):
+        ev = selectors.EVENT_READ | (selectors.EVENT_WRITE if want_write else 0)
+        try:
+            self.sel.modify(sess.sock, ev, ("ctl", sess))
+        except (KeyError, ValueError, OSError):
+            pass
+
+    def watch_listener(self, lst, on):
+        if on and not lst.registered:
+            try:
+                self.sel.register(lst.sock, selectors.EVENT_READ, ("listener", lst))
+                lst.registered = True
+            except (KeyError, ValueError, OSError):
+                pass
+        elif not on and lst.registered:
+            try:
+                self.sel.unregister(lst.sock)
+            except (KeyError, ValueError):
+                pass
+            lst.registered = False
+
+    def on_control_connect(self):
+        try:
+            conn, _ = self.srv.accept()
+        except OSError:
+            return
+        try:
+            pid, uid, gid = struct.unpack("3i", conn.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        except OSError:
+            uid = -1
+        if uid != self.allow_uid:
+            log("refused a control connection from uid %d (only uid %d may connect)" % (uid, self.allow_uid))
+            conn.close()
+            return
+        if self.session is not None:
+            log("a new control connection replaces the old one")
+            self.end_session(self.session, flush=False)
+        self.session = Session(self, conn)
+
+    def end_session(self, sess, flush):
+        """Close every listener and held connection of this control connection,
+        then the connection itself (flush=True: report the closes first)."""
+        if sess.closing:
+            return
+        sess.closing = True
+        sess.close_all(report=flush)
+        if flush:
+            sess.emit({"ev": "stopped"})
+            try:
+                sess.sock.setblocking(True)
+                sess.sock.settimeout(2)
+                sess.sock.sendall(bytes(sess.outbuf))
+            except OSError:
+                pass
+        try:
+            self.sel.unregister(sess.sock)
+        except (KeyError, ValueError):
+            pass
+        try:
+            sess.sock.close()
+        except OSError:
+            pass
+        if self.session is sess:
+            self.session = None
+            log("control connection closed - every trap listener and held connection closed")
+
+    def run(self):
+        self.listen()
+        log("ready on %s (control from uid %d only)" % (self.path, self.allow_uid))
+        while not STOP[0]:
+            now = time.time()
+            sess = self.session
+            timeout = sess.next_due(now) if sess else 1.0
+            try:
+                events = self.sel.select(timeout)
+            except InterruptedError:
+                continue
+            now = time.time()
+            for key, mask in events:
+                kind, obj = key.data
+                if kind == "srv":
+                    self.on_control_connect()
+                elif kind == "ctl":
+                    if mask & selectors.EVENT_WRITE and self.session is obj:
+                        obj.flush()
+                    if mask & selectors.EVENT_READ and self.session is obj:
+                        obj.on_readable()
+                elif kind == "listener":
+                    if self.session is not None and obj.registered:
+                        self.session.on_accept(obj, now)
+                elif kind == "held":
+                    if self.session is obj:
+                        obj.on_held_readable(key.fd, now)
+            if self.session is not None:
+                self.session.tick(time.time())
+        if self.session is not None:
+            self.end_session(self.session, flush=False)
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+        log("stopped")
+
+
+def _on_term(signum, frame):
+    STOP[0] = True
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="tuxwall-trap", description="TuxWall honeypot tarpit (unprivileged)")
+    sub = ap.add_subparsers(dest="cmd")
+    r = sub.add_parser("run", help="serve the trap listeners the dashboard hands over")
+    r.add_argument("--socket", default=CONTROL_SOCK, help="control socket path")
+    r.add_argument("--allow-uid", type=int, default=0,
+                   help="the only uid that may connect to the control socket (default 0, root)")
+    args = ap.parse_args(argv)
+    if args.cmd != "run":
+        ap.print_help()
+        return 2
+    if os.geteuid() == 0:
+        log("refusing to run as root: the unit runs this as the tuxwall-trap account")
+        return 1
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+    Daemon(args.socket, args.allow_uid).run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
