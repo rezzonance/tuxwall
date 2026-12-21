@@ -153,5 +153,20 @@ check(inc.get("portowner:53/udp", ("",))[0] == "warning", "partial conflict on 5
 _, inc = run(ss("LISTEN 0 4096 192.168.1.1:22 0.0.0.0:*"), "")
 check(inc == {}, "no users -> no attribution, no incident: %r" % inc)
 
+# --- 13. the trap service holds the honeypot ports by design (3.6.3) --------
+# the dashboard hands its listening sockets to tuxwall-trap (python3, its own pid):
+# as an expected unit it is no stranger, without it every trap port is "held by python3"
+check("tuxwall-trap.service" in A._alg.PORT_EXPECTED_UNITS, "tuxwall-trap.service is an expected port owner")
+check("tuxwall.service" in A._alg.PORT_EXPECTED_UNITS and "opencanary.service" in A._alg.PORT_EXPECTED_UNITS,
+      "the dashboard and the canary stay expected owners")
+TRAP_ROW = ss(row(WAN + ":23", '("python3",pid=4239,fd=6)'))
+_sockets = A._alg._systemd_socket_listeners("")
+_l = A._alg._parse_ss_listeners("tcp", TRAP_ROW, _sockets, comm_of={4239: "python3"}.get)
+_claim = {(23, "tcp"): "the deception layer (honeypot)"}
+inc = A._alg._port_owner_incidents(_l, _claim, {4239}, A._alg.PORT_EXPECTED_COMMS, {WAN})
+check(inc == {}, "trap service pid on a honeypot port: no incident: %r" % inc)
+inc = A._alg._port_owner_incidents(_l, _claim, set(), A._alg.PORT_EXPECTED_COMMS, {WAN})
+check(inc.get("portowner:23/tcp", ("",))[0] == "critical", "the same listener from an unknown pid still alerts: %r" % inc)
+
 print("port_owner_check: %d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

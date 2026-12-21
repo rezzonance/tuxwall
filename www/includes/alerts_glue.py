@@ -620,6 +620,12 @@ SOCKET_SERVICE_COMMS = {"ssh": "sshd", "sshd": "sshd"}
 # shares port 22 with the WAN-side canary SSH by design (real sshd: LAN/VPN
 # addresses only; canary: WAN only); _port_owner_incidents catches the
 # dangerous variant of that split.
+# Units whose MainPID may hold a claimed port. tuxwall-trap.service (3.6.3) holds the
+# honeypot ports the dashboard handed it: without it here every trap port raised
+# "Port N/tcp is held by python3" (seen on the first live install).
+PORT_EXPECTED_UNITS = ("unbound.service", "kea-dhcp4-server.service", "nginx.service",
+                       "opencanary.service", "tuxwall.service", "tuxwall-trap.service",
+                       "tuxwall-agent.service", "tuxwall-collector.service")
 PORT_EXPECTED_COMMS = frozenset({"unbound", "kea-dhcp4", "kea-ctrl-agent", "nginx",
                                  "twistd", "avahi-daemon", "chronyd", "dbus-daemon",
                                  "sshd"})
@@ -1205,9 +1211,7 @@ def _incident_conditions():
 
     # expected owners: MainPIDs of the core units + well-known service names
     expected_pids = set()
-    for unit in ("unbound.service", "kea-dhcp4-server.service", "nginx.service",
-                 "opencanary.service", "tuxwall.service", "tuxwall-agent.service",
-                 "tuxwall-collector.service"):
+    for unit in PORT_EXPECTED_UNITS:
         try:
             proc = subprocess.run(
                 ["systemctl", "show", unit, "--property=MainPID", "--value"],
