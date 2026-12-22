@@ -397,6 +397,15 @@ def t_interfaces(args):
     topo = it.get("topology") or {}
     wan = topo.get("wan") or {}
     out.append("WAN: %s (%s)" % (wan.get("device"), wan.get("mode")))
+    fo = it.get("failover") or {}
+    if fo.get("configured"):
+        b = fo.get("backup") or {}
+        out.append("Backup WAN (failover, 3.7.0): %s (%s) - status %s, active line %s%s. Read-only for you: "
+                   "`sudo tuxwall-diag wan` for details; switching is the owner's (Interfaces > Test failover)." % (
+                       b.get("device"), b.get("mode"), fo.get("status"), fo.get("active"),
+                       ("; backup: " + clip(b.get("why"), 160)) if b.get("why") else ""))
+    else:
+        out.append("Backup WAN: none (single WAN, no failover)")
     out.append("Networks:")
     for n in it.get("networks") or []:
         out.append("- %s %s (%s) %s on %s, subnet %s%s, dhcp=%s ra=%s%s" % (

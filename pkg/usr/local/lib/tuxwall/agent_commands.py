@@ -72,6 +72,8 @@ DIAG_SUBS = (
     ("sockets", "listening TCP/UDP sockets with their processes (ss -lntup)"),
     ("ddns", "Dynamic DNS: entries, detected addresses, last updates and errors (no tokens), its timer + journal"),
     ("ipv6", "IPv6 prefix delegation: TuxWall or managed outside (reasons), per network, the take-over preview"),
+    ("wan", "WAN failover (3.7.0): which line is active and why, both lines' health, the backup's sign-in page "
+            "check, the monitor's rules/tables/nft table, recent switches; read-only (no switch command)"),
     ("cloudflared", "Cloudflare Tunnel: status from the plugin's root helper (tunnels, connections, version, token "
                     "file modes; no secrets), or \"helper not installed\""),
     ("boot", "this boot's warnings and errors, failed units"),

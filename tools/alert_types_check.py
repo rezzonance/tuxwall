@@ -67,7 +67,8 @@ def plugin(pid, name=None, types=()):
 
 # types added after 3.4.3 that start as "Dashboard only" (no earlier behaviour to keep)
 NEWER_DASHBOARD_TYPES = ("ddns-failed", "community-removal-held", "wan-multipath",   # 3.5.3, 3.5.3, 3.6.0
-                         "sqm-wan-mismatch", "autoban")                               # 3.6.0
+                         "sqm-wan-mismatch", "autoban",                               # 3.6.0
+                         "wan-backup-unavailable", "wan-flapping", "wan-monitor")     # 3.7.0 WAN failover (D7)
 
 
 def t_registry():
@@ -80,8 +81,15 @@ def t_registry():
                  "nat-duplicates", "plugin-integrity", "core-other", "service-unbound", "service-kea-dhcp4-server",
                  "service-crowdsec", "service-suricata", "service-crowdsec-firewall-bouncer",
                  "service-unbound-function", "health-dhcp", "health-dns", "health-ssh", "health-restarts",
-                 "health-web", "canary-libs", "device-new", "device-finding", "device-quarantine", "device-held"):
+                 "health-web", "canary-libs", "device-new", "device-finding", "device-quarantine", "device-held",
+                 "wan-failover", "wan-backup-unavailable", "wan-flapping", "wan-monitor"):
         check(need in ids, "registry lists %s" % need)
+    # 3.7.0 WAN failover (D7): the failover itself (and its resolve, the return) is pushed
+    fo = [t for t in reg if t["id"] == "wan-failover"]
+    check(len(fo) == 1 and fo[0]["default"] == "push" and fo[0]["source"] == "wan" and fo[0]["severities"] == ("critical",)
+          and T.Index(reg).type_id("wan:failover") == "wan-failover"
+          and T.Index(reg).type_id("wan:backup-unavailable") == "wan-backup-unavailable",
+          "wan-failover: critical, Push + dashboard, WAN group")
     groups = []
     for t in reg:
         if t["source"] not in groups:

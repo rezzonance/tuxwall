@@ -10,7 +10,9 @@
 #
 # The WAN interface comes from TUXWALL_WAN_IFACE (exotic setups: bonded WAN,
 # pppoe, ...), else the "wan" role in /etc/tuxwall/interfaces.json, else the
-# default route. At boot the ISP's DHCP lease (and so the default route) can
+# default route. A backup line (interfaces.json "wan_backup", 3.7.0 failover) is
+# masqueraded as well, with a tagged rule of its own; a single-WAN router gets exactly
+# the one rule it always had. At boot the ISP's DHCP lease (and so the default route) can
 # arrive after this oneshot runs; if nothing else names the WAN, wait up to
 # TUXWALL_NAT_WAIT seconds (default 90) for it instead of silently exiting
 # without NAT (field report 2026-11-14: LAN lost IPv4 for an hour).
@@ -81,16 +83,56 @@ drop_stale_mss() {
 drop_stale_mss
 case "$WAN" in ppp*) mss_clamp ;; esac
 
+# The backup WAN line(s) (3.7.0 failover): masqueraded too, always (the failover monitor only
+# decides which line new connections use). Their rules carry the comment BK_TAG, so a line
+# that is no longer the backup (removed, apply rolled back) loses exactly its rule here.
+BK_TAG=tuxwall-wan-backup
+BACKUPS=""
+if [ -r /etc/tuxwall/interfaces.json ]; then
+  BACKUPS="$(python3 -I -c 'import json, re
+d = json.load(open("/etc/tuxwall/interfaces.json"))
+for b in (d.get("wan_backup") if isinstance(d.get("wan_backup"), list) else []):
+    v = str((b or {}).get("device") or "") if isinstance(b, dict) else ""
+    if re.match(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,14}$", v):
+        print(v)' 2>/dev/null)" || BACKUPS=""
+fi
+rc=0
+
 # -w: wait for the xtables lock (ufw/fail2ban/the bouncer may hold it at boot)
 # instead of failing. A failed add exits 1 with the reason on stderr (journal),
 # so tuxwall-nat.service shows "failed" and service monitoring alerts - it
 # used to exit 0 with LAN NAT missing.
-if iptables -w 10 -t nat -C POSTROUTING -o "$WAN" -j MASQUERADE 2>/dev/null; then
-  exit 0
+if ! iptables -w 10 -t nat -C POSTROUTING -o "$WAN" -j MASQUERADE 2>/dev/null; then
+  if ! err="$(iptables -w 10 -t nat -A POSTROUTING -o "$WAN" -j MASQUERADE 2>&1)"; then
+    echo "tuxwall-nat-ensure: could not add the LAN NAT masquerade on $WAN: ${err:-iptables failed}" >&2
+    rc=1
+  else
+    echo "tuxwall-nat-ensure: LAN NAT masquerade added on $WAN"
+  fi
 fi
-if ! err="$(iptables -w 10 -t nat -A POSTROUTING -o "$WAN" -j MASQUERADE 2>&1)"; then
-  echo "tuxwall-nat-ensure: could not add the LAN NAT masquerade on $WAN: ${err:-iptables failed}" >&2
-  exit 1
-fi
-echo "tuxwall-nat-ensure: LAN NAT masquerade added on $WAN"
-exit 0
+
+for dev in $BACKUPS; do
+  [ "$dev" = "$WAN" ] && continue
+  iptables -w 10 -t nat -C POSTROUTING -o "$dev" -m comment --comment "$BK_TAG" -j MASQUERADE 2>/dev/null && continue
+  if err="$(iptables -w 10 -t nat -A POSTROUTING -o "$dev" -m comment --comment "$BK_TAG" -j MASQUERADE 2>&1)"; then
+    echo "tuxwall-nat-ensure: LAN NAT masquerade added on the backup line $dev"
+  else
+    echo "tuxwall-nat-ensure: could not add the masquerade on the backup line $dev: ${err:-iptables failed}" >&2
+    rc=1
+  fi
+done
+
+# a backup line's rule whose line is no longer the backup: removed (only this exact rule)
+iptables -w 10 -t nat -S POSTROUTING 2>/dev/null | while read -r line; do
+  case "$line" in
+    "-A POSTROUTING -o "*" -m comment --comment $BK_TAG -j MASQUERADE") ;;
+    *) continue ;;
+  esac
+  dev=${line#-A POSTROUTING -o }; dev=${dev%% *}
+  keep=0
+  for b in $BACKUPS; do [ "$b" = "$dev" ] && keep=1; done
+  [ "$keep" = 1 ] && continue
+  iptables -w 10 -t nat -D POSTROUTING -o "$dev" -m comment --comment "$BK_TAG" -j MASQUERADE 2>/dev/null &&
+    echo "tuxwall-nat-ensure: removed the masquerade of $dev (no longer the backup line)"
+done
+exit "$rc"

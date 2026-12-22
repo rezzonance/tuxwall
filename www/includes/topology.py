@@ -461,9 +461,152 @@ def ensure():
 WAN_MODES = ("dhcp", "static", "pppoe")
 WAN_MODES_LATER = ()
 
+# The backup WAN (3.7.0, failover phase 1): "wan_backup" in interfaces.json, a list with at
+# most one entry (list-shaped for later phases). Absent or empty = a single-WAN router, and
+# nothing of the failover machinery exists on it (no rules, tables, nft table, unit).
+#   device   its own Ethernet port (no VLAN, no PPPoE in phase 1)
+#   mode     "dhcp" | "static" (address with prefix + gateway)
+#   label    a name for the dashboard ("Backup", "LTE", ...)
+#   failover {down_after_s, up_after_s, targets, captive}: the health monitor's settings,
+#            FAILOVER_DEFAULTS for what is left out
+# tuxwall-wanmon (pkg/usr/local/sbin) reads the same record and the same defaults; keep them
+# in step (tools/wan_failover_check.py compares both).
+WAN_BACKUP_MODES = ("dhcp", "static")
+WAN_BACKUP_MAX = 1
+FAILOVER_DEFAULTS = {
+    "down_after_s": 15,        # D1: switch after 15 s of failure
+    "up_after_s": 120,         # D1: return after 120 s healthy
+    "targets": ["1.1.1.1", "8.8.8.8", "9.9.9.9"],      # D10 (anycast; ICMP, TCP 443 fallback)
+    "captive": ["http://connectivitycheck.gstatic.com/generate_204",
+                "http://cp.cloudflare.com/generate_204"],
+}
+FAILOVER_LIMITS = {"down_after_s": (5, 300), "up_after_s": (30, 3600)}
+_IFNAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$")
+_CAPTIVE_RE = re.compile(r"^http://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?/[\x21-\x7e]{0,200}$")
+
 
 def wan():
     return load().get("wan") or {}
+
+
+def wan_backups(topo=None):
+    """The backup WAN entries of the record ([] without a record or without a backup)."""
+    if topo is None and not has_file():
+        return []
+    b = (load() if topo is None else topo).get("wan_backup")
+    return [e for e in b if isinstance(e, dict) and e.get("device")] if isinstance(b, list) else []
+
+
+def wan_backup_devices(topo=None):
+    return [str(e["device"]) for e in wan_backups(topo)]
+
+
+def failover_settings(entry):
+    """A backup entry's monitor settings with FAILOVER_DEFAULTS filled in."""
+    f = (entry or {}).get("failover") if isinstance((entry or {}).get("failover"), dict) else {}
+    out = {k: (list(v) if isinstance(v, list) else v) for k, v in FAILOVER_DEFAULTS.items()}
+    for k in out:
+        if k in f and f[k] is not None:
+            out[k] = f[k]
+    return out
+
+
+def _validate_backups(t, devs, nets, errors, warnings, present):
+    """wan_backup: structure, settings, and overlaps (a backup subnet that overlaps a LAN, OPT,
+    VLAN or WireGuard subnet would make those devices unreachable or the backup unusable)."""
+    raw = t.get("wan_backup")
+    if raw is None:
+        return
+    if not isinstance(raw, list):
+        errors.append("Backup WAN: the record's wan_backup must be a list.")
+        return
+    if len(raw) > WAN_BACKUP_MAX:
+        errors.append("Backup WAN: only one backup line is supported.")
+    w = t.get("wan") or {}
+    for e in raw[:WAN_BACKUP_MAX]:
+        if not isinstance(e, dict):
+            errors.append("Backup WAN: bad entry.")
+            continue
+        dev = str(e.get("device") or "")
+        if not _IFNAME_RE.match(dev):
+            errors.append("Backup WAN: choose the Ethernet port of the backup line.")
+            continue
+        if "." in dev or e.get("vlan") not in (None, "") or e.get("parent"):
+            errors.append("Backup WAN: a VLAN-tagged backup line is not supported yet.")
+        if dev.startswith(("ppp", "wg", "ifb", "lo", "tun", "tap")) or e.get("mode") == "pppoe" or e.get("port") \
+                or e.get("user"):
+            errors.append("Backup WAN: the backup line must be a plain Ethernet port (DHCP or a fixed address); "
+                          "PPPoE on the backup line is not supported yet.")
+        if e.get("mode") not in WAN_BACKUP_MODES:
+            errors.append("Backup WAN: mode must be dhcp or static.")
+        if dev in devs:
+            errors.append("%s is assigned twice (%s and the backup WAN)." % (dev, devs[dev]))
+        devs[dev] = "wan_backup"
+        if dev in (w.get("device"), w.get("port")):
+            errors.append("Backup WAN: %s is already the main WAN." % dev)
+        if present and dev not in present:
+            warnings.append("%s (backup WAN) does not exist on this machine." % dev)
+        if e.get("mode") == "static":
+            ipi = None
+            try:
+                if "/" not in str(e.get("address") or ""):
+                    raise ValueError
+                ipi = ipaddress.ip_interface(str(e.get("address")))
+                if ipi.version != 4:
+                    raise ValueError
+            except ValueError:
+                errors.append("Backup WAN: a fixed address needs an IPv4 address with its size, like 198.51.100.2/24.")
+            try:
+                gw = ipaddress.ip_address(str(e.get("gateway") or ""))
+                if ipi is not None and gw not in ipi.network:
+                    errors.append("Backup WAN: the gateway %s is not inside %s." % (gw, ipi.network))
+            except ValueError:
+                errors.append("Backup WAN: a fixed address needs the gateway of the backup line.")
+            if ipi is not None:
+                for rid, n in nets:
+                    if ipi.network.overlaps(n):
+                        errors.append("Backup WAN %s overlaps %s (%s): devices there would be unreachable. "
+                                      "Change the backup line's address range (or the network's)." % (ipi.network, rid, n))
+                wi = None
+                if w.get("mode") == "static":
+                    try:
+                        wi = ipaddress.ip_interface(str(w.get("address") or ""))
+                    except ValueError:
+                        wi = None
+                if wi is not None and wi.network.overlaps(ipi.network):
+                    errors.append("Backup WAN %s overlaps the main WAN's %s." % (ipi.network, wi.network))
+        elif e.get("address") or e.get("gateway"):
+            errors.append("Backup WAN: an address and gateway are only used with a fixed address.")
+        if e.get("label") is not None and (not isinstance(e["label"], str) or len(e["label"]) > 40
+                                           or not re.match(r"^[\w .()+/-]*$", e["label"])):
+            errors.append("Backup WAN: the name may have up to 40 letters, digits, spaces and . ( ) + / -.")
+        f = e.get("failover")
+        if f is not None and not isinstance(f, dict):
+            errors.append("Backup WAN: bad failover settings.")
+            continue
+        f = f or {}
+        for k, (lo, hi) in FAILOVER_LIMITS.items():
+            if k in f and f[k] is not None and (not isinstance(f[k], int) or isinstance(f[k], bool) or not lo <= f[k] <= hi):
+                errors.append("Backup WAN: %s must be %d-%d seconds." % (k.replace("_s", "").replace("_", " "), lo, hi))
+        if "targets" in f and f["targets"] is not None:
+            tg = f["targets"]
+            ok = isinstance(tg, list) and 1 <= len(tg) <= 5
+            for x in tg if isinstance(tg, list) else []:
+                try:
+                    a = ipaddress.ip_address(str(x))
+                    ok = ok and a.version == 4 and not (a.is_private or a.is_loopback or a.is_multicast
+                                                         or a.is_unspecified or a.is_link_local)
+                except ValueError:
+                    ok = False
+            if not ok:
+                errors.append("Backup WAN: test targets must be 1-5 public IPv4 addresses.")
+        if "captive" in f and f["captive"] is not None:
+            cp = f["captive"]
+            if not (isinstance(cp, list) and len(cp) <= 3 and all(isinstance(u, str) and _CAPTIVE_RE.match(u) for u in cp)):
+                errors.append("Backup WAN: sign-in page checks must be up to 3 plain http:// addresses that answer 204.")
+        extra = set(e) - {"device", "mode", "address", "gateway", "label", "failover"}
+        if extra:
+            errors.append("Backup WAN: unknown setting(s) %s." % ", ".join(sorted(extra)))
 
 
 def wan_port(topo=None):
@@ -537,6 +680,8 @@ def role_of(dev, topo=None):
     w = t.get("wan") or {}
     if dev in (w.get("device"), w.get("port")):
         return "wan"
+    if dev in wan_backup_devices(t):
+        return "wan_backup"
     if (t.get("lan") or {}).get("device") == dev:
         return "lan"
     for o in t.get("opt") or []:
@@ -656,6 +801,7 @@ def validate(topo=None):
         for b, nb in nets[i + 1:]:
             if na.overlaps(nb):
                 errors.append("%s and %s overlap (%s / %s)." % (a, b, na, nb))
+    _validate_backups(t, devs, nets, errors, warnings, present)
     e6, w6 = ipv6_pd.validate(t)
     errors += e6
     warnings += w6
@@ -1018,6 +1164,9 @@ def bindings(topo=None):
     out = {}
     all_nets = [dict(n) for n in nets] + [{"id": "wan", "role": "wan", "name": "WAN",
                                             "device": w, "subnet": "", "subnets6": []}]
+    for k, bdev in enumerate(wan_backup_devices(t)):
+        all_nets.append({"id": "wan_backup" if not k else "wan_backup%d" % (k + 1), "role": "wan_backup",
+                         "name": "Backup WAN", "device": bdev, "subnet": "", "subnets6": []})
     for n in all_nets:
         dev = n["device"]
         subs = [s for s in [n.get("subnet")] + list(n.get("subnets6") or []) if s]
@@ -1069,7 +1218,16 @@ def interfaces_view():
             "apply_locked": apply_locked(t),
             "topology": t, "networks": networks(t), "inventory": inv,
             "bindings": bindings(t), "validation": validate(t), "ipv6": v6,
-            "pppoe": _pppoe_view(t)}
+            "pppoe": _pppoe_view(t), "failover": _failover_view(t)}
+
+
+def _failover_view(t):
+    """The backup WAN and the failover monitor's state (wan_failover.view; read-only)."""
+    try:
+        import wan_failover
+        return wan_failover.view(t, admin=False)   # GET /api/interfaces is viewer-readable
+    except Exception as exc:
+        return {"configured": bool(wan_backups(t)), "error": str(exc)}
 
 
 def _pppoe_view(t):
@@ -1081,7 +1239,7 @@ def _pppoe_view(t):
 
 
 def _norm(t):
-    keep = ("wan", "lan", "opt", "vpn", "policy")
+    keep = ("wan", "lan", "opt", "vpn", "policy", "wan_backup")
     return json.dumps({k: (t or {}).get(k) for k in keep}, sort_keys=True)
 
 

@@ -38,6 +38,18 @@ _lock = threading.Lock()
 _pending = {}  # id -> {root, snap, actions, after_reboot, expires, timer, user}
 
 
+
+def _prune_dropin_dir(full):
+    """A removed networkd drop-in leaves its "<unit>.network.d" directory: remove it when it is
+    empty (lab 2026-12-20: taking the backup WAN away left 10-netplan-<dev>.network.d behind).
+    Only that kind of directory, only when empty."""
+    d = os.path.dirname(full)
+    if d.endswith(".network.d") and "/systemd/network/" in d + "/":
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+
 def _default_runner(cmd):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -121,6 +133,7 @@ def _restore(root, sdir, manifest):
                     pass
             elif os.path.exists(full):
                 os.unlink(full)
+                _prune_dropin_dir(full)
         except OSError as exc:
             errors.append("%s: %s" % (e["path"], exc))
     return errors
@@ -212,6 +225,7 @@ def apply(body, session_ip="", user="", root="", runner=None, schedule=None, ttl
                 if f["new"] is None:
                     if os.path.exists(full):
                         os.unlink(full)
+                        _prune_dropin_dir(full)
                 else:
                     _write(full, f["new"], f["mode"])
                 log.append({"step": f["step"], "write": path})

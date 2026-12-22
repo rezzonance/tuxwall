@@ -1,0 +1,1215 @@
+#!/usr/bin/python3 -I
+"""tuxwall-wanmon - WAN failover monitor (3.7.0, failover phase 1).
+
+Runs only on a router whose /etc/tuxwall/interfaces.json has a backup line ("wan_backup"):
+tuxwall-wanmon.service is installed disabled and only Interfaces > Apply enables it (and
+disables it again when the backup is removed). Runs as root (CAP_NET_ADMIN + CAP_NET_RAW
+only, see the unit): it owns policy routing rules, two routing tables, one nft table and
+three sysctls, nothing else.
+
+What it does every CYCLE_S seconds
+  - probes both lines, each bound to its own interface (SO_BINDTODEVICE: ping -I, TCP 443
+    fallback, the backup's sign-in page check), and keeps a short sample history per line;
+  - re-asserts its routing state (a networkd restart, netplan apply or ufw reload may have
+    dropped it): the rules, table 201 (a copy of the primary's default route), the nft
+    table inet tuxwall_wan and the rp_filter / src_valid_mark sysctls;
+  - decides: fail over after down_after_s (15 s) of failure of the primary - only when the
+    backup is healthy and passed its sign-in page check; return after up_after_s (120 s)
+    of a healthy primary (doubled after the 3rd failover in 30 min, at most 30 min); a
+    manual test (control file from the dashboard) runs the backup for N minutes.
+
+Routing (the main table and its default route are NEVER edited)
+  primary state:  pref 1000 lookup main suppress_prefixlength 0   (LAN, VPN, connected first)
+                  pref 1010 fwmark 0x10000/0xf0000 lookup 201   (flows of the primary stay on it)
+                  pref 1011 fwmark 0x20000/0xf0000 lookup 202   (flows of the backup stay on it)
+                  pref 1020/1021 oif <primary|backup> lookup 201|202 (the probes, bound sockets)
+                  pref 1030/1031 from <primary|backup address> lookup 201|202
+  failed over:    + pref 1200 lookup 202 (IPv4: new flows use the backup)
+                  + pref 990 to <dst> lookup 202 for each destination the main table routes
+                    through the primary's gateway (DNS servers and static routes of its lease)
+                  + IPv6 pref 1200 lookup main suppress_prefixlength 0, pref 1210 lookup 206
+                    with "unreachable default" in 206: IPv6 to the internet fails fast (D5)
+  connmark (nft inet tuxwall_wan): a new flow out of / into a line gets that line's mark in
+  conntrack, its packets carry it again, so replies leave the line they came in on and
+  flows started on the backup drain there after the return (D3).
+  Table 202 is filled by systemd-networkd (DHCP: RouteTable=202) or netplan (static).
+
+Fail-safe: a stop (ExecStopPost=--restore-primary), a crash or a reboot means "primary"
+(the failover rules go; nothing else is needed for the primary to carry everything). When the
+record has no backup any more, --restore-primary removes everything (as --cleanup).
+
+  tuxwall-wanmon                  run the monitor (systemd: Type=notify, watchdog)
+  tuxwall-wanmon --restore-primary   drop the failover rules (ExecStopPost)
+  tuxwall-wanmon --cleanup        remove every rule, table entry, the nft table and restore
+                                  the sysctls (backup removed / apply rolled back)
+  tuxwall-wanmon --status         print the state file
+  tuxwall-wanmon --render         print the rules / nft / sysctls it would set (read-only)
+
+Stdlib only; never imports from the web root. tools/wan_failover_check.py drives Monitor
+with fake probes, a fake clock and a fake command runner.
+"""
+import collections
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+CONF = "/etc/tuxwall/interfaces.json"
+RUN_DIR = "/run/tuxwall-wanmon"
+STATE = RUN_DIR + "/state.json"
+CONTROL = RUN_DIR + "/control.json"
+SYSCTL_SAVE = RUN_DIR + "/sysctl.json"
+HISTORY = "/var/lib/tuxwall/wanmon-history.json"
+HISTORY_MAX = 50
+
+CYCLE_S = 2
+# the same defaults as topology.FAILOVER_DEFAULTS (tools/wan_failover_check.py compares them)
+DEFAULTS = {
+    "down_after_s": 15,
+    "up_after_s": 120,
+    "targets": ["1.1.1.1", "8.8.8.8", "9.9.9.9"],
+    "captive": ["http://connectivitycheck.gstatic.com/generate_204",
+                "http://cp.cloudflare.com/generate_204"],
+}
+LIMITS = {"down_after_s": (5, 300), "up_after_s": (30, 3600)}
+LOSS_WINDOW_S = 30          # loss >= LOSS_DOWN over this window counts as down too
+LOSS_DOWN = 0.6
+LOSS_RETURN = 0.2           # the primary must stay below this for the whole return window
+BACKUP_FRESH_S = 10         # the backup's last good sample may be at most this old to fail over
+CAPTIVE_EVERY_S = 60        # sign-in page check of the backup while it is up
+CAPTIVE_RETRY_S = 20        # ... and after a failed / inconclusive check
+CAPTIVE_VALID_S = 150       # a passed check is good for this long
+CAPTIVE_UNKNOWN_MAX = 3     # a passed check survives this many checks in a row that got NO answer
+#                             (a busy hotspot times out now and then; first live test, 2026-12-22:
+#                             one unanswered check sent the router back to an unplugged main line).
+#                             A sign-in page that DOES answer counts at once.
+FLAP_WINDOW_S = 1800
+FLAP_COUNT = 3
+RETURN_MAX_S = 1800
+TEST_MAX_MIN = 60
+
+T_PRIMARY, T_BACKUP, T_V6 = 201, 202, 206
+MARK_MASK = 0x00FF0000      # the bits of the conntrack / packet mark this monitor uses
+MARK_LINE = 0x000F0000      # which line: 1 primary, 2 backup
+MARK_OUT = {1: 0x00010000, 2: 0x00020000}   # flows that left through the line
+MARK_IN = {1: 0x00110000, 2: 0x00120000}    # flows that came in on the line
+PREF_SUPPRESS, PREF_MARK, PREF_OIF, PREF_FROM, PREF_FAILOVER = 1000, 1010, 1020, 1030, 1200
+PREF_PINNED = 990           # while on the backup: destinations the main table routes through the primary
+PINNED_MAX = 16
+PREF6_SUPPRESS, PREF6_UNREACH = 1200, 1210
+PREF_RANGE = (990, 1299)
+NFT_TABLE = "tuxwall_wan"
+IFNAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$")
+
+
+def log(msg):
+    print("tuxwall-wanmon: %s" % msg, flush=True)
+
+
+# ── configuration ─────────────────────────────────────────────────────────────
+
+def _int_in(v, lo, hi, default):
+    return v if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi else default
+
+
+def settings_of(entry):
+    f = entry.get("failover") if isinstance(entry.get("failover"), dict) else {}
+    out = {k: (list(v) if isinstance(v, list) else v) for k, v in DEFAULTS.items()}
+    for k, (lo, hi) in LIMITS.items():
+        out[k] = _int_in(f.get(k), lo, hi, DEFAULTS[k])
+    tg = [str(x) for x in f.get("targets") or [] if _is_v4(x)] if isinstance(f.get("targets"), list) else []
+    if tg:
+        out["targets"] = tg[:5]
+    if isinstance(f.get("captive"), list):
+        out["captive"] = [u for u in f["captive"] if isinstance(u, str) and u.startswith("http://")][:3]
+    return out
+
+
+def _is_v4(x):
+    try:
+        return ipaddress.ip_address(str(x)).version == 4
+    except ValueError:
+        return False
+
+
+def config_from_record(rec):
+    """The monitor's view of the record, or None when there is no (valid) backup line."""
+    if not isinstance(rec, dict):
+        return None
+    w = rec.get("wan") if isinstance(rec.get("wan"), dict) else {}
+    bl = rec.get("wan_backup") if isinstance(rec.get("wan_backup"), list) else []
+    b = bl[0] if bl and isinstance(bl[0], dict) else None
+    pdev = str(w.get("device") or "")
+    if not b or not IFNAME_RE.match(pdev) or not IFNAME_RE.match(str(b.get("device") or "")):
+        return None
+    bdev = str(b["device"])
+    if bdev in (pdev, w.get("port")):
+        return None
+    nets = []
+    for e in [rec.get("lan") or {}] + list(rec.get("opt") or []) + list(rec.get("vpn") or []):
+        try:
+            n = ipaddress.ip_interface(str((e or {}).get("address") or "")).network
+            if n.version == 4:
+                nets.append(n)
+        except ValueError:
+            pass
+    port = str(w.get("port") or pdev) if w.get("mode") == "pppoe" else pdev
+    return {
+        "primary": {"device": pdev, "port": port if IFNAME_RE.match(port) else pdev, "mode": str(w.get("mode") or "dhcp")},
+        "backup": {"device": bdev, "mode": str(b.get("mode") or "dhcp"), "label": str(b.get("label") or "Backup")[:40],
+                   "address": str(b.get("address") or ""), "gateway": str(b.get("gateway") or "")},
+        "settings": settings_of(b),
+        "lan_nets": [str(n) for n in nets],
+    }
+
+
+def load_config(path=CONF):
+    try:
+        with open(path) as f:
+            return config_from_record(json.load(f))
+    except (OSError, ValueError):
+        return None
+
+
+# ── what the routing state should be (pure: the checks compare these texts) ──
+
+def rule_spec(pref, spec):
+    return (int(pref), " ".join(spec.split()))
+
+
+def pinned_routes(main_text, dev):
+    """Destinations the main table sends through the primary's gateway besides the default
+    route (`ip -4 route show table main` text): the host routes networkd adds for the DNS /
+    NTP servers of the primary's DHCP lease, and the lease's static routes. The "lookup main
+    suppress_prefixlength 0" rule would keep them on the primary while it is dead, so on the
+    backup each gets a rule to the backup's table (PREF_PINNED, before that rule). Connected
+    routes (no "via") stay: the primary's own network is reached on the primary."""
+    out = []
+    for line in (main_text or "").splitlines():
+        w = line.split()
+        if len(w) < 5 or w[0] == "default" or "via" not in w or "dev" not in w:
+            continue
+        if w[w.index("dev") + 1:w.index("dev") + 2] != [dev]:
+            continue
+        if re.match(r"^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$", w[0]) and w[0] not in out:
+            out.append(w[0])
+    return sorted(out)[:PINNED_MAX]
+
+
+def desired_rules_v4(cfg, addrs, active, pinned=()):
+    """[(pref, spec)] in `ip rule show` wording. addrs: {"primary": ip|"", "backup": ip|""};
+    pinned: pinned_routes() - used on the backup only."""
+    p, b = cfg["primary"]["device"], cfg["backup"]["device"]
+    out = [rule_spec(PREF_SUPPRESS, "from all lookup main suppress_prefixlength 0"),
+           rule_spec(PREF_MARK, "from all fwmark 0x%x/0x%x lookup %d" % (MARK_OUT[1], MARK_LINE, T_PRIMARY)),
+           rule_spec(PREF_MARK + 1, "from all fwmark 0x%x/0x%x lookup %d" % (MARK_OUT[2], MARK_LINE, T_BACKUP)),
+           rule_spec(PREF_OIF, "from all oif %s lookup %d" % (p, T_PRIMARY)),
+           rule_spec(PREF_OIF + 1, "from all oif %s lookup %d" % (b, T_BACKUP))]
+    if addrs.get("primary"):
+        out.append(rule_spec(PREF_FROM, "from %s lookup %d" % (addrs["primary"], T_PRIMARY)))
+    if addrs.get("backup"):
+        out.append(rule_spec(PREF_FROM + 1, "from %s lookup %d" % (addrs["backup"], T_BACKUP)))
+    if active == "backup":
+        out += [rule_spec(PREF_PINNED, "from all to %s lookup %d" % (dst, T_BACKUP)) for dst in pinned]
+        out.append(rule_spec(PREF_FAILOVER, "from all lookup %d" % T_BACKUP))
+    return out
+
+
+def desired_rules_v6(active):
+    if active != "backup":
+        return []
+    return [rule_spec(PREF6_SUPPRESS, "from all lookup main suppress_prefixlength 0"),
+            rule_spec(PREF6_UNREACH, "from all lookup %d" % T_V6)]
+
+
+def primary_route(main_text, dev):
+    """Table 201's route from the main table's IPv4 default route of the primary (`ip -4 route
+    show default` text): "default via <gw> dev <dev>" or "default dev <dev>" (PPPoE); None
+    when the primary has no default route (no lease, cable out)."""
+    for line in (main_text or "").splitlines():
+        w = line.split()
+        if not w or w[0] != "default" or "dev" not in w or w[w.index("dev") + 1:w.index("dev") + 2] != [dev]:
+            continue
+        if "via" in w and w.index("via") + 1 < len(w):
+            return "default via %s dev %s" % (w[w.index("via") + 1], dev) + (" onlink" if "onlink" in w else "")
+        return "default dev %s" % dev
+    return None
+
+
+def _mark_set(val):
+    return "ct mark set ct mark & 0x%08x | 0x%08x" % (0xFFFFFFFF ^ MARK_MASK, val)
+
+
+def _route_key(line):
+    """(via, dev) of a default route line: what table 201 must match (the kernel adds proto,
+    scope, metric and reorders onlink)."""
+    w = (line or "").split()
+    if not w or w[0] != "default":
+        return None
+    via = w[w.index("via") + 1] if "via" in w and w.index("via") + 1 < len(w) else ""
+    dev = w[w.index("dev") + 1] if "dev" in w and w.index("dev") + 1 < len(w) else ""
+    return via, dev
+
+
+def nft_body(cfg):
+    p, b = cfg["primary"]["device"], cfg["backup"]["device"]
+    restore = "ct mark & 0x%08x != 0 meta mark set ct mark & 0x%08x" % (MARK_LINE, MARK_MASK)
+    lines = [
+        "\tchain prerouting {",
+        "\t\ttype filter hook prerouting priority mangle; policy accept;",
+        '\t\tct state new iifname "%s" %s' % (p, _mark_set(MARK_IN[1])),
+        '\t\tct state new iifname "%s" %s' % (b, _mark_set(MARK_IN[2])),
+        "\t\t" + restore,
+        "\t}",
+        "\tchain output {",
+        "\t\ttype route hook output priority mangle; policy accept;",
+        "\t\t" + restore,
+        "\t}",
+        "\tchain postrouting {",
+        "\t\ttype filter hook postrouting priority mangle; policy accept;",
+        '\t\tct state new ct mark & 0x%08x == 0 oifname "%s" %s' % (MARK_MASK, p, _mark_set(MARK_OUT[1])),
+        '\t\tct state new ct mark & 0x%08x == 0 oifname "%s" %s' % (MARK_MASK, b, _mark_set(MARK_OUT[2])),
+        "\t}",
+    ]
+    return "\n".join(lines)
+
+
+def nft_hash(cfg):
+    return hashlib.sha256(nft_body(cfg).encode()).hexdigest()[:12]
+
+
+def nft_ruleset(cfg):
+    """One atomic nft -f input: create-if-missing, delete, define (the quarantine's pattern)."""
+    t = "inet %s" % NFT_TABLE
+    return ("table %s {\n}\ndelete table %s\ntable %s {\n\tcomment \"tuxwall-wanmon %s\"\n%s\n}\n"
+            % (t, t, t, nft_hash(cfg), nft_body(cfg)))
+
+
+def sysctl_wanted(cfg, present=None):
+    """{sysctl path under /proc/sys: value}: loose reverse-path filtering on both lines (strict
+    RPF drops the primary's probe replies while the backup carries the default) and marks
+    count for the reverse-path lookup. Devices that do not exist now are left out."""
+    out = {"net/ipv4/conf/all/src_valid_mark": "1"}
+    for dev in (cfg["primary"]["device"], cfg["backup"]["device"]):
+        if present is None or dev in present:
+            out["net/ipv4/conf/%s/rp_filter" % dev] = "2"
+    return out
+
+
+def render(cfg, addrs=None, active="primary", main_text=""):
+    """Everything the monitor would set, as text (--render and the checks)."""
+    addrs = addrs or {}
+    lines = ["# ip -4 rule (%s)" % active]
+    lines += ["%d: %s" % r for r in desired_rules_v4(cfg, addrs, active)]
+    lines += ["# ip -6 rule (%s)" % active] + ["%d: %s" % r for r in desired_rules_v6(active)]
+    rt = primary_route(main_text, cfg["primary"]["device"])
+    lines += ["# table %d" % T_PRIMARY, rt or "(empty: the primary has no default route)"]
+    if active == "backup":
+        lines += ["# ip -6 table %d" % T_V6, "unreachable default"]
+    lines += ["# sysctl"] + ["%s = %s" % kv for kv in sorted(sysctl_wanted(cfg).items())]
+    lines += ["# nft", nft_ruleset(cfg)]
+    return "\n".join(lines) + "\n"
+
+
+# ── reading the live state ──────────────────────────────────────────────────
+
+def parse_rules(text):
+    """`ip rule show` text -> [(pref, spec)] (spec without "[detached]")."""
+    out = []
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*(\d+):\s+(.*)$", line)
+        if m:
+            out.append(rule_spec(m.group(1), m.group(2).replace("[detached]", "")))
+    return out
+
+
+def ours(rules):
+    return [r for r in rules if PREF_RANGE[0] <= r[0] <= PREF_RANGE[1]]
+
+
+def addr_of(text):
+    """The first IPv4 of `ip -4 -o addr show dev X` text (a PPPoE "inet A peer B/32" too)."""
+    for line in (text or "").splitlines():
+        w = line.split()
+        if "inet" in w and w.index("inet") + 1 < len(w):
+            return w[w.index("inet") + 1].split("/")[0]
+    return ""
+
+
+def cidr_of(text):
+    for line in (text or "").splitlines():
+        w = line.split()
+        if "inet" in w and w.index("inet") + 1 < len(w):
+            a = w[w.index("inet") + 1]
+            if "peer" in w and w.index("peer") + 1 < len(w):
+                return a.split("/")[0] + "/32"
+            return a if "/" in a else a + "/32"
+    return ""
+
+
+def _default_runner(cmd, data=None):
+    try:
+        p = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=10)
+        return p.returncode, (p.stdout or "") + (p.stderr or "" if p.returncode else "")
+    except Exception as exc:
+        return 127, str(exc)
+
+
+# ── probes (bound to one interface each) ─────────────────────────────────────
+
+SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
+
+
+def _bound(dev, kind):
+    s = socket.socket(socket.AF_INET, kind)
+    s.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, dev.encode() + b"\0")
+    return s
+
+
+def dns_query(name, qid=0x7477):
+    q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
+    for part in name.rstrip(".").split("."):
+        q += bytes([len(part)]) + part.encode("ascii")
+    return q + b"\0" + struct.pack(">HH", 1, 1)
+
+
+def dns_answers(data, qid=0x7477):
+    """IPv4 addresses (A records) of a DNS answer; [] for anything else."""
+    if len(data) < 12:
+        return []
+    rid, flags, qd, an = struct.unpack(">HHHH", data[:8])
+    if rid != qid or not flags & 0x8000 or flags & 0x000F:
+        return []
+
+    def skip(i):
+        while i < len(data):
+            n = data[i]
+            if n == 0:
+                return i + 1
+            if n & 0xC0 == 0xC0:
+                return i + 2
+            i += n + 1
+        return len(data)
+    i = 12
+    for _ in range(qd):
+        i = skip(i) + 4
+    out = []
+    for _ in range(an):
+        i = skip(i)
+        if i + 10 > len(data):
+            break
+        typ, cls, _ttl, rdlen = struct.unpack(">HHIH", data[i:i + 10])
+        i += 10
+        if typ == 1 and cls == 1 and rdlen == 4:
+            out.append(socket.inet_ntoa(data[i:i + 4]))
+        i += rdlen
+    return out
+
+
+class Prober:
+    """The real probes. reach() -> (answered, total, rtt_ms or None); captive() -> (verdict,
+    detail) with verdict "ok" (204), "captive" (another answer: a sign-in page) or "unknown"."""
+
+    def __init__(self, timeout=1.0):
+        self.timeout = timeout
+
+    def _one(self, dev, target, res, k):
+        rtt = None
+        try:
+            p = subprocess.run(["ping", "-n", "-q", "-c", "1", "-W", str(max(1, int(self.timeout))), "-I", dev, target],
+                               capture_output=True, text=True, timeout=self.timeout + 2)
+            if p.returncode == 0:
+                m = re.search(r"= [\d.]+/([\d.]+)/", p.stdout or "")
+                rtt = float(m.group(1)) if m else None
+                res[k] = (True, rtt)
+                return
+        except Exception:
+            pass
+        t0 = time.monotonic()
+        s = None
+        try:          # many hotspots / LTE lines drop ICMP: a TCP answer (SYN-ACK or RST) counts
+            s = _bound(dev, socket.SOCK_STREAM)
+            s.settimeout(self.timeout + 0.5)
+            s.connect((target, 443))
+            res[k] = (True, (time.monotonic() - t0) * 1000.0)
+        except ConnectionRefusedError:
+            res[k] = (True, (time.monotonic() - t0) * 1000.0)
+        except Exception:
+            res[k] = (False, None)
+        finally:
+            if s is not None:
+                s.close()
+
+    def reach(self, dev, targets):
+        res = [None] * len(targets)
+        th = [threading.Thread(target=self._one, args=(dev, t, res, k), daemon=True) for k, t in enumerate(targets)]
+        for t in th:
+            t.start()
+        for t in th:
+            t.join(self.timeout + 4)
+        ok = [r for r in res if r and r[0]]
+        rtts = sorted(r[1] for r in ok if r[1] is not None)
+        return len(ok), len(targets), (round(rtts[len(rtts) // 2], 1) if rtts else None)
+
+    def _resolve(self, dev, host, resolvers):
+        for r in resolvers:
+            s = None
+            try:
+                s = _bound(dev, socket.SOCK_DGRAM)
+                s.settimeout(2)
+                s.sendto(dns_query(host), (r, 53))
+                ips = dns_answers(s.recv(1500))
+                if ips:
+                    return ips
+            except Exception:
+                continue
+            finally:
+                if s is not None:
+                    s.close()
+        return []
+
+    def captive(self, dev, urls, resolvers):
+        for url in urls:
+            m = re.match(r"^http://([A-Za-z0-9.-]+)(?::(\d+))?(/.*)?$", url)
+            if not m:
+                continue
+            host, port, path = m.group(1), int(m.group(2) or 80), m.group(3) or "/"
+            for ip in self._resolve(dev, host, resolvers)[:2]:
+                s = None
+                try:
+                    s = _bound(dev, socket.SOCK_STREAM)
+                    s.settimeout(4)
+                    s.connect((ip, port))
+                    s.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: tuxwall-wanmon\r\nConnection: close\r\n\r\n"
+                               % (path, host)).encode())
+                    head = s.recv(256).decode("latin-1", "replace")
+                except Exception:
+                    continue
+                finally:
+                    if s is not None:
+                        s.close()
+                st = re.match(r"^HTTP/\d(?:\.\d)? (\d{3})", head)
+                if st and st.group(1) == "204":
+                    return "ok", "%s answered 204" % host
+                return "captive", "%s answered %s (a sign-in page?)" % (host, st.group(1) if st else "something else")
+        return "unknown", "no sign-in page check answered over this line"
+
+
+# ── health of one line ──────────────────────────────────────────────────────
+
+class Line:
+    """Samples of one line: (t, answered, total, rtt)."""
+
+    def __init__(self):
+        self.samples = collections.deque()
+        self.first = None
+
+    def add(self, t, answered, total, rtt=None):
+        if self.first is None:
+            self.first = t
+        self.samples.append((t, answered, total, rtt))
+        while self.samples and self.samples[0][0] < t - (RETURN_MAX_S + 60):
+            self.samples.popleft()
+
+    def reset(self):
+        self.samples.clear()
+        self.first = None
+
+    def need(self, total):
+        return max(1, min(2, total))
+
+    def ok(self, s):
+        return s[2] > 0 and s[1] >= self.need(s[2])
+
+    def covered(self, now, window):
+        return self.first is not None and now - self.first >= window
+
+    def window(self, now, window):
+        return [s for s in self.samples if s[0] > now - window - 0.001]
+
+    def loss(self, now, window):
+        w = self.window(now, window)
+        tot = sum(s[2] for s in w)
+        return (1.0 - float(sum(s[1] for s in w)) / tot) if tot else 1.0
+
+    def fail_streak(self, now):
+        """Seconds since the first failed sample after the last good one (0: the last is good)."""
+        start = None
+        for s in reversed(self.samples):
+            if self.ok(s):
+                break
+            start = s[0]
+        return (now - start) if start is not None else 0.0
+
+    def good_streak(self, now):
+        start = None
+        for s in reversed(self.samples):
+            if not self.ok(s):
+                break
+            start = s[0]
+        return (now - start) if start is not None else 0.0
+
+    def last(self):
+        return self.samples[-1] if self.samples else None
+
+    def rtt(self):
+        r = [s[3] for s in list(self.samples)[-5:] if s[3] is not None]
+        return sorted(r)[len(r) // 2] if r else None
+
+
+# ── the monitor ─────────────────────────────────────────────────────────────
+
+class Monitor:
+    def __init__(self, conf=CONF, runner=None, prober=None, clock=None, sysroot="", state=STATE,
+                 control=CONTROL, sysctl_save=SYSCTL_SAVE, history=HISTORY, run_dir=RUN_DIR,
+                 conntrack=True, notify=None, captive_async=False):
+        self.conf, self.sysroot = conf, sysroot
+        self.run = runner or _default_runner
+        self.prober = prober or Prober()
+        self.clock = clock or time.time
+        self.paths = {"state": state, "control": control, "sysctl": sysctl_save, "history": history, "run": run_dir}
+        self.conntrack = conntrack
+        self.notify = notify or (lambda msg: None)
+        self.cfg = None
+        self.cfg_key = None
+        self.active = "primary"
+        self.since = self.clock()
+        self.reason = "start"
+        self.test = None
+        self.failovers = []
+        self.lines = {"primary": Line(), "backup": Line()}
+        self.backup_bad_since = None
+        self.captive = {"verdict": None, "at": None, "detail": ""}
+        self.info = {"primary": {}, "backup": {}}
+        self.last_control = None
+        self.notes = []
+        self.stopping = False
+        # the sign-in page check can take ~20 s (DNS + HTTP over a slow line): the service runs
+        # it in a thread so the 2 s cycle (and the watchdog) never waits for it
+        self.captive_async = captive_async
+        self._cap_thread = None
+        self._cap_result = None
+        self.cap_tried = None        # when the last sign-in page check started
+        self.cap_unknown = 0         # unanswered checks in a row since the last passed one
+
+    # ── small helpers ────────────────────────────────────────────────────
+    def _p(self, path):
+        return self.sysroot + path
+
+    def _read(self, path, default=""):
+        try:
+            with open(self._p(path)) as f:
+                return f.read()
+        except OSError:
+            return default
+
+    def _write_json(self, path, data, mode=0o644):
+        full = self._p(path)
+        d = os.path.dirname(full)
+        try:
+            os.makedirs(d, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".wanmon.", dir=d)
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=1, sort_keys=True)
+            os.chmod(tmp, mode)
+            os.replace(tmp, full)
+        except OSError as exc:
+            log("cannot write %s: %s" % (path, exc))
+
+    def cmd(self, argv, data=None):
+        try:
+            rc, out = self.run(argv, data) if data is not None else self.run(argv)
+        except Exception as exc:
+            rc, out = 127, str(exc)
+        return rc, out or ""
+
+    def present(self):
+        try:
+            return set(os.listdir(self._p("/sys/class/net")))
+        except OSError:
+            return set()
+
+    def carrier(self, dev):
+        return self._read("/sys/class/net/%s/carrier" % dev).strip() == "1"
+
+    def history(self, event, **kw):
+        path = self.paths["history"]
+        try:
+            with open(self._p(path)) as f:
+                h = json.load(f)
+            h = h if isinstance(h, list) else []
+        except (OSError, ValueError):
+            h = []
+        e = dict(kw, at=round(self.clock(), 1), event=event)
+        h.append(e)
+        self._write_json(path, h[-HISTORY_MAX:])
+        log("%s: %s" % (event, kw.get("reason") or kw.get("detail") or ""))
+
+    def reload_config(self):
+        try:
+            st = os.stat(self._p(self.conf))
+            key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            key = None
+        if key != self.cfg_key or self.cfg is None:
+            self.cfg_key = key
+            new = load_config(self._p(self.conf)) if key else None
+            if new and self.cfg and (new["primary"] != self.cfg["primary"] or new["backup"]["device"] != self.cfg["backup"]["device"]):
+                self.lines = {"primary": Line(), "backup": Line()}
+                self.reset_captive()
+            self.cfg = new
+        return self.cfg
+
+    # ── routing state ────────────────────────────────────────────────────
+    def addrs(self):
+        out = {}
+        for role in ("primary", "backup"):
+            _rc, txt = self.cmd(["ip", "-4", "-o", "addr", "show", "dev", self.cfg[role]["device"]])
+            out[role] = addr_of(txt)
+            out[role + "_cidr"] = cidr_of(txt)
+        return out
+
+    def pinned(self):
+        if self.active != "backup":
+            return []
+        _rc, txt = self.cmd(["ip", "-4", "route", "show", "table", "main"])
+        return pinned_routes(txt, self.cfg["primary"]["device"])
+
+    def drop_primary_flows(self):
+        """Flows the LAN / router started through the dead primary would stay on it (their
+        mark): drop them so they restart on the backup. Inbound flows keep their own bit."""
+        rc, out = self.cmd(["conntrack", "-D", "--mark", "0x%x/0x%x" % (MARK_OUT[1], MARK_MASK)])
+        if rc == 127 or "No such file" in out:
+            self.note("conntrack is not installed: connections that were open when the main line failed "
+                      "stay on it until they time out (install the package conntrack)")
+
+    def sync_rules(self, fam, want):
+        rc, txt = self.cmd(["ip", fam, "rule", "show"])
+        if rc != 0:
+            return False
+        have = ours(parse_rules(txt))
+        changed = False
+        for r in have:
+            if r not in want:
+                self.cmd(["ip", fam, "rule", "del", "pref", str(r[0])] + r[1].split())
+                changed = True
+        for r in want:
+            if r not in have:
+                self.cmd(["ip", fam, "rule", "add", "pref", str(r[0])] + r[1].split())
+                changed = True
+        return changed
+
+    def sync_table201(self):
+        _rc, main = self.cmd(["ip", "-4", "route", "show", "default"])
+        want = primary_route(main, self.cfg["primary"]["device"])
+        _rc, have = self.cmd(["ip", "-4", "route", "show", "table", str(T_PRIMARY)])
+        lines = [" ".join(l.split()) for l in have.splitlines() if l.strip()]
+        if want is None:
+            if lines:
+                self.cmd(["ip", "-4", "route", "flush", "table", str(T_PRIMARY)])
+            return want
+        if len(lines) != 1 or _route_key(lines[0]) != _route_key(want):
+            if len(lines) > 1:
+                self.cmd(["ip", "-4", "route", "flush", "table", str(T_PRIMARY)])
+            self.cmd(["ip", "-4", "route", "replace"] + want.split() + ["table", str(T_PRIMARY), "proto", "static"])
+        return want
+
+    def sync_v6_table(self, active):
+        _rc, have = self.cmd(["ip", "-6", "route", "show", "table", str(T_V6)])
+        has = any(l.split()[:2] == ["unreachable", "default"] for l in have.splitlines())
+        others = [l for l in have.splitlines() if l.strip() and l.split()[:2] != ["unreachable", "default"]]
+        if active == "backup":
+            if others:
+                self.cmd(["ip", "-6", "route", "flush", "table", str(T_V6)])
+                has = False
+            if not has:
+                self.cmd(["ip", "-6", "route", "replace", "unreachable", "default", "table", str(T_V6)])
+        elif has or others:
+            self.cmd(["ip", "-6", "route", "flush", "table", str(T_V6)])
+
+    def sync_nft(self):
+        tag = "tuxwall-wanmon %s" % nft_hash(self.cfg)
+        rc, txt = self.cmd(["nft", "list", "table", "inet", NFT_TABLE])
+        if rc == 0 and tag in txt:
+            return False
+        rc, out = self.cmd(["nft", "-f", "-"], nft_ruleset(self.cfg))
+        if rc != 0:
+            self.note("nft: %s" % out.strip()[:200])
+        return True
+
+    def sync_sysctl(self):
+        try:
+            with open(self._p(self.paths["sysctl"])) as f:
+                saved = json.load(f)
+            saved = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        dirty = False
+        for key, val in sysctl_wanted(self.cfg, self.present()).items():
+            path = "/proc/sys/" + key
+            cur = self._read(path, None)
+            if cur is None:
+                continue
+            cur = cur.strip()
+            if cur == val:
+                continue
+            if key not in saved:
+                saved[key] = cur
+                dirty = True
+            try:
+                with open(self._p(path), "w") as f:
+                    f.write(val + "\n")
+            except OSError as exc:
+                self.note("sysctl %s: %s" % (key, exc))
+        if dirty:
+            self._write_json(self.paths["sysctl"], saved, 0o600)
+
+    def note(self, msg):
+        if msg not in self.notes:
+            self.notes = (self.notes + [msg])[-5:]
+            log(msg)
+
+    def assert_state(self, addrs):
+        self.sync_sysctl()
+        self.sync_nft()
+        self.sync_rules("-4", desired_rules_v4(self.cfg, addrs, self.active, self.pinned()))
+        self.sync_rules("-6", desired_rules_v6(self.active))
+        self.sync_table201()
+        self.sync_v6_table(self.active)
+
+    def table202_route(self):
+        _rc, txt = self.cmd(["ip", "-4", "route", "show", "table", str(T_BACKUP)])
+        return any(l.split()[:1] == ["default"] for l in txt.splitlines())
+
+    # ── switching ────────────────────────────────────────────────────────
+    def switch(self, to, reason, test=None, addrs=None):
+        prev = self.active
+        self.active, self.since, self.reason = to, self.clock(), reason
+        if to == "backup":
+            self.test = test
+            if not test:
+                self.failovers = [t for t in self.failovers if self.clock() - t < FLAP_WINDOW_S] + [self.clock()]
+        else:
+            self.test = None
+        self.backup_bad_since = None
+        if addrs is not None:
+            self.sync_rules("-4", desired_rules_v4(self.cfg, addrs, self.active, self.pinned()))
+            self.sync_rules("-6", desired_rules_v6(self.active))
+            self.sync_v6_table(self.active)
+        if to == "backup" and not test and self.conntrack:
+            self.drop_primary_flows()
+        kind = ("test-start" if test else "failover") if to == "backup" else (
+            "test-end" if prev == "backup" and reason.startswith("test") else "return")
+        self.history(kind, reason=reason, primary=self.cfg["primary"]["device"], backup=self.cfg["backup"]["device"],
+                     **({"until": test["until"], "by": test.get("by", "")} if test else {}))
+
+    def return_delay(self):
+        now = self.clock()
+        n = len([t for t in self.failovers if now - t < FLAP_WINDOW_S])
+        mult = 2 ** max(0, n - (FLAP_COUNT - 1))
+        return min(RETURN_MAX_S, self.cfg["settings"]["up_after_s"] * mult), n >= FLAP_COUNT, n
+
+    # ── one cycle ────────────────────────────────────────────────────────
+    def read_control(self):
+        path = self._p(self.paths["control"])
+        try:
+            with open(path) as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            c = None
+        if c is None and not os.path.exists(path):
+            return None
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return c if isinstance(c, dict) else {"action": "bad"}
+
+    def backup_healthy(self, now):
+        info = self.info["backup"]
+        if info.get("state") != "up":
+            return False, info.get("why") or "the backup line is not up"
+        if self.captive["verdict"] != "ok" or now - (self.captive["at"] or 0) > CAPTIVE_VALID_S:
+            return False, "the backup line has not passed its sign-in page check (%s)" % (
+                self.captive["detail"] or "not checked yet")
+        return True, ""
+
+    def probe(self, now, addrs):
+        cfg, present = self.cfg, self.present()
+        s = cfg["settings"]
+        # primary: link = its port's carrier (+ ppp0 present for PPPoE); a dead link is a failed sample
+        p = cfg["primary"]
+        plink = self.carrier(p["port"]) and p["device"] in present
+        if plink:
+            a, t, rtt = self.prober.reach(p["device"], s["targets"])
+        else:
+            a, t, rtt = 0, len(s["targets"]), None
+        self.lines["primary"].add(now, a, t, rtt)
+        pl = self.lines["primary"]
+        self.info["primary"] = {"device": p["device"], "port": p["port"], "mode": p["mode"], "link": plink,
+                                "address": addrs.get("primary", ""), "answered": a, "total": t,
+                                "loss": round(pl.loss(now, LOSS_WINDOW_S), 2), "rtt_ms": pl.rtt(),
+                                "state": "up" if pl.ok(pl.last()) else ("no_link" if not plink else "down")}
+        # backup: only probed when it could carry traffic at all
+        b = cfg["backup"]
+        info = {"device": b["device"], "mode": b["mode"], "label": b["label"], "address": addrs.get("backup", "")}
+        blink = self.carrier(b["device"])
+        why, state = "", None
+        conflict = None
+        if addrs.get("backup_cidr"):
+            try:
+                bn = ipaddress.ip_interface(addrs["backup_cidr"]).network
+                conflict = next((n for n in cfg["lan_nets"] if bn.overlaps(ipaddress.ip_network(n))), None)
+            except ValueError:
+                conflict = None
+        if not blink:
+            state, why = "no_link", "no cable / link on %s" % b["device"]
+        elif not addrs.get("backup"):
+            state, why = "no_address", "%s has no IPv4 address (no DHCP lease)" % b["device"]
+        elif conflict:
+            state, why = "conflict", "the backup's network %s overlaps %s: never used" % (addrs["backup_cidr"], conflict)
+        elif not self.table202_route():
+            state, why = "no_route", "no default route from the backup line (table %d)" % T_BACKUP
+        bl = self.lines["backup"]
+        if state is None:
+            a, t, rtt = self.prober.reach(b["device"], s["targets"])
+            bl.add(now, a, t, rtt)
+            good = bl.ok(bl.last()) and bl.loss(now, BACKUP_FRESH_S) < LOSS_DOWN
+            if good and s["captive"]:
+                # passed: again every CAPTIVE_EVERY_S; failed / unknown: again after CAPTIVE_RETRY_S
+                age = None if self.cap_tried is None else now - self.cap_tried
+                every = (CAPTIVE_EVERY_S if self.captive["verdict"] == "ok" and not self.cap_unknown
+                         else CAPTIVE_RETRY_S)
+                if self._cap_result is not None:
+                    res, self._cap_result = self._cap_result, None
+                    self.adopt_captive(res)
+                elif (age is None or age >= every) and not (self._cap_thread and self._cap_thread.is_alive()):
+                    self.run_captive(b["device"], s, now)
+            elif good:
+                self.captive = {"verdict": "ok", "at": now, "detail": "sign-in page check switched off"}
+            if not good:
+                state, why = "down", "no answer from the test targets over %s" % b["device"]
+            elif self.captive["verdict"] == "captive":
+                state, why = "captive", "a sign-in page answers on the backup line: sign in there first"
+            elif self.captive["verdict"] != "ok":
+                state, why = "unverified", "the sign-in page check got no answer over the backup line (%s)" % (
+                    self.captive["detail"] or "not checked yet")
+            else:
+                state = "up"
+        else:
+            bl.add(now, 0, 0, None)
+            if state != "conflict":
+                self.reset_captive()
+        if state != (self.info.get("backup") or {}).get("state"):
+            info["since"] = now
+        else:
+            info["since"] = (self.info.get("backup") or {}).get("since", now)
+        info.update(link=blink, state=state, why=why, loss=round(bl.loss(now, LOSS_WINDOW_S), 2), rtt_ms=bl.rtt(),
+                    captive=self.captive["verdict"], captive_at=self.captive["at"], captive_detail=self.captive["detail"])
+        self.info["backup"] = info
+
+    def reset_captive(self):
+        self.captive = {"verdict": None, "at": None, "detail": ""}
+        self.cap_tried = None
+        self.cap_unknown = 0
+
+    def adopt_captive(self, res):
+        """Take the result of a sign-in page check. A check that got no answer at all
+        ("unknown") right after a passed one does not undo the pass: it is retried after
+        CAPTIVE_RETRY_S, and only CAPTIVE_UNKNOWN_MAX of them in a row count (the pass also
+        still expires after CAPTIVE_VALID_S). "captive" (a page answered) counts at once."""
+        if (res.get("verdict") == "unknown" and self.captive.get("verdict") == "ok"
+                and self.cap_unknown + 1 < CAPTIVE_UNKNOWN_MAX):
+            self.cap_unknown += 1
+            return
+        self.cap_unknown = 0
+        self.captive = res
+
+    def run_captive(self, dev, s, now):
+        self.cap_tried = now
+
+        def check():
+            try:
+                v, d = self.prober.captive(dev, s["captive"], s["targets"])
+            except Exception as exc:
+                v, d = "unknown", "check failed: %s" % exc
+            return {"verdict": v, "at": now, "detail": d}
+        if not self.captive_async:
+            self.adopt_captive(check())
+            return
+
+        def bg():
+            self._cap_result = check()
+        self._cap_thread = threading.Thread(target=bg, daemon=True)
+        self._cap_thread.start()
+
+    def primary_down(self, now):
+        pl, s = self.lines["primary"], self.cfg["settings"]
+        if pl.fail_streak(now) >= s["down_after_s"]:
+            return "no answer from the test targets for %d s" % s["down_after_s"]
+        if pl.covered(now, LOSS_WINDOW_S) and pl.loss(now, LOSS_WINDOW_S) >= LOSS_DOWN:
+            return "%d %% loss over %d s" % (round(pl.loss(now, LOSS_WINDOW_S) * 100), LOSS_WINDOW_S)
+        return ""
+
+    def primary_back(self, now, delay):
+        pl = self.lines["primary"]
+        return pl.good_streak(now) >= delay and pl.loss(now, delay) < LOSS_RETURN
+
+    def handle_control(self, now, c, addrs):
+        act = c.get("action")
+        by = str(c.get("by") or "")[:64]
+        if act == "test":
+            try:
+                minutes = int(c.get("minutes") or 5)
+            except (TypeError, ValueError):
+                minutes = 5
+            minutes = max(1, min(TEST_MAX_MIN, minutes))
+            ok, why = self.backup_healthy(now)
+            if self.active == "backup":
+                res = {"result": "refused", "reason": "already on the backup line"}
+            elif not ok:
+                res = {"result": "refused", "reason": why}
+                self.history("test-refused", reason=why, by=by)
+            else:
+                self.switch("backup", "test failover by %s (%d min)" % (by or "admin", minutes),
+                            test={"until": now + minutes * 60, "by": by, "started": now}, addrs=addrs)
+                res = {"result": "started", "until": now + minutes * 60}
+        elif act == "cancel":
+            if self.active == "backup" and self.test:
+                self.end_test(now, addrs, "test cancelled by %s" % (by or "admin"))
+                res = {"result": "cancelled"}
+            else:
+                res = {"result": "refused", "reason": "no test is running"}
+        else:
+            res = {"result": "refused", "reason": "unknown request"}
+        self.last_control = dict(res, action=act, by=by, at=round(now, 1), id=str(c.get("id") or "")[:40])
+
+    def end_test(self, now, addrs, reason):
+        down = self.primary_down(now)
+        if down and self.backup_healthy(now)[0]:
+            self.test = None
+            self.failovers = [t for t in self.failovers if now - t < FLAP_WINDOW_S] + [now]
+            self.reason, self.since = "primary down at the end of the test: " + down, now
+            self.history("failover", reason=self.reason, primary=self.cfg["primary"]["device"],
+                         backup=self.cfg["backup"]["device"])
+            if self.conntrack:
+                self.drop_primary_flows()
+        else:
+            self.switch("primary", reason, addrs=addrs)
+
+    def step(self):
+        """One cycle. Returns False when there is nothing to monitor (no backup in the record)."""
+        now = self.clock()
+        if not self.reload_config():
+            return False
+        addrs = self.addrs()
+        self.probe(now, addrs)
+        c = self.read_control()
+        if c is not None:
+            self.handle_control(now, c, addrs)
+        delay, flapping, n = self.return_delay()
+        if self.active == "primary":
+            down = self.primary_down(now)
+            ok, why = self.backup_healthy(now)
+            if down and ok:
+                self.switch("backup", "primary line down: " + down, addrs=addrs)
+            elif down:
+                self.reason = "primary line down (%s), but the backup is not usable: %s" % (down, why)
+            elif self.reason.startswith("primary line down ("):
+                self.reason = "primary line healthy again"
+        else:
+            ok, why = self.backup_healthy(now)
+            if ok:
+                self.backup_bad_since = None
+            elif self.backup_bad_since is None:
+                self.backup_bad_since = now
+            bad_for = now - self.backup_bad_since if self.backup_bad_since is not None else 0
+            if self.test:
+                if now >= self.test["until"]:
+                    self.end_test(now, addrs, "test finished")
+                elif not ok and bad_for >= self.cfg["settings"]["down_after_s"]:
+                    self.switch("primary", "test stopped: " + why, addrs=addrs)
+            elif self.primary_back(now, delay):
+                self.switch("primary", "primary line healthy for %d s" % delay, addrs=addrs)
+            elif not ok and bad_for >= self.cfg["settings"]["down_after_s"]:
+                # never worse than the primary: back to the main table's route
+                self.switch("primary", "backup line failed too (%s)" % why, addrs=addrs)
+        self.assert_state(addrs)
+        self.write_state(now, delay, flapping, n)
+        return True
+
+    def write_state(self, now, delay=None, flapping=False, n=0, stopped=False):
+        cfg = self.cfg or {}
+        self._write_json(self.paths["state"], {
+            "version": 1, "at": round(now, 1), "pid": os.getpid(), "configured": bool(cfg),
+            "running": not stopped, "active": self.active, "since": round(self.since, 1), "reason": self.reason,
+            "test": self.test, "primary": self.info.get("primary") or {}, "backup": self.info.get("backup") or {},
+            "flapping": bool(flapping), "failovers_30min": n, "return_after_s": delay,
+            "settings": cfg.get("settings") or {}, "last_control": self.last_control, "notes": self.notes,
+        })
+
+    # ── fail-safe paths ──────────────────────────────────────────────────
+    def restore_primary(self, why="stopped"):
+        """Drop the failover rules (the primary carries everything again); with no backup in the
+        record any more: remove everything (cleanup)."""
+        cfg = load_config(self._p(self.conf))
+        if not cfg:
+            return self.cleanup()
+        self.cfg = cfg
+        for fam, prefs in (("-4", (PREF_FAILOVER,)), ("-6", (PREF6_SUPPRESS, PREF6_UNREACH))):
+            _rc, txt = self.cmd(["ip", fam, "rule", "show"])
+            for pref, spec in parse_rules(txt):
+                if pref in prefs:
+                    self.cmd(["ip", fam, "rule", "del", "pref", str(pref)] + spec.split())
+        self.cmd(["ip", "-6", "route", "flush", "table", str(T_V6)])
+        was = self.active
+        self.active, self.test = "primary", None
+        if was == "backup":
+            self.history("return", reason="monitor %s" % why)
+        if os.path.isdir(self._p(self.paths["run"])):
+            st = {}
+            try:
+                with open(self._p(self.paths["state"])) as f:
+                    st = json.load(f)
+            except (OSError, ValueError):
+                st = {}
+            st = st if isinstance(st, dict) else {}
+            st.update(at=round(self.clock(), 1), running=False, active="primary", test=None,
+                      reason="monitor %s: the primary line carries everything" % why)
+            self._write_json(self.paths["state"], st)
+        return 0
+
+    def cleanup(self):
+        """Remove everything this monitor ever sets: the rules in its priority range (v4, v6),
+        tables 201/202/206, the nft table, the sysctls (back to the saved values) and its run
+        directory. Only when it was set up here (run dir, nft table or rules present)."""
+        _rc, r4 = self.cmd(["ip", "-4", "rule", "show"])
+        _rc, r6 = self.cmd(["ip", "-6", "rule", "show"])
+        rc, _ = self.cmd(["nft", "list", "table", "inet", NFT_TABLE])
+        mine4, mine6 = ours(parse_rules(r4)), ours(parse_rules(r6))
+        had = os.path.isdir(self._p(self.paths["run"])) or rc == 0 or mine4 or mine6
+        if not had:
+            return 0
+        for fam, rules in (("-4", mine4), ("-6", mine6)):
+            for pref, spec in rules:
+                self.cmd(["ip", fam, "rule", "del", "pref", str(pref)] + spec.split())
+        for fam, t in (("-4", T_PRIMARY), ("-4", T_BACKUP), ("-6", T_V6)):
+            self.cmd(["ip", fam, "route", "flush", "table", str(t)])
+        if rc == 0:
+            self.cmd(["nft", "delete", "table", "inet", NFT_TABLE])
+        try:
+            with open(self._p(self.paths["sysctl"])) as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            saved = {}
+        for key, val in (saved.items() if isinstance(saved, dict) else ()):
+            if not re.match(r"^net/ipv4/conf/[A-Za-z0-9_.-]+/(rp_filter|src_valid_mark)$", str(key)):
+                continue
+            try:
+                with open(self._p("/proc/sys/" + key), "w") as f:
+                    f.write(str(val).strip() + "\n")
+            except OSError:
+                pass
+        for k in ("state", "control", "sysctl"):
+            try:
+                os.unlink(self._p(self.paths[k]))
+            except OSError:
+                pass
+        try:
+            os.rmdir(self._p(self.paths["run"]))
+        except OSError:
+            pass
+        if self.active == "backup":
+            self.history("return", reason="failover removed")
+        self.active = "primary"
+        log("cleanup: rules, tables %d/%d/%d, nft table %s and sysctls removed" % (T_PRIMARY, T_BACKUP, T_V6, NFT_TABLE))
+        return 0
+
+
+# ── systemd glue ────────────────────────────────────────────────────────────
+
+def sd_notify(msg):
+    path = os.environ.get("NOTIFY_SOCKET")
+    if not path:
+        return
+    if path.startswith("@"):
+        path = "\0" + path[1:]
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        s.connect(path)
+        s.sendall(msg.encode())
+        s.close()
+    except OSError:
+        pass
+
+
+def main(argv):
+    arg = argv[1] if len(argv) > 1 else ""
+    mon = Monitor(captive_async=True)
+    if arg == "--restore-primary":
+        return mon.restore_primary("stopped")
+    if arg == "--cleanup":
+        return mon.cleanup()
+    if arg == "--status":
+        try:
+            with open(STATE) as f:
+                print(f.read())
+        except OSError:
+            print("{}")
+        return 0
+    if arg == "--render":
+        cfg = load_config()
+        if not cfg:
+            print("no backup WAN in %s: nothing would be set" % CONF)
+            return 0
+        _rc, main_text = _default_runner(["ip", "-4", "route", "show", "default"])
+        print(render(cfg, {}, "primary", main_text), end="")
+        print(render(cfg, {}, "backup", main_text), end="")
+        return 0
+    if arg:
+        print(__doc__)
+        return 2
+    os.umask(0o022)
+    if not load_config():
+        log("no backup WAN in %s: nothing to monitor" % CONF)
+        mon.cleanup()
+        sd_notify("READY=1")
+        return 0
+    stop = threading.Event()
+
+    def on_term(_sig, _frm):
+        mon.stopping = True
+        stop.set()
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+    mon.restore_primary("started")      # every start begins on the primary
+    mon.history("start", detail="monitor started")
+    sd_notify("READY=1")
+    while not stop.is_set():
+        t0 = time.monotonic()
+        try:
+            if not mon.step():
+                log("the backup WAN was removed from the record: cleaning up")
+                mon.cleanup()
+                break
+        except Exception as exc:          # one bad cycle never takes the routing down
+            log("cycle failed: %r" % (exc,))
+        sd_notify("WATCHDOG=1")
+        stop.wait(max(0.2, CYCLE_S - (time.monotonic() - t0)))
+    if mon.stopping:
+        mon.restore_primary("stopped")
+        mon.history("stop", detail="monitor stopped")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

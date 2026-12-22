@@ -2045,10 +2045,25 @@ def _honey_is_self(ip):
 
 
 def _honey_wan_ip():
-    """Resolve the current WAN IPv4 without sending a packet (UDP connect)."""
+    """Resolve the MAIN line's WAN IPv4 without sending a packet (UDP connect).
+
+    The probe socket is bound to the primary WAN device (3.7.0): with a backup
+    line, the default route points at the backup during a failover, and an
+    unbound probe then answered with the backup address - the watchdog rebound
+    the traps there (unreachable: the backup has no inbound rules) and the main
+    line stayed without its honeypot for up to a minute after the return (lab,
+    2026-12-21). Bound to the device, the answer is the main line's address
+    whichever line carries the traffic. Binding can fail (no such device yet,
+    no privilege in a test): then the route decides, as before."""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
+            dev = _honey_wan_iface()
+            if dev:
+                try:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, dev.encode() + b"\0")
+                except (OSError, AttributeError):
+                    pass
             s.connect(("192.0.2.1", 53))
             ip = s.getsockname()[0]
         finally:

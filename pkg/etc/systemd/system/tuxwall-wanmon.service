@@ -1,0 +1,43 @@
+[Unit]
+# WAN failover (3.7.0, phase 1). Installed DISABLED: the package never enables it (a router
+# without a backup WAN must stay byte-for-byte single-WAN). Interfaces > Apply enables it when
+# a backup line is assigned and disables it again when the backup is removed.
+Description=TuxWall WAN failover monitor (backup line health, policy routing)
+Documentation=man:ip-rule(8)
+After=network-online.target tuxwall-nat.service
+Wants=network-online.target
+ConditionPathExists=/etc/tuxwall/interfaces.json
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/local/sbin/tuxwall-wanmon
+# fail-safe: any stop or crash drops the failover rules (the primary carries everything);
+# with the backup gone from the record it removes everything the monitor ever set
+ExecStopPost=/usr/local/sbin/tuxwall-wanmon --restore-primary
+Restart=on-failure
+RestartSec=2
+WatchdogSec=30
+TimeoutStopSec=20
+RuntimeDirectory=tuxwall-wanmon
+RuntimeDirectoryPreserve=yes
+RuntimeDirectoryMode=0755
+# the switch history (/var/lib/tuxwall/wanmon-history.json); the directory is the package's
+ReadWritePaths=-/var/lib/tuxwall
+# root, but only the network capabilities: ip rule / ip route / nft / conntrack, the
+# rp_filter + src_valid_mark sysctls (/proc/sys/net), interface-bound probe sockets
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

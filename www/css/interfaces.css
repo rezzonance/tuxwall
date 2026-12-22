@@ -342,3 +342,45 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-net-access > .if-fk { margin: 0; }
 .if-net-access > .if-fv { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; flex: 1; min-width: 0; }
 .if-net-access .if-vl-pcs { margin-top: 0; }
+
+/* backup internet line (WAN failover, 3.7.0): green = healthy, amber = warning, red = down */
+.if-net-wanb { --if-c: color-mix(in srgb, var(--if-wan) 60%, var(--muted)); }
+.if-fo-st { font-weight: 600; }
+.if-fo-st.is-ok { color: var(--green); }
+.if-fo-st.is-warn { color: var(--amber); }
+.if-fo-st.is-bad { color: var(--red); }
+.if-fo-st.is-muted { color: var(--muted); font-weight: 500; }
+.if-fv .if-fo-st + .if-sub { display: block; margin-top: 1px; }
+.if-fo-note { grid-column: 1 / -1; margin-top: 4px; }
+.if-fo-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 11em)); gap: 10px 20px; align-items: start; }
+
+/* --- confirm / roll back countdown: a fixed amber panel at the bottom of the window -------------
+   (the old in-flow strip at the top of the page was overlooked on the first live failover test) */
+.if-pending.is-live { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 900; margin: 0;
+  width: min(760px, calc(100vw - 24px)); display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 6px 16px;
+  padding: 14px 18px 18px; border-radius: var(--tw-radius, 14px); border: 2px solid var(--amber, #f5a524);
+  background: color-mix(in srgb, var(--amber, #f5a524) 16%, var(--card, #151a23)); color: var(--text, inherit);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .55), 0 0 0 100vmax rgba(0, 0, 0, .28); overflow: hidden;
+  animation: if-pd-in .28s ease-out, if-pd-pulse 1.6s ease-in-out 3; }
+.if-pending.is-live .if-pd-clock { display: flex; align-items: baseline; gap: 2px; min-width: 74px; justify-content: center;
+  font-variant-numeric: tabular-nums; color: var(--amber, #f5a524); }
+.if-pending.is-live .if-count { font-size: 40px; font-weight: 700; line-height: 1; }
+.if-pending.is-live .if-pd-unit { font-size: 15px; font-weight: 600; opacity: .8; }
+.if-pending.is-live .if-pd-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.if-pending.is-live .if-pd-title { font-size: 16px; }
+.if-pending.is-live .if-pd-sub { font-size: 13px; opacity: .9; }
+.if-pending.is-live .if-pd-btns { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.if-pending.is-live #if-confirm { padding: 10px 18px; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.if-pending.is-live .if-pd-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: color-mix(in srgb, var(--amber, #f5a524) 22%, transparent); }
+.if-pending.is-live .if-pd-bar span { display: block; height: 100%; background: var(--amber, #f5a524); transition: width 1s linear; }
+.if-pending.is-live.is-urgent { border-color: var(--red, #f85149); }
+.if-pending.is-live.is-urgent .if-pd-clock, .if-pending.is-live.is-urgent .if-count { color: var(--red, #f85149); }
+.if-pending.is-live.is-urgent .if-pd-bar span { background: var(--red, #f85149); }
+.if-pending .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes if-pd-in { from { opacity: 0; transform: translate(-50%, 16px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes if-pd-pulse { 0%, 100% { border-color: var(--amber, #f5a524); } 50% { border-color: color-mix(in srgb, var(--amber, #f5a524) 35%, transparent); } }
+@media (max-width: 640px) { .if-pending.is-live { grid-template-columns: auto 1fr; bottom: 10px; } .if-pending.is-live .if-pd-btns { grid-column: 1 / -1; flex-direction: row; } .if-pending.is-live #if-confirm { flex: 1; } }
+@media (prefers-reduced-motion: reduce) { .if-pending.is-live { animation: none; } .if-pending.is-live .if-pd-bar span { transition: none; } }
+.if-pending[hidden] { display: none !important; }
+/* the one obvious button: the shared button system in its warning tone, shown filled (its hover look) at rest */
+html:not(#_tw#_x) .if-pending.is-live #if-confirm { --bc: var(--amber, #d29922); --b-bg: var(--b-bg-h); --b-bd: var(--b-bd-h); --b-sh: var(--b-sh-h); color: #14161b !important; }

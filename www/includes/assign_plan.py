@@ -36,6 +36,16 @@ UNBOUND_ROUTER = T.UNBOUND_DIR + "/router-dns.conf"
 UFW_BEFORE = ("/etc/ufw/before.rules", "/etc/ufw/before6.rules")
 KEA_LEASES = "/var/lib/kea/kea-leases4.csv"
 TAG = "tuxwall-policy:"
+# Backup WAN (3.7.0, failover phase 1). Everything the apply writes for it carries this tag or
+# lives in a file of its own, so removing the backup takes exactly that away again.
+BK_TAG = "tuxwall-wan-backup"
+BK_DROPIN = "60-tuxwall-wan-backup.conf"
+NETWORKD_DIR = "/etc/systemd/network"
+WANMON = "/usr/local/sbin/tuxwall-wanmon"
+WANMON_UNIT = "tuxwall-wanmon"
+FO_TABLES = (201, 202, 206)          # tuxwall-wanmon's tables: primary copy, backup, IPv6 fast-fail
+FO_PREFS = (990, 1299)               # its rule priorities
+FO_BACKUP_TABLE = 202
 
 STEPS = [
     ("netplan", "Network interfaces (netplan)"),
@@ -49,6 +59,7 @@ STEPS = [
     ("avahi", "mDNS (Avahi)"),
     ("suricata", "IDS (Suricata)"),
     ("sqm", "Traffic shaping (SQM)"),
+    ("failover", "WAN failover monitor (tuxwall-wanmon)"),
     ("honeypot", "Honeypot / canary"),
     ("record", "Interface record"),
 ]
@@ -70,6 +81,7 @@ ACTIONS = {
     "avahi": [["systemctl", "restart", "avahi-daemon"]],
     "suricata": [["systemctl", "restart", "suricata"]],
     "sqm": [["systemctl", "restart", "tuxwall-sqm"]],
+    "failover": [],       # enable / restart / disable + cleanup come as extra_actions with their undo (r_failover)
     "honeypot": [["systemctl", "try-restart", "opencanary"]],   # r_honeypot decides (only if installed)
     "record": [],
 }
@@ -87,9 +99,10 @@ PRESETS = {
 class Ctx(object):
     """Where to read the current state. root="" is the live box."""
 
-    def __init__(self, root="", raw=None, validate=True, now=None, aps=None, ipv6_live=None):
+    def __init__(self, root="", raw=None, validate=True, now=None, aps=None, ipv6_live=None, routing=None):
         self.root = (root or "").rstrip("/")
         self._raw = raw
+        self._routing = routing  # tests: {"rules4", "rules6", "tables": {201: text, ...}} instead of `ip`
         self._v6 = ipv6_live  # tests: {"delegated", "addrs", "procs"} instead of networkctl / ip / /proc
         self._v6_foreign = None
         self.validate = validate
@@ -132,6 +145,19 @@ class Ctx(object):
         if self._raw is None:
             self._raw = T._raw_forward() if not self.root else []
         return self._raw
+
+    def routing(self):
+        """The policy routing in place: `ip rule show` (v4/v6) and the routes in the failover's
+        tables. A sandbox (root set) has none unless a test injects them."""
+        if self._routing is None:
+            if self.root:
+                self._routing = {"rules4": "", "rules6": "", "tables": {}}
+            else:
+                self._routing = {"rules4": T._run(["ip", "-4", "rule", "show"]),
+                                 "rules6": T._run(["ip", "-6", "rule", "show"]),
+                                 "tables": {t: T._run(["ip", "-6" if t == FO_TABLES[2] else "-4", "route", "show", "table", str(t)])
+                                            for t in FO_TABLES}}
+        return self._routing
 
     def ipv6_live(self, wan_dev=""):
         if self._v6 is None:
@@ -202,12 +228,23 @@ class Model(object):
                 if a["ip"].network != b["ip"].network:
                     self.ip_map[str(a["ip"].network)] = str(b["ip"].network)
         self.removed_devs = {self.old[i]["device"] for i in self.removed if self.old[i].get("device")}
+        # the backup WAN line(s) (3.7.0 failover): device -> normalised entry
+        self.bk_old, self.bk_new = _backups(cur), _backups(new)
         self.v6_old = self.v6_new = {}
         self.v6_lan_if = None
 
     def changed(self, i, *keys):
         a, b = self.old.get(i) or {}, self.nw.get(i) or {}
         return any(a.get(k) != b.get(k) for k in keys)
+
+    @property
+    def backup_changed(self):
+        return json.dumps(self.bk_old, sort_keys=True) != json.dumps(self.bk_new, sort_keys=True)
+
+    def backup_moved(self, dev):
+        """dev's netplan stanza must be rendered again: added, removed or re-addressed backup."""
+        a, b = self.bk_old.get(dev), self.bk_new.get(dev)
+        return (a is None) != (b is None) or (a is not None and any(a.get(k) != b.get(k) for k in ("mode", "address", "gateway")))
 
     @property
     def wan_changed(self):
@@ -219,6 +256,13 @@ class Model(object):
 
     def net_ids(self, role=None):
         return [i for i in self.nw if role is None or self.nw[i]["role"] == role]
+
+
+def _backups(t):
+    out = {}
+    for e in T.wan_backups(t or {}):
+        out[str(e["device"])] = dict(e)
+    return out
 
 
 _DEV_L = r"(?<![A-Za-z0-9.\-])"
@@ -300,8 +344,52 @@ def _keep_order(cfg, ref):
     return dict(sorted(cfg.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else len(order)))
 
 
+def backup_netplan(e):
+    """The netplan stanza of a backup WAN port: IPv4 only (no DHCPv6, no RA, no link-local),
+    never needed for boot (optional), no DNS/NTP/hostname/search domains from the backup's
+    DHCP server (Unbound stays the resolver). Its default route goes to table 202 only: DHCP
+    through the networkd drop-in (RouteTable=202, backup_dropin), static here (table: 202), so
+    the main table and its default route stay the primary's."""
+    cfg = {"dhcp4": e.get("mode") != "static", "dhcp6": False, "accept-ra": False, "link-local": [],
+           "optional": True}
+    if e.get("mode") == "static":
+        cfg["addresses"] = [e["address"]]
+        cfg["routes"] = [{"to": "default", "via": e["gateway"], "table": FO_BACKUP_TABLE, "on-link": True}]
+    else:
+        cfg["dhcp4-overrides"] = {"use-dns": False, "use-ntp": False, "use-hostname": False,
+                                  "use-domains": False, "send-hostname": False}
+    return cfg
+
+
+def backup_dropin_path(dev):
+    return "%s/10-netplan-%s.network.d/%s" % (NETWORKD_DIR, dev, BK_DROPIN)
+
+
+def backup_dropin(e):
+    """systemd-networkd drop-in for the backup port (netplan cannot say these)."""
+    lines = ["# TuxWall backup WAN (failover): written by Interfaces > Apply, removed with the backup line.",
+             "# Its routes live in table %d (tuxwall-wanmon decides when traffic uses it); no IPv6," % FO_BACKUP_TABLE,
+             "# no router advertisements, never waited for at boot.",
+             "[Network]", "IPv6AcceptRA=no", "LinkLocalAddressing=no", "",
+             "[Link]", "RequiredForOnline=no"]
+    if e.get("mode") != "static":
+        lines += ["", "[DHCPv4]", "RouteTable=%d" % FO_BACKUP_TABLE, "UseDNS=no", "UseNTP=no", "UseDomains=no",
+                  "SendHostname=no"]
+    return "\n".join(lines) + "\n"
+
+
+def r_backup_networkd(ctx, m, res):
+    for dev in sorted(set(m.bk_old) | set(m.bk_new)):
+        path = backup_dropin_path(dev)
+        cur = ctx.read(path) if ctx.exists(path) else None
+        want = backup_dropin(m.bk_new[dev]) if dev in m.bk_new else None
+        if res.file("netplan", path, cur, want):
+            res.change("netplan", ("%s: backup line routes go to table %d only; no IPv6, never waited for at boot." % (dev, FO_BACKUP_TABLE))
+                       if want else "%s: the backup line's networkd drop-in is removed." % dev)
+
+
 def r_netplan(ctx, m, res):
-    if not (m.dev_map or m.ip_map or m.wan_changed or
+    if not (m.dev_map or m.ip_map or m.wan_changed or m.backup_changed or
             any(m.old[i]["role"] != "vpn" for i in m.removed) or
             any(m.nw[i]["role"] != "vpn" for i in m.added)):
         return
@@ -327,6 +415,8 @@ def r_netplan(ctx, m, res):
                 rp = {k: v for k, v in cfg.items() if k in ROLE_KEYS}
                 if dev in m.removed_devs and dev not in m.dev_map:
                     rp = {}
+                if m.backup_moved(dev):
+                    rp = {}       # backup added/removed/re-addressed: its stanza is rendered below
                 if rp:
                     roles[m.dev_map.get(dev, dev)] = rp
             for dev, rp in roles.items():
@@ -338,10 +428,20 @@ def r_netplan(ctx, m, res):
                 out.setdefault(dev, {}).update(rp)
                 placed.add(dev)
             for dev in list(out):
+                if dev in m.bk_new and m.backup_moved(dev):
+                    out[dev].update(backup_netplan(m.bk_new[dev]))
+                    placed.add(dev)
+                if dev in m.bk_old and dev not in m.bk_new and out[dev] in ({}, {"optional": True}) and \
+                        n == os.path.basename(NETPLAN_MANAGED):
+                    del out[dev]      # a removed backup port: TuxWall's own stanza goes with it
+                    continue
                 if not out[dev]:
                     out[dev] = {"optional": True}
                 out[dev] = _keep_order(out[dev], eth.get(dev))
-            net["ethernets"] = out
+            if out:
+                net["ethernets"] = out
+            else:
+                net.pop("ethernets", None)
         vl = net.get("vlans")
         if isinstance(vl, dict):
             out = {}
@@ -378,11 +478,25 @@ def r_netplan(ctx, m, res):
         n = os.path.basename(NETPLAN_MANAGED)
         d = new_docs.setdefault(n, {"network": {"version": 2, "renderer": "networkd"}})
         cfg = {"optional": True}
+        if dev in m.bk_new:
+            continue        # (cannot happen: validate() refuses a port with two roles)
         if i == "wan":
             _netplan_wan(cfg, {}, e)
         elif e["ip"]:
             cfg.update({"dhcp4": False, "addresses": [e["ip"].with_prefixlen]})
         d["network"].setdefault("ethernets", {})[dev] = cfg
+    # backup WAN ports with no netplan stanza yet: TuxWall's own file
+    for dev, e in sorted(m.bk_new.items()):
+        if dev in placed or not m.backup_moved(dev):
+            continue
+        n = os.path.basename(NETPLAN_MANAGED)
+        d = new_docs.setdefault(n, {"network": {"version": 2, "renderer": "networkd"}})
+        d["network"].setdefault("ethernets", {})[dev] = backup_netplan(e)
+        placed.add(dev)
+    mn = os.path.basename(NETPLAN_MANAGED)
+    md = (new_docs.get(mn) or {}).get("network")
+    drop_managed = bool(m.bk_old) and isinstance(md, dict) and new_docs.get(mn) != docs.get(mn) and \
+        not md.get("ethernets") and not md.get("vlans") and set(md) <= {"version", "renderer"}
     vn = os.path.basename(NETPLAN_VLANS)
     vd = (new_docs.get(vn) or {}).get("network")
     drop_vlans_file = False
@@ -403,7 +517,7 @@ def r_netplan(ctx, m, res):
             continue
         path = T.NETPLAN_DIR + "/" + n
         old = ctx.read(path) if n in docs else None
-        if n == vn and drop_vlans_file:
+        if (n == vn and drop_vlans_file) or (n == mn and drop_managed):
             if old is not None:
                 res.file("netplan", path, old, None, 0o600)
             continue
@@ -430,6 +544,17 @@ def r_netplan(ctx, m, res):
     for i in m.removed:
         if m.old[i]["role"] != "vpn":
             res.change("netplan", "%s (%s) is unassigned; its addresses are removed." % (m.old[i]["name"], m.old[i]["device"]))
+    for dev in sorted(set(m.bk_old) | set(m.bk_new)):
+        if not m.backup_moved(dev):
+            continue
+        e = m.bk_new.get(dev)
+        if e is None:
+            res.change("netplan", "%s stops being the backup line: its address and routes are removed." % dev)
+        else:
+            res.change("netplan", "%s becomes the backup line (%s): IPv4 only, %s." % (
+                dev, e.get("label") or "Backup",
+                "fixed %s via %s" % (e.get("address"), e.get("gateway")) if e.get("mode") == "static"
+                else "address from its DHCP server"))
 
 
 PPPOE_PORT = {"dhcp4": False, "dhcp6": False, "accept-ra": False, "link-local": []}
@@ -770,6 +895,15 @@ def r_kea(ctx, m, res):
                                      {"name": "domain-name-servers", "data": gw}]})
         if_add.append(n["device"])
         res.change("kea", "DHCP on new network %s: subnet %s (id %d), pool %s." % (n["name"], n["ip"].network, sid, pool))
+    backups = getattr(m, "bk_new", None) or {}
+    for dev in backups:           # a backup WAN port is never served (a stale entry would be)
+        if dev in [x.split("/")[0] for x in ifaces] and if_map.get(dev, dev):
+            if_map[dev] = None
+            res.change("kea", "DHCP never listens on the backup line %s." % dev)
+        for sb in [x for x in subs if x.get("interface") == dev]:
+            subs.remove(sb)
+            res.change("kea", "DHCP subnet %s (id %s) on the backup line %s is removed." % (sb.get("subnet"), sb.get("id"), dev))
+    if_add = [d for d in if_add if d not in backups]
     out_if = []
     for x in ifaces:
         dev = x.split("/")[0]
@@ -1233,9 +1367,90 @@ def r_ufw(ctx, m, res, body):
                 zmap[s]["name"], zmap[d]["name"], len(after["cells"][s][d]["exceptions"])))
     res.policy = {"before": before, "after": after, "edits": [{"src": s, "dst": d, "state": st} for s, d, st, _ in edits],
                   "raw_replaced": bool(raw_used)}
+    _ufw_backup(ctx, m, res, blocks, parsed)
     for f, path in (("v4", T.UFW_USER[0]), ("v6", T.UFW_USER[1])):
         if parsed[f]:
             res.file("ufw", path, texts[f], _join_rules(parsed[f][0], blocks[f], parsed[f][2]), 0o640)
+
+
+def _bk_comment(block, fam):
+    r = _block_tuple(block, fam)
+    return (r or {}).get("comment") or ""
+
+
+def _ufw_backup(ctx, m, res, blocks, parsed):
+    """The backup line forwards exactly like the primary: every route rule "out on <primary>"
+    (allow and deny, in file order) gets a copy "out on <backup>" right after it, tagged
+    BK_TAG (so removal strips exactly those). Rules "in on <primary>" (port forwards, WireGuard,
+    honeypot, canary) are NOT copied: nothing is reachable from the internet over the backup
+    (D2). The copies are rebuilt from the final rules on every plan, so a policy change of
+    X -> WAN follows on the backup too."""
+    primary = (m.nw.get("wan") or {}).get("device") or ""
+    backups = sorted(m.bk_new)
+    removed = added = 0
+    for f in ("v4", "v6"):
+        if not parsed.get(f):
+            continue
+        out = []
+        for b in blocks[f]:
+            if _bk_comment(b, f).startswith(BK_TAG):
+                removed += 1
+                continue
+            out.append(b)
+            r = _block_tuple(b, f)
+            if not (r and r["route"] and primary and r["out"] == primary):
+                continue
+            for dev in backups:
+                c = BK_TAG + (":" + r["comment"] if r["comment"] else "")
+                nb = _subst(b, {primary: dev})
+                tup, rest = nb.split("\n", 1)
+                tup = re.sub(r" comment=[0-9a-f]*$", "", tup) + " comment=" + c.encode("utf-8").hex()
+                out.append(tup + "\n" + rest)
+                added += 1
+        blocks[f] = out
+    if added or removed:
+        if added and removed and added == removed:
+            pass
+        elif added:
+            res.change("ufw", "Forwarding through the backup line (%s) follows the primary: %d route rule(s) 'out on %s' "
+                       "are copied to it (tagged %s). Nothing from the internet is let in over it." % (
+                           ", ".join(backups), added, primary, BK_TAG))
+        else:
+            res.change("ufw", "The backup line's %d copied forwarding rule(s) (tagged %s) are removed." % (removed, BK_TAG))
+    # before.rules / before6.rules: new connections from the backup line are dropped like the primary's
+    for path, chain in ((UFW_BEFORE[0], "ufw-before-forward"), (UFW_BEFORE[1], "ufw6-before-forward")):
+        orig = ctx.read(path)
+        if not orig:
+            if backups:
+                res.errors.append("%s is missing: the backup line's forward DROP cannot be written." % path)
+            continue
+        cur = res.files[path]["new"] if path in res.files else orig
+        lines = [l for l in cur.splitlines(True) if BK_TAG not in l]
+        for dev in backups:
+            want = "-A %s -i %s -m comment --comment %s -j DROP\n" % (chain, dev, BK_TAG)
+            at = None
+            for k, l in enumerate(lines):
+                if re.match(r"^-A %s -i %s -j DROP\s*$" % (re.escape(chain), re.escape(primary)), l):
+                    at = k + 1
+            if at is None:
+                for k, l in enumerate(lines):
+                    if re.match(r"^-A %s -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\s*$" % re.escape(chain), l):
+                        at = k + 1
+            if at is None:
+                res.errors.append("%s: no place for the backup line's forward DROP (neither the primary's "
+                                  "'-A %s -i %s -j DROP' nor the RELATED,ESTABLISHED accept)." % (path, chain, primary))
+                continue
+            lines.insert(at, want)
+        new = "".join(lines)
+        if new != cur:
+            if path in res.files:
+                res.files[path]["new"] = new
+                if res.files[path]["old"] == new:
+                    del res.files[path]
+            else:
+                res.file("ufw", path, orig, new)
+            res.change("ufw", "%s: new connections from the backup line are dropped (like the primary's)." % os.path.basename(path)
+                       if backups else "%s: the backup line's forward DROP is removed." % os.path.basename(path))
 
 
 # ---------------------------------------------------------------- the rest
@@ -1248,6 +1463,11 @@ def r_nat(ctx, m, res):
             res.change("nat", "TUXWALL_WAN_IFACE override follows the WAN.")
     if m.changed("wan", "device") or m.dev_map or m.ip_map or m.added or m.removed:
         res.change("nat", "tuxwall-nat re-runs and masquerades out of the WAN (%s)." % (m.nw.get("wan") or {}).get("device"))
+        res.steps.add("nat")
+    if m.backup_changed:
+        devs = sorted(m.bk_new)
+        res.change("nat", ("tuxwall-nat masquerades out of the backup line too (%s, its rule tagged %s)." % (", ".join(devs), BK_TAG))
+                   if devs else "tuxwall-nat removes the backup line's masquerade rule.")
         res.steps.add("nat")
 
 
@@ -1290,6 +1510,40 @@ def r_avahi(ctx, m, res):
         _text_step(ctx, res, "avahi", T.AVAHI_CONF,
                    lambda t: re.sub(r"(?m)^(\s*(?:allow|deny)-interfaces\s*=.*)$", lambda x: _subst(x.group(1), m.dev_map), t),
                    "mDNS allow/deny-interfaces follow their roles.")
+    if m.backup_changed:
+        path = T.AVAHI_CONF
+        orig = ctx.read(path)
+        if not orig:
+            return
+        cur = res.files[path]["new"] if path in res.files else orig
+        new = avahi_deny(cur, set(m.bk_old) - set(m.bk_new), sorted(m.bk_new))
+        if new != cur:
+            if path in res.files:
+                res.files[path]["new"] = new
+            else:
+                res.file("avahi", path, orig, new)
+            res.change("avahi", "mDNS never answers on the backup line (deny-interfaces: %s)." % ", ".join(sorted(m.bk_new))
+                       if m.bk_new else "mDNS: the backup line leaves deny-interfaces.")
+
+
+def avahi_deny(text, drop, add):
+    """deny-interfaces in [server] without the devices in drop and with those in add (the line
+    is created for the first one and removed when nothing is left that it named)."""
+    m = re.search(r"(?m)^\s*deny-interfaces\s*=(.*)$", text)
+    have = [x.strip() for x in m.group(1).split(",") if x.strip()] if m else []
+    want = [x for x in have if x not in drop] + [x for x in add if x not in have]
+    if want == have:
+        return text
+    if m:
+        if want:
+            return text[:m.start()] + "deny-interfaces=" + ",".join(want) + text[m.end():]
+        end = m.end() + 1 if text[m.end():m.end() + 1] == "\n" else m.end()
+        return text[:m.start()] + text[end:]
+    sm = re.search(r"(?m)^\[server\]\s*$", text)
+    if not sm:
+        return text.rstrip("\n") + "\n[server]\ndeny-interfaces=" + ",".join(want) + "\n"
+    at = sm.end() + 1 if text[sm.end():sm.end() + 1] == "\n" else sm.end()
+    return text[:at] + "deny-interfaces=" + ",".join(want) + "\n" + text[at:]
 
 
 def r_suricata(ctx, m, res):
@@ -1367,6 +1621,10 @@ def r_record(ctx, m, res, cur, body):
     for k in ("wan", "lan", "opt", "vpn"):
         if k in m.new:
             rec[k] = copy.deepcopy(m.new[k])
+    if m.new.get("wan_backup"):
+        rec["wan_backup"] = copy.deepcopy(m.new["wan_backup"])
+    else:
+        rec.pop("wan_backup", None)      # no backup line: the single-WAN record, exactly
     pol = rec.get("policy") if isinstance(rec.get("policy"), dict) else {}
     if res.policy and res.policy["edits"]:
         cells = pol.setdefault("cells", {})
@@ -1737,6 +1995,11 @@ def vlans(ctx=None, view=None, policy=None, aps=None):
 def _norm_topology(cur, want):
     """Fill what the editor may omit from the current record."""
     t = {k: copy.deepcopy(want.get(k, cur.get(k))) for k in ("wan", "lan", "opt", "vpn")}
+    bk = _norm_backups(want, cur)
+    if bk:
+        t["wan_backup"] = bk
+    elif bk is not None and not isinstance(bk, list):
+        t["wan_backup"] = bk
     t["wan"] = t["wan"] or {}
     t["lan"] = t["lan"] or {}
     t["opt"] = [o for o in (t["opt"] or []) if isinstance(o, dict)]
@@ -1892,6 +2155,122 @@ def r_pppoe(ctx, m, res, body):
     res.override["sqm"] = [["systemctl", "restart", "--no-block", "tuxwall-sqm"]]
 
 
+def r_failover(ctx, m, res):
+    """Start / restart / stop the failover monitor, each with its undo for the confirm window.
+    Added:   enable --now (undo: disable --now, then --cleanup: rules, tables, nft, sysctls)
+    Changed: restart (it re-reads the record; undo: restart with the restored record)
+    Removed: disable --now, then --cleanup (undo: enable --now again)
+    The monitor itself also cleans up when it finds no backup in the record (it stops then)."""
+    if not m.backup_changed:
+        return
+    res.steps.add("failover")
+    unit = WANMON_UNIT
+    if m.bk_new and not m.bk_old:
+        res.extra_actions.append({"step": "failover", "cmd": ["systemctl", "enable", "--now", unit],
+                                  "undo": ["systemctl", "disable", "--now", unit]})
+        res.extra_actions.append({"step": "failover", "cmd": ["systemctl", "is-active", "--quiet", unit],
+                                  "undo": [WANMON, "--cleanup"]})
+        e = list(m.bk_new.values())[0]
+        st = T.failover_settings(e)
+        res.change("failover", "tuxwall-wanmon starts: it checks both lines every 2 s and moves new connections to %s "
+                   "after %d s without internet on the main line, back after %d s of a healthy main line. "
+                   "The main routing table is never edited; if the monitor stops, the main line carries everything."
+                   % (e["device"], st["down_after_s"], st["up_after_s"]))
+        res.change("failover", "Policy routing (rules 990-1210, tables 201/202/206), the nft table inet tuxwall_wan "
+                   "(connection marks) and loose rp_filter on both lines appear while a backup line is set.")
+        res.warn("While on the backup line: no port forwards, WireGuard or honeypot from the internet, IPv6 to the "
+                 "internet pauses (IPv4 only) and Dynamic DNS keeps the main line's address.")
+    elif m.bk_old and not m.bk_new:
+        res.extra_actions.append({"step": "failover", "cmd": ["systemctl", "disable", "--now", unit],
+                                  "undo": ["systemctl", "enable", "--now", unit]})
+        res.extra_actions.append({"step": "failover", "cmd": [WANMON, "--cleanup"],
+                                  "undo": ["systemctl", "restart", unit]})
+        res.change("failover", "tuxwall-wanmon stops and removes its rules, tables, the nft table inet tuxwall_wan and "
+                   "the sysctls it set: the router is single-WAN again.")
+    else:
+        res.extra_actions.append({"step": "failover", "cmd": ["systemctl", "restart", unit],
+                                  "undo": ["systemctl", "restart", unit]})
+        res.change("failover", "tuxwall-wanmon restarts with the new backup settings (it starts on the main line).")
+
+
+def _backup_refusals(ctx, m, res, session_ip):
+    """Refuse a backup on the port the admin's session uses, and on a router whose policy
+    routing is set up outside TuxWall (rules in tuxwall-wanmon's range, its tables in use)."""
+    if not m.bk_new:
+        return
+    try:
+        a = ipaddress.ip_address((session_ip or "").split("%")[0]) if session_ip else None
+    except ValueError:
+        a = None
+    for dev, e in m.bk_new.items():
+        if a is not None:
+            for i, o in m.old.items():
+                if o.get("device") == dev and o.get("ip") and a in o["ip"].network:
+                    res.errors.append("You are connected through %s (%s, %s): it cannot become the backup line from this "
+                                      "session. Connect through another network first." % (dev, o["name"], o["ip"].network))
+            ip = _iface(e.get("address")) if e.get("mode") == "static" else None
+            if ip is not None and a in ip.network:
+                res.errors.append("Your session comes from %s, inside the backup line's network %s: connect through the LAN "
+                                  "to set up the backup line." % (a, ip.network))
+    if m.bk_old:
+        return          # TuxWall's own rules are in place already
+    r = ctx.routing()
+    found = []
+    for fam in ("rules4", "rules6"):
+        for line in (r.get(fam) or "").splitlines():
+            mm = re.match(r"^\s*(\d+):\s+(.*)$", line)
+            if not mm:
+                continue
+            pref, spec = int(mm.group(1)), mm.group(2)
+            if FO_PREFS[0] <= pref <= FO_PREFS[1] or re.search(r"\blookup (%s)\b" % "|".join(map(str, FO_TABLES)), spec):
+                found.append("%s: %s" % (pref, " ".join(spec.split())))
+    for t, text in sorted((r.get("tables") or {}).items()):
+        if (text or "").strip():
+            found.append("routes in table %s" % t)
+    if found:
+        res.errors.append("Policy routing on this router is set up outside TuxWall (%s): the backup line needs rule "
+                          "priorities %d-%d and tables %s for itself. Remove those first." % (
+                              "; ".join(found[:4]), FO_PREFS[0], FO_PREFS[1], "/".join(map(str, FO_TABLES))))
+
+
+def _norm_backups(want, cur):
+    """wan_backup as recorded: the editor may omit it (the recorded one stays); [] removes it."""
+    raw = want.get("wan_backup", cur.get("wan_backup"))
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        return raw          # validate() names the problem
+    out = []
+    for e in raw:
+        if not isinstance(e, dict):
+            out.append(e)
+            continue
+        e = {k: copy.deepcopy(v) for k, v in e.items() if k != "password"}
+        for k in ("address", "gateway", "label"):
+            if isinstance(e.get(k), str):
+                e[k] = e[k].strip()
+            if e.get(k) in ("", None):
+                e.pop(k, None)
+        if e.get("mode") != "static":
+            e.pop("address", None)
+            e.pop("gateway", None)
+        f = e.get("failover")
+        if isinstance(f, dict):
+            f = {k: v for k, v in f.items() if v not in (None, "")}
+            for k in ("down_after_s", "up_after_s"):
+                if isinstance(f.get(k), str) and f[k].strip().isdigit():
+                    f[k] = int(f[k])
+            for k, dv in T.FAILOVER_DEFAULTS.items():
+                if f.get(k) == dv:
+                    f.pop(k)          # a default is not recorded (it may change with a release)
+            if f:
+                e["failover"] = f
+            else:
+                e.pop("failover")
+        out.append(e)
+    return out
+
+
 def build(body, session_ip="", ctx=None):
     ctx = ctx or Ctx()
     body = body if isinstance(body, dict) else {}
@@ -1927,6 +2306,7 @@ def build(body, session_ip="", ctx=None):
     mp = Model(_phys(cur), _phys(new))
     mp.v6_old, mp.v6_new = m.v6_old, m.v6_new
     r_netplan(ctx, mp, res)
+    r_backup_networkd(ctx, m, res)
     r_pppoe(ctx, m, res, body)
     r_ipv6(ctx, mp, res)
     m.v6_lan_if = mp.v6_lan_if     # r_radvd reads what r_ipv6 found (the LAN side is the same in both views)
@@ -1939,8 +2319,10 @@ def build(body, session_ip="", ctx=None):
     r_avahi(ctx, m, res)
     r_suricata(ctx, mp, res)
     r_sqm(ctx, m, res)
+    r_failover(ctx, m, res)
     r_honeypot(ctx, m, res)
     r_vlan_notes(ctx, m, res)
+    _backup_refusals(ctx, m, res, session_ip)
     if not res.errors:
         r_record(ctx, m, res, cur, body)
     _warn_session(m, res, session_ip)

@@ -14,6 +14,7 @@ Pure tests with a fake `ip` on PATH (route fixtures), no root, no system files:
 - every caller (postinst, tuxwall-nat-ensure, tuxwall-nginx-render, both
   tune-suricata.py copies) uses the library and no field-5 parsing is left.
 """
+import json
 import os
 import re
 import shutil
@@ -134,6 +135,10 @@ def t_nat_ensure(tmp):
         p = subprocess.run(["sh", script], env=env, capture_output=True, text=True, timeout=30)
         calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
         if want:
+            # failover (3.7.0): the read-only sweep for a stale backup masquerade comes last
+            check(calls and calls[-1] == "iptables -w 10 -t nat -S POSTROUTING",
+                  "nat-ensure %s: the backup sweep only lists POSTROUTING (%r)" % (name, calls[-1:]))
+            calls = calls[:-1]
             check(p.returncode == 0 and calls and calls[-1] == "iptables -w 10 -t nat -A POSTROUTING -o %s -j MASQUERADE" % want,
                   "nat-ensure %s: masquerade on %s (%r)" % (name, want, calls))
             mss = [c for c in calls if "TCPMSS" in c and " -A " in c]
@@ -166,6 +171,56 @@ def t_nat_ensure(tmp):
     p = subprocess.run(["sh", script], env=env, capture_output=True, text=True, timeout=30)
     check(p.returncode == 0 and "missing" in p.stderr,
           "nat-ensure with the library missing: says so, a pinned WAN still works (%r)" % p.stderr.strip())
+
+
+def t_nat_backup(tmp):
+    """3.7.0 failover: the backup line gets its own tagged masquerade; a tagged rule of a line
+    that is no longer the backup is removed (only that rule); a single-WAN record adds none."""
+    src = open(os.path.join(ROOT, "pkg", "usr", "local", "sbin", "tuxwall-nat-ensure")).read()
+    for name, rec, want_add, want_del in (
+            ("backup", {"wan": {"device": "eth0", "mode": "dhcp"}, "wan_backup": [{"device": "eth3", "mode": "dhcp"}]},
+             ["-o eth0 -j MASQUERADE", "-o eth3 -m comment --comment tuxwall-wan-backup -j MASQUERADE"],
+             ["-o eth7 -m comment --comment tuxwall-wan-backup -j MASQUERADE"]),
+            ("single WAN", {"wan": {"device": "eth0", "mode": "dhcp"}}, ["-o eth0 -j MASQUERADE"],
+             ["-o eth3 -m comment --comment tuxwall-wan-backup -j MASQUERADE",
+              "-o eth7 -m comment --comment tuxwall-wan-backup -j MASQUERADE"]),
+            ("backup removed", {"wan": {"device": "eth0", "mode": "dhcp"}}, ["-o eth0 -j MASQUERADE"], None)):
+        d = os.path.join(tmp, "natbk-" + name.replace(" ", "_").replace(",", ""))
+        os.makedirs(d)
+        env = fake_ip(d, FIXTURES[0][1])
+        conf = os.path.join(d, "interfaces.json")
+        with open(conf, "w") as f:
+            json.dump(rec, f)
+        stale = ("-A POSTROUTING -o eth7 -m comment --comment tuxwall-wan-backup -j MASQUERADE"
+                 if want_del is not None else "")
+        for ipt in ("iptables", "ip6tables"):
+            with open(os.path.join(d, "fbin", ipt), "w") as f:
+                f.write('#!/bin/sh\necho "%s $*" >> "%s/calls"\ncase " $* " in *" -C "*) exit 1 ;;\n'
+                        '  *" -S POSTROUTING "*) echo "-P POSTROUTING ACCEPT"\n'
+                        '    echo "-A POSTROUTING -o eth0 -j MASQUERADE"\n'
+                        '    echo "-A POSTROUTING -o eth3 -m comment --comment tuxwall-wan-backup -j MASQUERADE"\n'
+                        '    echo "%s"\n'
+                        '    echo "-A POSTROUTING -s 10.9.0.0/24 -o eth7 -j MASQUERADE" ;;\nesac\nexit 0\n'
+                        % (ipt, d, stale))
+            os.chmod(os.path.join(d, "fbin", ipt), 0o755)
+        script = os.path.join(d, "nat-ensure")
+        with open(script, "w") as f:
+            f.write(src.replace("export PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                                "export PATH=%s/fbin:/usr/sbin:/usr/bin:/sbin:/bin" % d)
+                    .replace("/etc/tuxwall/interfaces.json", conf))
+        env.pop("TUXWALL_WAN_IFACE", None)
+        env["TUXWALL_NAT_WAIT"] = "0"
+        p = subprocess.run(["sh", script], env=env, capture_output=True, text=True, timeout=30)
+        calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
+        adds = [c.split(" -A POSTROUTING ", 1)[1] for c in calls if " -t nat -A POSTROUTING " in c]
+        dels = [c.split(" -D POSTROUTING ", 1)[1] for c in calls if " -t nat -D POSTROUTING " in c]
+        check(p.returncode == 0 and adds == want_add, "nat-ensure %s: masquerade rules added %r (%s)" % (name, adds, p.stderr[-200:]))
+        if want_del is None:      # the backup's own tagged rule (eth3) is stale once it is removed
+            want_del = ["-o eth3 -m comment --comment tuxwall-wan-backup -j MASQUERADE"]
+        # only tagged rules of lines that are not the backup go; the untagged ones stay
+        check(dels == want_del, "nat-ensure %s: removed exactly %r (%r)" % (name, want_del, dels))
+        check(not [c for c in calls if c.startswith("ip6tables") and " -t nat " in c],
+              "nat-ensure %s: IPv6 NAT never touched" % name)
 
 
 def t_tune_suricata(tmp):
@@ -206,6 +261,7 @@ def main():
     try:
         t_rule(tmp)
         t_nat_ensure(tmp)
+        t_nat_backup(tmp)
         t_tune_suricata(tmp)
         t_callers()
     finally:

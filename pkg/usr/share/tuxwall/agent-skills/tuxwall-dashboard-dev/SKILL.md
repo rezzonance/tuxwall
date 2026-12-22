@@ -28,6 +28,7 @@ description: Use when changing the TuxWall dashboard itself - HTML, JavaScript, 
   - `bandwidth.py` - vnstat, per-client traffic, Top Downloaders
   - `sqm.py` - Traffic Shaping
   - `wan.py` - which interface is the WAN and its addresses (shell twin: pkg/usr/local/lib/tuxwall/wan.sh)
+  - `wan_failover.py` - the backup WAN line on the dashboard: tuxwall-wanmon's state, Test failover requests, failover alerts
   - `wireguard.py` - WireGuard peers, configs and their routing, DNS and firewall glue
   - `devices_api.py` - device views, quarantine, device alerts
   - `alerts_glue.py` - incidents, alert settings and channels (ntfy, webhook, ...), the incident checks

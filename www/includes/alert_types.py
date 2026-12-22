@@ -82,6 +82,20 @@ CORE_TYPES = (
     _t("wan-unstable", ("wan:unstable",), "WAN link is unstable",
        "The WAN port keeps losing its link: several drops within an hour.", "wan", ("warning",)),
     # 3.6.0: TuxWall never creates one; the WAN setting / role, else the first next-hop counts
+    # 3.7.0 WAN failover (D7): pushed when the backup takes over and when the main line is back
+    # (the resolve); the other three are dashboard only. A manual test raises nothing.
+    _t("wan-failover", ("wan:failover",), "Running on the backup line",
+       "The main line failed and the backup line carries new connections; the push on its resolve says the "
+       "main line is back.", "wan", ("critical",)),
+    _t("wan-backup-unavailable", ("wan:backup-unavailable",), "Backup line cannot take over",
+       "A backup line is assigned but has been unusable for 5 minutes (no link, no address, no answer or a "
+       "sign-in page): a failure of the main line would not fail over.", "wan", ("warning",), default="dashboard"),
+    _t("wan-flapping", ("wan:flapping",), "WAN keeps failing over",
+       "Three or more failovers within 30 minutes: the main line is unstable; the return delay is doubled.",
+       "wan", ("warning",), default="dashboard"),
+    _t("wan-monitor", ("wan:monitor",), "WAN failover monitor is not running",
+       "A backup line is assigned but tuxwall-wanmon is not running: no failover would happen.", "wan",
+       ("warning",), default="dashboard"),
     _t("wan-multipath", ("wan:multipath",), "Multipath default route",
        "The default route has several next-hops (set up outside TuxWall); TuxWall uses the WAN setting or role, "
        "else the first next-hop.", "wan", ("info",), default="dashboard"),

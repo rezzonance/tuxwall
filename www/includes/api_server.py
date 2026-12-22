@@ -42,6 +42,11 @@ except Exception as _exc:  # the API must still start without it
     _topology = None
 import wan as _wan  # noqa: E402  WAN lookups (3.6.0 step 3a); stdlib + topology only
 try:
+    import wan_failover as _wfo  # WAN failover, dashboard side (3.7.0): reads tuxwall-wanmon's state
+except Exception as _exc:
+    print("tuxwall: wan_failover module unavailable: %r" % _exc, flush=True)
+    _wfo = None
+try:
     import fw_guard as _fw_guard
     import fw_snap as _fw_snap
 except Exception as _exc:
@@ -5508,6 +5513,15 @@ def route_get_interfaces(self, path, identity):
     self._send(*interfaces_get(path, self.path))
 
 
+def route_get_wan_failover(self, path, identity):
+    """GET /api/wan/failover: the backup line and the failover monitor's state (viewer-readable,
+    the same block as GET /api/interfaces "failover"; who started a test only for admins)."""
+    if _wfo is None:
+        self._send(503, {"ok": False, "error": "WAN failover module is not installed"})
+        return
+    self._send(200, _wfo.view(admin=_is_admin(identity)))
+
+
 def route_get_interfaces_ipv6_takeover(self, path, identity):
     q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
     self._send(*ipv6_takeover_api("job" if (q.get("job") or [""])[0] == "1" else None, {}, identity))
@@ -5669,6 +5683,7 @@ GET_ROUTES = (
     ("/api/vlans", route_get_vlans),
     (("/api/interfaces", "/api/interfaces/policy", "/api/interfaces/vlans"), route_get_interfaces),
     ("/api/interfaces/ipv6-takeover", route_get_interfaces_ipv6_takeover),
+    ("/api/wan/failover", route_get_wan_failover),
     ("/api/system/updates", route_get_system_updates),
     ("/api/logs/services", route_get_logs_services),
     ("/api/logs/tail", route_get_logs_tail),
@@ -6895,6 +6910,15 @@ def route_post_interfaces_apply(self, path, identity, body, raw):
     self._send(*interfaces_apply(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
 
 
+def route_post_wan_failover(self, path, identity, body, raw):
+    """POST /api/wan/failover/test {"minutes": 1-60} and /cancel (admin): a request to
+    tuxwall-wanmon, which checks the backup itself and may refuse."""
+    if _wfo is None:
+        self._send(503, {"ok": False, "error": "WAN failover module is not installed"})
+        return
+    self._send(*_wfo.control(path.rsplit("/", 1)[1], body, identity))
+
+
 def route_post_interfaces_ipv6_takeover_preview(self, path, identity, body, raw):
     self._send(*ipv6_takeover_api(path.rsplit("/", 1)[1], body, identity, _client_key(self)))
 
@@ -7027,6 +7051,7 @@ POST_ROUTES = (
              or re.match(r"^/api/devices/([mwi][0-9a-f]{12,16})/(rename|expected|new-ack|quarantine|unquarantine|forget)$", path), route_post_devices_feeds_update),
     (("/api/https/settings", "/api/https/regenerate", "/api/https/custom-cert", "/api/https/dismiss-announce"), route_post_https_settings),
     (("/api/interfaces/apply", "/api/interfaces/confirm", "/api/interfaces/rollback"), route_post_interfaces_apply),
+    (("/api/wan/failover/test", "/api/wan/failover/cancel"), route_post_wan_failover),
     (("/api/interfaces/ipv6-takeover/preview", "/api/interfaces/ipv6-takeover/apply", "/api/interfaces/ipv6-takeover/confirm", "/api/interfaces/ipv6-takeover/rollback", "/api/interfaces/ipv6-takeover/undo"), route_post_interfaces_ipv6_takeover_preview),
     ("/api/vlans/policy/delete", route_post_vlans_policy_delete),
 )
@@ -9599,11 +9624,18 @@ def _af_section_nat():
     txt = "present" if mine else "MISSING (LAN IPv4 has no internet - see the tuxwall-connectivity skill)"
     if len(mine) > 1:
         txt += " (%d copies)" % len(mine)
-    other = [r.replace("-A POSTROUTING ", "") for r in rules if r != want]
-    return ["## NAT",
-            "- LAN IPv4 masquerade `%s`: %s; owned by tuxwall-nat.service "
-            "(/usr/local/sbin/tuxwall-nat-ensure)" % (want, txt),
-            "- Other POSTROUTING NAT rules: %s" % ("; ".join("`%s`" % r for r in other[:6]) or "none")]
+    # the backup line (3.7.0 failover) has its own tagged rule
+    bk_want = ["-A POSTROUTING -o %s -m comment --comment tuxwall-wan-backup -j MASQUERADE" % b
+               for b in _wan.backup_wans()]
+    other = [r.replace("-A POSTROUTING ", "") for r in rules if r != want and r not in bk_want]
+    out = ["## NAT",
+           "- LAN IPv4 masquerade `%s`: %s; owned by tuxwall-nat.service "
+           "(/usr/local/sbin/tuxwall-nat-ensure)" % (want, txt)]
+    for w in bk_want:
+        out.append("- Backup line masquerade `%s`: %s" % (w, "present" if w in rules else
+                                                         "MISSING (no internet over the backup line after a failover)"))
+    out.append("- Other POSTROUTING NAT rules: %s" % ("; ".join("`%s`" % r for r in other[:6]) or "none"))
+    return out
 
 
 def _af_section_crowdsec():

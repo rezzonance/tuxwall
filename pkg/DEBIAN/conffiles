@@ -23,3 +23,4 @@
 /etc/systemd/system/tuxwall-ddns.service
 /etc/systemd/system/tuxwall-ddns.timer
 /etc/ppp/ip-up.d/50-tuxwall
+/etc/systemd/system/tuxwall-wanmon.service

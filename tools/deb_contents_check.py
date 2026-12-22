@@ -136,6 +136,10 @@ REQUIRED = {
     "./etc/systemd/system/tuxwall-ddns.timer": "-rw-r--r--",
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-ddns": "-rwxr-xr-x",
     "./etc/ppp/ip-up.d/50-tuxwall": "-rwxr-xr-x",   # PPPoE WAN up: the WAN hooks with IFACE=ppp0 + SQM (3.7.0)
+    # WAN failover (3.7.0): the monitor (root helper), its unit (installed disabled), the dashboard module
+    "./usr/local/sbin/tuxwall-wanmon": "-rwxr-xr-x",
+    "./etc/systemd/system/tuxwall-wanmon.service": "-rw-r--r--",
+    "./var/www/html/includes/wan_failover.py": None,
     # System > Alerts (3.4.2)
     "./var/www/html/includes/alert_history.py": None,
     "./var/www/html/includes/alert_types.py": None,
@@ -222,6 +226,9 @@ def main(argv):
     check("/etc/systemd/system/tuxwall-setup@.service" in ctl, "conffiles: the first-boot wizard unit")
     check(all(u in ctl for u in ("/etc/systemd/system/tuxwall-ddns.service", "/etc/systemd/system/tuxwall-ddns.timer")),
           "conffiles: the Dynamic DNS units")
+    check("/etc/systemd/system/tuxwall-wanmon.service" in ctl, "conffiles: the WAN failover unit")
+    check(not [e for e in entries if "tuxwall-wanmon" in e and (".wants/" in e or "sysctl.d" in e or "systemd/network" in e)],
+          "WAN failover: nothing ships it enabled (no .wants link, no sysctl.d / networkd file)")
     check(all(c.startswith("/etc/") for c in ctl) and all("./" + c.lstrip("/") in entries for c in ctl),
           "every conffile is shipped under /etc")
     print("deb_contents_check: {} passed, {} failed".format(PASS, FAIL))

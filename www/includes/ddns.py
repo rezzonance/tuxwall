@@ -492,10 +492,13 @@ def _ip_json(args):
 class Detector:
     """Where the addresses come from. Tests replace ip_json / http."""
 
-    def __init__(self, ip_json=None, http=None, interfaces_json=None):
+    def __init__(self, ip_json=None, http=None, interfaces_json=None, on_backup=None):
         self.ip_json = ip_json or _ip_json
         self.http = http or http_request
         self.interfaces_json = interfaces_json or INTERFACES_JSON
+        # WAN failover (3.7.0, D6): while the backup line carries the traffic, the external
+        # address check would see the backup's address - it is skipped then
+        self.on_backup = on_backup or _wan.on_backup
 
     def _topology(self):
         data = _read_json(self.interfaces_json, {})
@@ -604,7 +607,19 @@ class Detector:
             else:
                 wan_any = self.wan_v4_any(wan) if wan else None
                 ext = prev.get("v4_ext") if isinstance(prev.get("v4_ext"), dict) else {}
-                if (not fresh and ext.get("ip") and ext.get("wan_addr") == wan_any
+                failed_over = False
+                try:
+                    failed_over = bool(self.on_backup())
+                except Exception:
+                    failed_over = False
+                if failed_over:
+                    # D6: the names keep pointing at the main line: its last known address (any
+                    # age), else nothing is sent; never the backup's address, never an error
+                    out["v4_skipped"] = "failover"
+                    if ext.get("ip"):
+                        out.update(v4=ext["ip"], v4_source="external")
+                        out["v4_ext"] = ext
+                elif (not fresh and ext.get("ip") and ext.get("wan_addr") == wan_any
                         and 0 <= now - float(ext.get("at") or 0) < EXTERNAL_CACHE):
                     out.update(v4=ext["ip"], v4_source="external")
                     out["v4_ext"] = ext

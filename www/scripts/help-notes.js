@@ -204,9 +204,10 @@
       "p": [
         "Each card shows the port (link, speed), the router's address, DHCP, IPv6, access and WiFi for one network; **Edit** opens its settings in place.",
         "**Add network** puts a new network on a free port or as a VLAN on a shared port; **Ports not in use** lists the free ones.",
+        "**Add backup internet line** puts a second internet line (LTE router, second modem) on a free port: when the main line fails for **15 s**, new connections move to it, and back after **2 min** of a healthy main line. **Test failover** tries it for 5 minutes.",
         "Edits collect in the bar at the bottom: **Review changes** shows every file first, nothing changes until Apply, and a change that could cut your session rolls back after **60 s** unless confirmed."
       ],
-      "ask": "Explain my networks: which port does what, is anything missing a link or an address, and is each one isolated the way it should be?",
+      "ask": "Explain my networks: which port does what, is anything missing a link or an address, is each one isolated the way it should be, and is my backup internet line ready to take over?",
       "a": "t-interfaces"
     },
     "interfaces/connection": {

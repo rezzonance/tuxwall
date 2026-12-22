@@ -26,6 +26,10 @@ import urllib.request
 from uuid import uuid4
 
 import wan as _wan          # WAN lookups (3.6.0 step 3a)
+try:
+    import wan_failover as _wfo  # WAN failover alerts (3.7.0)
+except Exception:  # pragma: no cover - ships next to this file
+    _wfo = None
 
 _host = None
 
@@ -940,6 +944,18 @@ def _incident_conditions():
     elif _iface_operstate(wan) != "up":
         add("wan:link", "critical", "WAN link is down",
             "%s reports %s." % (wan, _iface_operstate(wan)))
+    # WAN failover (3.7.0): wan:failover (pushed, its resolve too) replaces the primary's own
+    # outage alerts while the backup carries the traffic; the rest is dashboard only (D7)
+    if _wfo is not None:
+        try:
+            fo = _wfo.conditions(now)
+            if "wan:failover" in fo or _wfo.suppress_outage(now):
+                for k in WAN_OUTAGE_KEYS:
+                    desired.pop(k, None)
+            desired.update(fo)
+        except Exception as exc:
+            _INCIDENT_CHECK_ERRORS.add("wan:failover")
+            print("[incidents] wan failover: %r" % (exc,), flush=True)
     # after the WAN checks: an open WAN outage alert silences the honeypot's "no WAN IPv4" case
     try:
         hd = _honeypot_down(now, wan_outage=any(k in desired for k in WAN_OUTAGE_KEYS))
@@ -955,12 +971,13 @@ def _incident_conditions():
         # derive: every UP non-WAN physical interface (skip VLAN subs,
         # the tarpit handles those separately)
         wan = _wan.primary_wan()
+        wans = set(_wan.wan_interfaces()) | ({wan} if wan else set())   # + the backup line (3.7.0)
         try:
             out = subprocess.run(["ip", "-o", "link", "show"],
                                  capture_output=True, text=True, timeout=5).stdout
             for line in out.splitlines():
                 iface = line.split(":")[1].strip().split("@")[0]
-                if iface in ("lo", wan) or "." in iface:
+                if iface == "lo" or iface in wans or "." in iface:
                     continue
                 # virtual interfaces (wireguard tunnels, ifb shaping
                 # devices) are never a "LAN link" to monitor; they flap

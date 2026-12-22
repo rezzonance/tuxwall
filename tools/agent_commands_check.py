@@ -102,7 +102,7 @@ def t_generated():
     check(have == need, "restart lines: %s" % sorted(have ^ need))
     subs = {c.argv[1] for c in diag}
     check(subs == {"health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6",
-                   "cloudflared", "boot", "service"}, "every tuxwall-diag subcommand listed (%s)" % sorted(subs))
+                   "wan", "cloudflared", "boot", "service"}, "every tuxwall-diag subcommand listed (%s)" % sorted(subs))
     units = ac.service_units()
     import core_services
     cs = [u.unit for u in core_services.ENTRIES]

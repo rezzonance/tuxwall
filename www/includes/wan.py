@@ -34,10 +34,13 @@ routes through their own runner hand the readings to the parsing rules here
 the root helpers that keep their own copy are pinned against route_text_devices
 / route_json_devices (tools/wan_rules_check.py).
 
-The API for multi-WAN failover / PPPoE later returns the single WAN today:
-  wan_interfaces()  all WANs (a list of one, or empty)
+Every WAN (3.7.0, failover phase 1: the record's "wan_backup" line after the primary):
+  wan_interfaces()  all WANs, primary first (a single-WAN router: a list of one, or empty)
+  backup_wans()     the backup line(s) of the record ([] on a single-WAN router)
   is_wan(iface)     iface is one of wan_interfaces()
-  wan_role(iface)   "primary" | None ("backup" later)
+  wan_role(iface)   "primary" | "backup" | None
+  failover_state()  tuxwall-wanmon's state file ({} when missing or stale = primary)
+  on_backup() / active_line()   traffic runs over the backup now / the line that carries it
   wan_ports()       the physical side of each WAN (3.7.0): the interfaces.json "port"
                     (PPPoE runs on it; ppp0 is the WAN) else the WAN itself
   wan_devices_all() wan_interfaces() + wan_ports(): what "not LAN" excludes
@@ -211,6 +214,13 @@ def wan_info():
                         wan["ipv6"].append(a.get("local", ""))
         except Exception:
             pass
+    # WAN failover (3.7.0): the main table's default route stays the primary's while the
+    # backup carries new connections, so say which line is active (System card)
+    st = failover_state()
+    if st:
+        wan["failover"] = {"active": st.get("active") or "primary",
+                           "backup": str((st.get("backup") or {}).get("device") or ""),
+                           "test": bool(st.get("test"))}
     return wan
 
 
@@ -275,18 +285,26 @@ def route_json_devices(routes):
     return out
 
 
-# ── the API for multi-WAN / PPPoE later; today: the single WAN, as above ──
+# ── every WAN: the primary and the backup line (3.7.0, failover phase 1) ──
+# The backup comes from the interfaces.json record only ("wan_backup", topology.wan_backups):
+# never guessed from routes. A router without a backup gets exactly the single-WAN answers.
+
+def backup_wans():
+    """The backup WAN devices of the record, in order ([] on a single-WAN router)."""
+    return list(_topo("wan_backup_devices", default=[]))
+
 
 def wan_interfaces():
-    """Every WAN, primary first (today: at most one)."""
+    """Every WAN, primary first, then the backup line(s): what containment covers (quarantine,
+    LAN-subnet exclusion). A single-WAN router: [primary] (or [] without a WAN)."""
     p = primary_wan()
-    return [p] if p else []
+    return list(dict.fromkeys(([p] if p else []) + backup_wans()))
 
 
 def wan_ports():
     """The physical side of each WAN, in wan_interfaces() order: the interfaces.json "port" when
-    the record's WAN is that WAN (PPPoE: the Ethernet device under ppp0), else the WAN itself.
-    Today, without a port in the record, the same list as wan_interfaces()."""
+    the record's WAN is that WAN (PPPoE: the Ethernet device under ppp0), else the WAN itself
+    (a backup line is always its own port)."""
     rec = _topo("wan_device")
     return [(_topo("wan_port") or w) if w == rec else w for w in wan_interfaces()]
 
@@ -302,5 +320,60 @@ def is_wan(iface):
 
 
 def wan_role(iface):
-    """"primary" for the main line, None otherwise ("backup" once there is one)."""
-    return "primary" if is_wan(iface) else None
+    """"primary" for the main line, "backup" for a backup line, None otherwise."""
+    if not iface:
+        return None
+    if iface == primary_wan():
+        return "primary"
+    return "backup" if iface in backup_wans() else None
+
+
+# The failover monitor's state (tuxwall-wanmon writes it every cycle, ~2 s). Older than
+# FAILOVER_STALE_S, missing or unreadable = "primary": the monitor's own fail-safe restores the
+# primary routing when it stops, so a stale file never means "on the backup".
+FAILOVER_STATE = "/run/tuxwall-wanmon/state.json"
+FAILOVER_STALE_S = 60
+_FO = {"key": None, "data": {}}
+
+
+def failover_state(path=None, now=None):
+    """The monitor's state dict ({} when there is none or it is stale)."""
+    path = path or FAILOVER_STATE
+    try:
+        st = os.stat(path)
+    except OSError:
+        return {}
+    key = (path, st.st_mtime_ns, st.st_size)
+    if _FO["key"] != key:
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        _FO.update(key=key, data=data if isinstance(data, dict) else {})
+    data = _FO["data"]
+    now = time.time() if now is None else now
+    if not data.get("running"):
+        return {}            # stopped: its ExecStopPost restored the primary
+    try:
+        if now - float(data.get("at") or 0) > FAILOVER_STALE_S:
+            return {}
+    except (TypeError, ValueError):
+        return {}
+    return data
+
+
+def on_backup(path=None, now=None):
+    """True while traffic runs over the backup line (a real failover or a manual test)."""
+    st = failover_state(path, now)
+    return st.get("active") == "backup" and bool(st.get("backup", {}).get("device"))
+
+
+def active_line(path=None, now=None):
+    """The WAN that carries new connections now: the backup device while failed over, else
+    primary_wan(). (active_wan() stays "the default route's device": the main table is never
+    edited by the failover, so it keeps naming the primary.)"""
+    st = failover_state(path, now)
+    if st.get("active") == "backup" and (st.get("backup") or {}).get("device"):
+        return str(st["backup"]["device"])
+    return primary_wan()

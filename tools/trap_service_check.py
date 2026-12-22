@@ -694,6 +694,9 @@ def t_hostile_e2e():
         check(r.get("ok") and rec.allow == [port] and fake.got_fds == 1, "%s: handed over first (%r)" % (name, r))
         lost = wait_for(lambda: D.HONEY_STATE["trap"] is None and not D.HONEY_STATE["listening"])
         check(lost and fake.closed.wait(3), "%s: the daemon is disconnected" % name)
+        # _honey_trap_lost flips the state first, then releases the slots, removes the rules and
+        # sets the error (its last step): wait for that last step before looking at the rest
+        wait_for(lambda: bool(D.HONEY_STATE["error"]))
         check(rec.deny == [port] and D.HONEY_STATE["fw_closed"], "%s: the ufw rule removed at once (%r)" % (name, rec.deny))
         err = D.HONEY_STATE["error"] or ""
         check(err.startswith("trap service lost (trap service misbehaved") and rec.wait == [1],

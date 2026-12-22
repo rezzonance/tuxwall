@@ -85,6 +85,7 @@ The base is stock Ubuntu. `apt`, `systemd`, `journalctl` and every tool you alre
 | **Firewall rules** | View, add, remove and reorder rules; inspect the live backend. | UFW, nftables, iptables |
 | **Interfaces, VLANs and DMZ** | Assign WAN/LAN/extra networks and VLANs, set the zone policy matrix; every change is a reviewed plan, applied with confirm + automatic rollback (Interfaces → Networks: edit a network on its card, then Review changes; an admin can switch Apply off with `"apply_locked": "always"` in `/etc/tuxwall/interfaces.json`). | netplan, Kea, radvd, UFW route rules |
 | **NAT and forwarding** | Persisted WAN masquerade and LAN-to-WAN forwarding on a default-deny posture. | UFW, sysctl |
+| **WAN failover** | A backup internet line (LTE router, second modem; DHCP or fixed address on its own port) takes new connections when the main line fails for 15 s and hands them back after 2 min of a healthy main line; Test failover from Interfaces → Networks. Nothing is reachable from the internet over the backup, IPv6 pauses while it carries the traffic. | `tuxwall-wanmon`, policy routing, connmark |
 | **Traffic shaping** | CAKE qdisc for bufferbloat reduction and per-host fairness, with a guided speed + bufferbloat test (line speed, or with shaping on). Built-in test uses Cloudflare's speed test service; Ookla is optional and installed separately under its own licence. | `tc`, CAKE |
 | **Restore baselines** | Save and restore known-good firewall rulesets with atomic rollback. | `iptables-restore` |
 
@@ -392,6 +393,8 @@ sudo systemctl restart radvd            # IPv6 RAs
 
 **Dynamic DNS** (DNS → Dynamic DNS) runs every 5 minutes from `tuxwall-ddns.timer` and when an interface becomes routable (networkd-dispatcher hook). IPv4 is the WAN address when it is public, otherwise the address Cloudflare's `https://1.1.1.1/cdn-cgi/trace` reports (behind another router or CGNAT); IPv6 is the WAN's own global address, else the router's global address on the LAN (from the delegated prefix) - temporary and deprecated addresses are skipped. Without entries nothing is looked up or sent. Status without secrets: `sudo tuxwall-diag ddns`; one pass by hand: `sudo systemctl start tuxwall-ddns.service`.
 
+**WAN failover** (Interfaces → Networks → Add backup internet line) assigns a second internet line on a port of its own. Only then does Apply enable `tuxwall-wanmon.service` (installed disabled; a router without a backup line gets no rules, tables or units from it). The monitor checks both lines every 2 s, each over its own port, against 1.1.1.1, 8.8.8.8 and 9.9.9.9; the backup must also pass a sign-in page check (`generate_204`) before it is ever used. After 15 s without internet on the main line, new IPv4 connections use the backup (policy routing rules 1000-1210, tables 201/202/206, connection marks in the nft table `inet tuxwall_wan`; the main routing table is never edited), and they return after 2 min of a healthy main line (longer when it keeps failing). Connections started on the backup finish there. While on the backup: no port forwards, WireGuard, honeypot or canary from the internet, IPv6 to the internet pauses, traffic shaping is off and Dynamic DNS keeps the main line's address. A push alert goes out when it fails over and when the main line is back. If the monitor stops or crashes, the main line carries everything again. Status: `sudo tuxwall-diag wan`; removing the backup line in Interfaces (or uninstalling) removes all of it.
+
 For traffic shaping, set the WAN interface and rates from **Bandwidth → Traffic Shaping**, or edit `/etc/tuxwall/sqm.conf` and run:
 
 ```bash
@@ -665,6 +668,7 @@ The dashboard's backend is `www/includes/` (installed to `/var/www/html/includes
 - `bandwidth.py` - vnstat, per-client traffic, Top Downloaders
 - `sqm.py` - Traffic Shaping
 - `wan.py` - which interface is the WAN and its addresses (shell twin: pkg/usr/local/lib/tuxwall/wan.sh)
+- `wan_failover.py` - the backup WAN line on the dashboard: tuxwall-wanmon's state, Test failover requests, failover alerts
 - `wireguard.py` - WireGuard peers, configs and their routing, DNS and firewall glue
 - `devices_api.py` - device views, quarantine, device alerts
 - `alerts_glue.py` - incidents, alert settings and channels (ntfy, webhook, ...), the incident checks

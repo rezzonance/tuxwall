@@ -14,6 +14,11 @@ wan.py's reference rules on the same route fixtures (v4 and v6, text and JSON):
   wan.sh tw_wan_devs == route_text_devices(v4)
   pkg/usr/local/sbin/opencanary-render-conf wan_iface (no role) == route_dev(v4)
 
+WAN failover (3.7.0): the backup line ("wan_backup" in interfaces.json) is a WAN for every
+containment helper - the tripwire's wan_ifaces and kea-iface's wan_devices list it next to
+the role even when it has no default route in the main table (standby), and a single-WAN
+record adds nothing.
+
 QUIRK pinned: the JSON readers (devicewatch, nginx-listen) do not see the devices of a
 multipath default route (they sit in "nexthops"); the text readers do. Step 3b decides.
 Pure: fake readings, the tripwire engine in a scratch root, no root, no system files.
@@ -108,6 +113,20 @@ def t_tripwire(tmp):
         fx = ("odd names", "default dev lo scope link\ndefault dev veth0@if3 scope link\n", [], "", [])
         E.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(argv, 0, answer(fx, argv), "")
         check(E.wan_ifaces() == ["veth0"], "tripwire: lo dropped, @peer stripped (its own filter)")
+        # 3.7.0: the backup line is contained like the primary (standby: no route of its own)
+        os.makedirs(os.path.dirname(E.INTERFACES_CONF), exist_ok=True)
+        with open(E.INTERFACES_CONF, "w") as f:
+            json.dump({"wan": {"device": "enp5s0", "mode": "dhcp"},
+                       "wan_backup": [{"device": "lte0", "mode": "dhcp"}]}, f)
+        E.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(argv, 0, answer(FIXTURES[0], argv), "")
+        check(E.wan_ifaces() == ["enp5s0", "lte0"], "tripwire wan_ifaces: role + backup line (%r)" % E.wan_ifaces())
+        with open(E.INTERFACES_CONF, "w") as f:
+            json.dump({"wan": {"device": "enp5s0", "mode": "dhcp"}}, f)
+        check(E.wan_ifaces() == ["enp5s0"], "tripwire wan_ifaces: a single-WAN record adds nothing")
+        with open(E.INTERFACES_CONF, "w") as f:
+            json.dump({"wan": {"device": "enp5s0"}, "wan_backup": [{"device": "bad name;"}, "x"]}, f)
+        check(E.wan_ifaces() == ["enp5s0"], "tripwire wan_ifaces: a malformed backup entry is ignored")
+        os.unlink(E.INTERFACES_CONF)
     finally:
         E.subprocess.run = real
         del os.environ["TUXWALL_TRIPWIRE_ROOT"]
@@ -128,6 +147,11 @@ def t_kea_iface():
         check(got == set(ref_text(fx)), "kea-iface wan_devices %s: %r" % (fx[0], sorted(got)))
     env.health_env.interfaces_json = staticmethod(lambda: {"wan": {"device": "wanX"}})
     check("wanX" in env.wan_devices(), "kea-iface: the interfaces.json role is added")
+    env.health_env.interfaces_json = staticmethod(lambda: {"wan": {"device": "wanX"},
+                                                           "wan_backup": [{"device": "lte0", "mode": "dhcp"}]})
+    env.run = lambda args, timeout=30: ""
+    check(env.wan_devices() == {"wanX", "lte0"}, "kea-iface wan_devices: role + backup line, never served (%r)"
+          % sorted(env.wan_devices()))
 
 
 def t_wan_rs():

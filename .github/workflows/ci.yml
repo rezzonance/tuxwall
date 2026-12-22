@@ -137,6 +137,10 @@ jobs:
       - name: WAN rules kept by the root helpers + devicewatch (tripwire, kea-iface, wan-rs, nginx-listen pinned against wan.py on route fixtures)
         run: python3 tools/wan_rules_check.py
 
+      - name: WAN failover (3.7.0; tuxwall-wanmon state machine on fake probes, generated rules/nft/sysctls for dhcp/static/PPPoE primaries, apply + remove == original, single-WAN no-op, containment covers the backup, refusals, alerts)
+        # pure tests: fake clock/probes/ip+nft model, sandboxed assign_plan/apply, temp files; nothing touches the host
+        run: python3 tools/wan_failover_check.py
+
       - name: Boot before the WAN lease (honeypot waits and retries, honeypot:down after 5 min, port forwards / DMZ restore once a WAN is found, dispatcher stamp hook)
         run: python3 tools/boot_wait_check.py
 

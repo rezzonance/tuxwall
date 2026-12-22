@@ -498,6 +498,50 @@ def t_boot_no_trap_service(A, real_apply, tmp):
                                  wait_causes=[], fw_closed=False, log=[])
 
 
+def t_wan_ip_main_line(A):
+    """The honeypot asks for the MAIN line's address: its probe socket is bound to the primary
+    WAN device, so a failover (default route on the backup) cannot move the traps to the
+    backup address. A bind that fails falls back to the route, as before."""
+    D = A._dec
+    real = (D.socket.socket, D._honey_wan_iface, D._honey_is_lan)
+    seen = {}
+
+    class Fake:
+        fail_bind = False
+
+        def __init__(self, *a):
+            seen["opts"] = []
+
+        def setsockopt(self, level, opt, val):
+            seen["opts"].append((level, opt, val))
+            if self.fail_bind:
+                raise PermissionError(1, "not permitted")
+
+        def connect(self, addr):
+            seen["connect"] = addr
+
+        def getsockname(self):
+            return ("198.51.100.7", 40000)
+
+        def close(self):
+            seen["closed"] = True
+    try:
+        D.socket.socket = Fake
+        D._honey_is_lan = lambda ip: False
+        D._honey_wan_iface = lambda: "wan0"
+        check(D._honey_wan_ip() == "198.51.100.7", "WAN address resolved through the probe socket")
+        check((D.socket.SOL_SOCKET, D.socket.SO_BINDTODEVICE, b"wan0\0") in seen["opts"],
+              "the probe is bound to the primary WAN device (%r)" % seen["opts"])
+        check(seen.get("closed"), "the probe socket is closed")
+        Fake.fail_bind = True
+        check(D._honey_wan_ip() == "198.51.100.7", "a bind that fails: the route decides, as before")
+        Fake.fail_bind = False
+        D._honey_wan_iface = lambda: ""
+        check(D._honey_wan_ip() == "198.51.100.7" and seen["opts"] == [], "no WAN device known: no bind attempted")
+    finally:
+        D.socket.socket, D._honey_wan_iface, D._honey_is_lan = real
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="tw-boot-wait-")
     try:
@@ -505,6 +549,7 @@ def main():
         real_apply = A._dec.apply_honeypot
         t_honeypot(A, tmp)
         t_watchdog_rebind(A)
+        t_wan_ip_main_line(A)
         t_wait_for_wan(A)
         t_honeypot_status(A)
         t_honeypot_down(A)

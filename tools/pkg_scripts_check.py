@@ -1245,8 +1245,11 @@ def t_nat_ensure():
                                 'esac\nexit 0\n'})
         script = d + "/nat-ensure"
         with open(script, "w") as f:
+            # the settings file of the machine running the check must not leak in (a router
+            # with a backup line got an extra rule for it here): point the copy at the temp dir
             f.write(src.replace("export PATH=/usr/sbin:/usr/bin:/sbin:/bin",
-                                "export PATH=%s/fbin:/usr/sbin:/usr/bin:/sbin:/bin" % d))
+                                "export PATH=%s/fbin:/usr/sbin:/usr/bin:/sbin:/bin" % d)
+                    .replace("/etc/tuxwall/interfaces.json", d + "/interfaces.json"))
         os.chmod(script, 0o755)
 
         def go(**env):
@@ -1258,6 +1261,12 @@ def t_nat_ensure():
             calls = open(d + "/calls").read().splitlines() if os.path.exists(d + "/calls") else []
             # PPPoE (step 1): every run first lists mangle FORWARD (read-only) for stale ppp* MSS clamps
             calls = [c for c in calls if c != "-w 10 -t mangle -S FORWARD"]
+            # failover (3.7.0): every run lists nat POSTROUTING (read-only) for a backup line's
+            # stale tagged masquerade; it must stay the LAST call and change nothing here
+            if calls and calls[-1] == "-w 10 -t nat -S POSTROUTING":
+                calls = calls[:-1]
+            else:
+                calls.append("(the backup sweep's read-only -S POSTROUTING is missing)")
             return p.returncode, calls, p.stdout, p.stderr
 
         rc, calls, out, err = go(FAKE_C_RC="0")

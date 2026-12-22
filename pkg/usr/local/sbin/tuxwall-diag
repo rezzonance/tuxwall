@@ -2,7 +2,7 @@
 """tuxwall-diag - read-only router diagnostics for the AI assistant (3.4.2).
 
     sudo tuxwall-diag health | nat | kea | unbound | leases | network |
-                      firewall | wg | sockets | ddns | ipv6 | cloudflared |
+                      firewall | wg | sockets | ddns | ipv6 | wan | cloudflared |
                       boot [-n N]
     sudo tuxwall-diag service <unit> [-n N]
 
@@ -44,7 +44,7 @@ RUN_TIMEOUT = 20
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "SYSTEMD_PAGER": "", "SYSTEMD_COLORS": "0",
        "SYSTEMD_LESS": "", "PAGER": "cat"}
 SUBS = ("health", "nat", "kea", "unbound", "leases", "network", "firewall", "wg", "sockets", "ddns", "ipv6",
-        "cloudflared", "boot", "service")
+        "wan", "cloudflared", "boot", "service")
 LOG_SUBS = ("kea", "boot", "service")
 KEA_CONF = "/etc/kea/kea-dhcp4.conf"
 KEA_LOG = "/var/log/kea/kea-dhcp4.log"
@@ -626,6 +626,87 @@ def sub_ddns(o, n):
     o.cmd(["journalctl", "-u", "tuxwall-ddns.service", "-n", str(min(n, 30)), "--no-pager", "-o", "short-iso"])
 
 
+WANMON_STATE = "/run/tuxwall-wanmon/state.json"
+WANMON_HISTORY = "/var/lib/tuxwall/wanmon-history.json"
+
+
+def wan_status_lines(rec, st, hist, now=None):
+    """The failover summary (pure: tools/agent_commands_check.py feeds it fixtures)."""
+    now = time.time() if now is None else now
+    rec = rec if isinstance(rec, dict) else {}
+    w = rec.get("wan") if isinstance(rec.get("wan"), dict) else {}
+    bks = [b for b in rec.get("wan_backup") or [] if isinstance(b, dict)] if isinstance(rec.get("wan_backup"), list) else []
+    out = ["primary line: %s (%s)" % (w.get("device") or "-", w.get("mode") or "-")]
+    if not bks:
+        out.append("backup line: none assigned - single WAN, no failover (tuxwall-wanmon is not used)")
+        return out
+    b = bks[0]
+    f = b.get("failover") if isinstance(b.get("failover"), dict) else {}
+    out.append("backup line: %s (%s)%s; down after %ss, back after %ss (defaults 15/120)" % (
+        b.get("device"), b.get("mode") or "dhcp", (" label %r" % b["label"]) if b.get("label") else "",
+        f.get("down_after_s", 15), f.get("up_after_s", 120)))
+    st = st if isinstance(st, dict) else {}
+    at = st.get("at") or 0
+    fresh = bool(st.get("running")) and isinstance(at, (int, float)) and now - at <= 30
+    if not fresh:
+        out.append("monitor: NOT running or stale (state %s) - the primary line carries everything, no failover"
+                   % ("missing" if not st else "%d s old" % (now - at)))
+    else:
+        out.append("active line: %s since %s - %s" % (
+            st.get("active"), time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.get("since") or now)),
+            st.get("reason") or "-"))
+        if st.get("test"):
+            out.append("manual test until %s" % time.strftime("%H:%M:%S", time.localtime(st["test"].get("until") or now)))
+        for role in ("primary", "backup"):
+            x = st.get(role) or {}
+            out.append("%s health: state=%s link=%s loss30s=%s rtt=%s ms%s" % (
+                role, x.get("state"), x.get("link"), x.get("loss"), x.get("rtt_ms"),
+                ("; " + x["why"]) if x.get("why") else ""))
+        bx = st.get("backup") or {}
+        out.append("backup sign-in page check: %s (%s)" % (bx.get("captive") or "not run", bx.get("captive_detail") or "-"))
+        if st.get("flapping"):
+            out.append("FLAPPING: %s failovers in 30 min, return waits %s s" % (st.get("failovers_30min"), st.get("return_after_s")))
+        for n in st.get("notes") or []:
+            out.append("monitor note: %s" % n)
+    hist = [e for e in hist if isinstance(e, dict)] if isinstance(hist, list) else []
+    out.append("recent switches (newest first):" if hist else "recent switches: none")
+    for e in hist[-10:][::-1]:
+        out.append("- %s %s: %s" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("at") or 0)),
+                                     e.get("event"), e.get("reason") or e.get("detail") or ""))
+    return out
+
+
+def sub_wan(o, n):
+    """WAN failover: the record, the monitor's state and history, its unit, its routing state.
+    Read-only: the agent cannot switch lines (the dashboard's Test failover is the owner's)."""
+    o.h("WAN failover")
+    try:
+        with open(INTERFACES_JSON) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        rec = {}
+    try:
+        with open(WANMON_STATE) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    try:
+        with open(WANMON_HISTORY) as f:
+            hist = json.load(f)
+    except (OSError, ValueError):
+        hist = []
+    for line in wan_status_lines(rec, st, hist):
+        o.line(line)
+    o.cmd(["systemctl", "status", "tuxwall-wanmon.service", "--no-pager", "-n", "0"])
+    o.cmd(["ip", "-4", "rule", "show"])
+    o.cmd(["ip", "-6", "rule", "show"])
+    for t in ("201", "202"):
+        o.cmd(["ip", "-4", "route", "show", "table", t])
+    o.cmd(["ip", "-6", "route", "show", "table", "206"])
+    o.cmd(["nft", "list", "table", "inet", "tuxwall_wan"])
+    o.cmd(["journalctl", "-u", "tuxwall-wanmon.service", "-n", str(min(n, 30)), "--no-pager", "-o", "short-iso"])
+
+
 def sub_ipv6(o, _n):
     """IPv6 prefix delegation: who manages it (TuxWall or "outside": the
     detection reasons), the delegation per network, and what the take-over
@@ -793,7 +874,7 @@ def sub_health(o, _n):
 
 HANDLERS = {"nat": sub_nat, "firewall": sub_firewall, "kea": sub_kea, "unbound": sub_unbound,
             "leases": sub_leases, "network": sub_network, "wg": sub_wg, "sockets": sub_sockets,
-            "ddns": sub_ddns, "ipv6": sub_ipv6, "cloudflared": sub_cloudflared, "boot": sub_boot,
+            "ddns": sub_ddns, "ipv6": sub_ipv6, "wan": sub_wan, "cloudflared": sub_cloudflared, "boot": sub_boot,
             "health": sub_health}
 
 

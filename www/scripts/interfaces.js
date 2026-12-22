@@ -14,7 +14,7 @@
   var state = { data: null, policy: null, at: 0, loading: false, sel: null,
     draft: null, draftBase: "", base: null, pedits: {}, plan: null, planning: false, pmEdit: false, pending: null, tick: 0,
     vlans: null, vlAt: 0, vlLoading: false, vlPolls: 0, vlTimer: 0,
-    editing: {}, advOpen: {}, focusKey: "", addOpen: false, nk: 0 };
+    editing: {}, advOpen: {}, focusKey: "", addOpen: false, nk: 0, foTimer: 0, foBusy: false };
   var $ = function (s, r) { return (r || view).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || view).querySelectorAll(s)); };
 
@@ -42,9 +42,10 @@
   // admin-only controls (editing, wizards, take-over); viewers see the same page read-only
   function toAdmin() { var a = window.twAgent; return !(a && a.isAdmin) || a.isAdmin(); }
 
-  var ROLE_LABEL = { wan: "WAN", lan: "LAN", opt: "OPT", vpn: "VPN" };
+  var ROLE_LABEL = { wan: "WAN", lan: "LAN", opt: "OPT", vpn: "VPN", wan_backup: "BACKUP" };
   function roleClass(role) {
     if (!role) return "if-role-none";
+    if (role === "wan_backup") return "if-role-wan";
     if (role === "wan" || role === "lan" || role === "vpn") return "if-role-" + role;
     return "if-role-opt";
   }
@@ -118,7 +119,7 @@
         });
         if (t.wan && t.wan.ipv6_pd_hint == null && v6().hint != null) t.wan.ipv6_pd_hint = v6().hint;
       }
-      state.draft = { wan: t.wan || {}, lan: t.lan || {}, opt: t.opt || [], vpn: t.vpn || [] };
+      state.draft = { wan: t.wan || {}, lan: t.lan || {}, opt: t.opt || [], vpn: t.vpn || [], wan_backup: t.wan_backup || [] };
       state.draftBase = JSON.stringify(state.draft);
       state.base = JSON.parse(state.draftBase);
     }
@@ -130,6 +131,7 @@
     if (!d) return null;
     if (key === "lan") return { o: d.lan, prefix: "lan" };
     if (key === "wan") return { o: d.wan, prefix: "wan" };
+    if (key === "wan_backup") return (d.wan_backup || [])[0] ? { o: d.wan_backup[0], i: 0, prefix: "wan_backup.0" } : null;
     for (var i = 0; i < (d.opt || []).length; i++) if (netKey(d.opt[i]) === key) return { o: d.opt[i], i: i, prefix: "opt." + i };
     return null;
   }
@@ -150,6 +152,10 @@
         else if (changed(netKey(o))) out.push(o.name || String(o.id).toUpperCase());
       });
       (state.base.opt || []).forEach(function (o) { if (!draftNet(o.id)) out.push("remove " + (o.name || o.id)); });
+      var bd = draftNet("wan_backup"), bb = baseNet("wan_backup");
+      if (bd && !bb) out.push("Backup internet line (new)");
+      else if (bb && !bd) out.push("remove backup internet line");
+      else if (changed("wan_backup")) out.push("Backup internet line");
     }
     var n = peditCount();
     if (n) out.push(n + " access rule" + (n > 1 ? "s" : ""));
@@ -358,6 +364,104 @@
     if (s.managed === "off") return '<span class="muted">Not used by any network</span>';
     return d ? "Prefix from the ISP " + d : '<span class="if-warn">no prefix from the ISP yet</span>';
   }
+  /* ------------------------------------------------------------ backup internet line (WAN failover, 3.7.0) */
+  function fo() { return (state.data && state.data.failover) || {}; }
+  function hhmm(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""; }
+  // colour meaning: green = healthy, amber = warning, red = down
+  var FO_STATUS = {
+    standby: ["ok", "Ready: takes over if the main line fails"],
+    failed_over: ["warn", "Carrying the traffic"],
+    test: ["warn", "Test running"],
+    unavailable: ["bad", "Not ready"],
+    captive: ["warn", "Sign-in page: sign in on the backup network first"],
+    monitor_down: ["warn", "Failover monitor not running: no failover would happen"],
+    starting: ["muted", "Starting"]
+  };
+  function foStatusHTML(f) {
+    var st = FO_STATUS[f.status] || ["muted", f.status || "unknown"];
+    var txt = st[1];
+    if (f.status === "test" && f.test && f.test.until) txt += " until " + hhmm(f.test.until);
+    if (f.status === "failed_over") txt += (f.since ? " since " + hhmm(f.since) : "") + ": the main line is down";
+    var why = f.status === "unavailable" ? ((f.backup || {}).why || "") : "";
+    return '<span class="if-fo-st is-' + st[0] + '">' + esc(txt) + "</span>" + (why ? '<span class="if-sub">' + esc(why) + "</span>" : "");
+  }
+  function activeLineHTML() {
+    var f = fo();
+    if (!f.configured) return "";
+    if (f.active === "backup") {
+      var dev = (f.backup || {}).device || "backup";
+      var why = String(f.reason || "no answer").replace(/^primary line down:\s*/i, "");
+      return '<span class="if-fo-st is-warn">Backup line (' + esc(dev) + ")" + (f.since ? " since " + esc(hhmm(f.since)) : "") + "</span>" +
+        (f.status === "test" ? '<span class="if-sub">Failover test: the main line is fine</span>' : '<span class="if-sub"><span class="if-fo-st is-bad">Main line down</span>: ' + esc(why) + "</span>");
+    }
+    if (f.status === "monitor_down") return '<span class="if-fo-st is-ok">Main line</span><span class="if-sub">Failover monitor not running</span>';
+    return '<span class="if-fo-st is-ok">Main line</span>' + (f.flapping ? '<span class="if-sub if-warn">Unstable: returns after ' + esc(f.return_after_s || "") + " s</span>" : "");
+  }
+  function foTimers(b) {
+    var f = (b && b.failover) || {};
+    var dn = f.down_after_s || 15, up = f.up_after_s || 120;
+    return "After " + dn + " s down; back after " + up + " s healthy";
+  }
+  function backupForm(n) {
+    var f = [], pre = "wan_backup.0", fs = n.failover || {};
+    f.push(field("Port", '<select class="tw-select if-in" data-k="' + pre + '.device">' + nicOptions(n.device, true) + "</select>", "",
+      "Its own Ethernet port: plug in the LTE/5G router, a second modem or a phone hotspot box."));
+    f.push(field("Gets its address", '<select class="tw-select if-in" data-k="' + pre + '.mode"><option value="dhcp"' + (n.mode !== "static" ? " selected" : "") +
+        ">Automatic (DHCP)</option><option value=\"static\"" + (n.mode === "static" ? " selected" : "") + ">Fixed address</option></select>", "",
+        "Most LTE routers and hotspots hand out an address by DHCP."));
+    if (n.mode === "static") {
+      f.push(field("Address", inp(pre + ".address", n.address, "192.168.8.2/24"), "", "This router's address on the backup network, with its size."));
+      f.push(field("Gateway", inp(pre + ".gateway", n.gateway, "192.168.8.1"), "", "The backup router or modem."));
+    }
+    f.push(field("Name", inp(pre + ".label", n.label, "e.g. LTE, Hotspot"), "", "Shown on the dashboard and in the alerts."));
+    f.push('<details class="if-adv" data-adv="wan_backup"' + (state.advOpen.wan_backup ? " open" : "") + "><summary>Advanced: when to switch</summary>" +
+      '<div class="if-adv-body"><div class="if-fo-pair">' +
+      field("Switch after (s)", inp(pre + ".failover.down_after_s", fs.down_after_s, "15", ' inputmode="numeric"'), "if-f-sm", "5–300 s without internet on the main line.") +
+      field("Return after (s)", inp(pre + ".failover.up_after_s", fs.up_after_s, "120", ' inputmode="numeric"'), "if-f-sm", "30–3600 s of a healthy main line.") +
+      "</div><p class=\"if-hint\">Both lines are checked every 2 s against 1.1.1.1, 8.8.8.8 and 9.9.9.9, each over its own port. The backup must also pass a sign-in page check (a hotspot's login page) before it is used.</p></div></details>");
+    f.push('<p class="if-hint if-fo-note">While the backup carries the traffic: nothing is reachable from the internet over it (port forwards, WireGuard, honeypot), IPv6 to the internet pauses (IPv4 only), traffic shaping is off and Dynamic DNS keeps the main line\'s address.</p>');
+    return '<div class="if-form">' + f.join("") + "</div>";
+  }
+  function backupCard() {
+    var t = state.data.topology || {}, f = fo(), admin = toAdmin();
+    var live = (t.wan_backup || [])[0] || null, dn = draftNet("wan_backup");
+    var n = (dn && dn.o) || (state.draft ? null : live);
+    if (state.draft && live && !dn) {
+      return '<article class="if-net if-net-wan if-net-wanb is-removed" data-net="wan_backup"><div class="if-net-head">' + roleChip("wan_backup", "BACKUP") +
+        ' <h3 class="if-net-name">' + esc(live.label || "Backup internet") + "</h3>" + badge("rm", "will be removed") + '<span class="toolbar-spacer"></span>' +
+        '<button type="button" class="btn btn-sm" data-bk-keep="1">Keep it</button></div>' +
+        '<p class="if-sub if-net-note">Removed in your unsaved changes: the failover monitor stops and its routing goes when you apply; the router is single-WAN again.</p></article>';
+    }
+    if (!n) return "";
+    var isNew = !live, editing = admin && (state.editing.wan_backup || isNew);
+    var h = '<article class="if-net if-net-wan if-net-wanb' + (editing ? " is-editing" : "") + (isNew ? " is-new" : "") + (changed("wan_backup") ? " is-edited" : "") +
+      '" data-net="wan_backup"><div class="if-net-head">' + roleChip("wan_backup", "BACKUP") + ' <h3 class="if-net-name">' + esc(n.label || "Backup internet") + "</h3>" +
+      (isNew ? badge("new", "new · not applied") : badge("edited", "changes not applied")) + '<span class="toolbar-spacer"></span>';
+    if (admin && !editing && !isNew) {
+      if (f.status === "test") h += '<button type="button" class="btn btn-sm" data-fo-cancel="1">End test</button>';
+      else if (f.configured && f.status !== "failed_over") h += '<button type="button" class="btn btn-sm" data-fo-test="1"' + (f.status === "standby" ? "" : ' disabled title="The backup line must be ready first"') + ">Test failover</button>";
+      h += '<button type="button" class="btn btn-sm" data-net-edit="wan_backup">Edit</button>';
+    }
+    h += "</div>";
+    if (editing) {
+      h += backupForm(n);
+      h += '<div class="if-form-foot"><button type="button" class="btn btn-sm btn-danger" data-bk-rm="1">' + (isNew ? "Discard backup line" : "Remove backup line") + "</button>" +
+        '<span class="toolbar-spacer"></span>' + (!isNew ? '<button type="button" class="btn btn-sm if-revert" data-net-revert="wan_backup">Undo changes</button>' : "") +
+        (isNew ? "" : '<button type="button" class="btn btn-sm btn-primary" data-net-done="wan_backup">Done</button>') + "</div>";
+      return h + "</article>";
+    }
+    var src = live || n, b = f.backup || {};
+    var conn = src.mode === "static" ? "Fixed address " + code(src.address || "?") + " via " + code(src.gateway || "?") : "Automatic address (DHCP)";
+    var addr = b.live_address ? code(b.live_address) : (f.configured ? '<span class="muted">none yet</span>' : "");
+    var cap = b.captive === "ok" ? '<span class="if-fo-st is-ok">Passed</span>' : b.captive === "captive" ? '<span class="if-fo-st is-warn">Sign-in page found</span>' :
+      b.captive ? '<span class="muted">No answer yet</span>' : '<span class="muted">Not checked yet</span>';
+    h += '<div class="if-facts">' + fact("Port", portHTML(src.device)) + fact("Connection", conn) +
+      fact("Status", f.configured ? foStatusHTML(f) : '<span class="muted">Starts when you apply</span>') + fact("Address", addr) +
+      (f.configured ? fact("Sign-in page check", cap) : "") + fact("Switching", esc(foTimers(src))) + "</div>";
+    if (changed("wan_backup")) h += '<p class="if-sub if-net-note">Your changes to the backup line are waiting: Review changes at the bottom of the page.</p>';
+    if ((f.monitor || {}).notes && f.monitor.notes.length && admin) h += '<p class="if-sub if-net-note">Monitor: ' + esc(f.monitor.notes.join(" · ")) + "</p>";
+    return h + '<p class="if-sub if-net-note">Nothing is reachable from the internet over the backup line; IPv6 to the internet pauses while it carries the traffic.</p></article>';
+  }
   function wanCard() {
     var w = (state.data.topology || {}).wan || {}, P = ppp0();
     var ppp = w.mode === "pppoe";
@@ -371,7 +475,8 @@
       '<div class="if-net-head">' + roleChip("wan", "WAN") + ' <h3 class="if-net-name">Internet</h3>' + badge("edited", "change not applied") +
       '<span class="toolbar-spacer"></span>' + acts + "</div>" +
       '<div class="if-facts">' + fact("Port", portHTML(ppp ? w.port : w.device)) + fact("Connection", conn) +
-      fact("Public address", ip4 ? code(ip4) : '<span class="if-warn">none yet</span>') + fact("IPv6", v6WanHTML()) + "</div>" + accessFoot("wan", "From the internet") + "</article>";
+      fact("Public address", ip4 ? code(ip4) : '<span class="if-warn">none yet</span>') + fact("IPv6", v6WanHTML()) +
+      (fo().configured ? fact("Active line", activeLineHTML()) : "") + "</div>" + accessFoot("wan", "From the internet") + "</article>";
   }
   function vpnCard(v) {
     return '<article class="if-net if-net-vpn is-ro" data-net="' + esc(v.id) + '"><div class="if-net-head">' + roleChip("vpn", "VPN") +
@@ -513,7 +618,7 @@
     var box = $("#if-nets");
     if (!box || !state.data) return;
     var t = state.data.topology || {};
-    var cards = [wanCard(), netCard("lan")];
+    var cards = [wanCard(), backupCard(), netCard("lan")];
     var ids = (t.opt || []).map(function (o) { return o.id; });
     ids.forEach(function (id) { cards.push(netCard(id)); });
     if (state.draft) state.draft.opt.forEach(function (o) { if (ids.indexOf(o.id) < 0) cards.push(netCard(netKey(o))); });
@@ -539,8 +644,8 @@
 
   function usedDevs() {
     var used = {}, t = state.data.topology || {};
-    var d = state.draft || { wan: t.wan, lan: t.lan, opt: t.opt || [] };
-    [d.wan, d.lan].concat(d.opt || []).forEach(function (n) {
+    var d = state.draft || { wan: t.wan, lan: t.lan, opt: t.opt || [], wan_backup: t.wan_backup || [] };
+    [d.wan, d.lan].concat(d.opt || [], d.wan_backup || []).forEach(function (n) {
       if (n) [n.device, n.port, n.parent].forEach(function (x) { if (x) used[x] = 1; });
     });
     return used;
@@ -575,7 +680,11 @@
     if (!box || !state.data) return;
     if (!toAdmin()) { box.innerHTML = '<div class="if-add-row"><span class="toolbar-spacer"></span>' + apLine() + "</div>"; return; }
     if (!state.addOpen) {
-      box.innerHTML = '<div class="if-add-row"><button type="button" class="btn btn-sm" id="if-add-net">Add network</button><span class="toolbar-spacer"></span>' + apLine() + "</div>";
+      var d0 = state.draft || state.data.topology || {};
+      var canBk = !(d0.wan_backup || []).length && freePorts().length;
+      box.innerHTML = '<div class="if-add-row"><button type="button" class="btn btn-sm" id="if-add-net">Add network</button>' +
+        (canBk ? '<button type="button" class="btn btn-sm" id="if-add-backup">Add backup internet line</button>' : "") +
+        '<span class="toolbar-spacer"></span>' + apLine() + "</div>";
       return;
     }
     var free = freePorts();
@@ -642,8 +751,21 @@
     var b = state.data.bindings || {};
     var nets = (state.data.networks || []).slice();
     nets.unshift({ id: "wan", role: "wan", name: "WAN / Internet", device: (state.data.topology.wan || {}).device });
+    ((state.data.topology || {}).wan_backup || []).forEach(function (bk, k) {
+      nets.splice(1 + k, 0, { id: k ? "wan_backup" + (k + 1) : "wan_backup", role: "wan_backup", name: bk.label || "Backup internet", device: bk.device, backup: true });
+    });
     $("#if-services").innerHTML = nets.map(function (n) {
       var x = b[n.id] || {};
+      if (n.backup) {
+        var bx = [];
+        bx.push(svcRow("Firewall (ufw)", (x.ufw || []).length > 0, list((x.ufw || []).map(function (r) { return "<code>" + esc(r) + "</code>"; }))));
+        bx.push(svcRow("NAT", (x.nat || []).length > 0, list((x.nat || []).map(function (r) { return "<code>" + esc(r) + "</code>"; }))));
+        bx.push(svcRow("DHCP (Kea)", !(x.kea || {}).listening, (x.kea || {}).listening ? '<span class="if-warn">Kea listens on a WAN</span>' : "never served"));
+        if (x.avahi) bx.push(svcRow("mDNS (Avahi)", x.avahi === "denied", esc(x.avahi)));
+        bx.push(svcRow("Failover monitor", (fo().monitor || {}).fresh, esc(((fo().monitor || {}).active || "unknown")) + " · tuxwall-wanmon"));
+        return '<div class="card if-svc-card" data-svc="' + esc(n.id) + '"><div class="card-head"><h2>' + roleChip("wan_backup", "BACKUP") + " " + esc(n.name) +
+          ' <span class="if-sub">' + esc(n.device || "") + "</span></h2></div>" + '<div class="if-svc-grid">' + bx.join("") + "</div></div>";
+      }
       var rows = [];
       var kea = x.kea || {};
       if (n.role !== "wan" || (kea.subnets || []).length) {
@@ -941,7 +1063,7 @@
   }
 
   /* ------------------------------------------------------------ one change bar, one review, apply, confirm */
-  var STEP_ICON = { netplan: "1", ipv6: "2", kea: "3", radvd: "4", unbound: "5", ufw: "6", nat: "7", avahi: "8", suricata: "9", sqm: "10", honeypot: "11", record: "12" };
+  var STEP_ICON = { netplan: "1", ipv6: "2", kea: "3", radvd: "4", unbound: "5", ufw: "6", nat: "7", avahi: "8", suricata: "9", sqm: "10", failover: "11", honeypot: "12", record: "13" };
   function renderChangeBar() {
     var bar = $("#if-changebar");
     if (!bar) return;
@@ -971,6 +1093,15 @@
         if (!o.dhcp) delete o.pool;
       });
       if (d.lan && !d.lan.dhcp) delete d.lan.pool;
+      (d.wan_backup || []).forEach(function (b) {
+        if (b.mode !== "static") { delete b.address; delete b.gateway; }
+        ["label", "address", "gateway"].forEach(function (k) { if (b[k] === "") delete b[k]; });
+        var f = b.failover;
+        if (f) {
+          ["down_after_s", "up_after_s"].forEach(function (k) { if (f[k] === "" || f[k] == null) delete f[k]; else if (/^\d+$/.test(String(f[k]))) f[k] = +f[k]; });
+          if (!Object.keys(f).length) delete b.failover;
+        }
+      });
       body.topology = d;
       body.presets = presets;
     }
@@ -1087,18 +1218,35 @@
     }
     var pd = state.pending;
     box.hidden = !pd;
-    if (!pd) return;
+    if (!pd) { box.classList.remove("is-live", "is-urgent"); return; }
     var left = pd.until ? Math.max(0, Math.round((pd.until - Date.now()) / 1000)) : null;
-    if (pd.kind === "ipv6-takeover" && !pd.confirmable) { box.innerHTML = "<strong>IPv6 take-over: health check running…</strong>"; return; }
-    box.innerHTML = "<strong>" + (pd.after_reboot ? "Written for the next reboot." : pd.kind === "ipv6-takeover" ? "IPv6 take-over applied — confirm to keep it." : "Applied — confirm to keep it.") + "</strong> " +
-      (left != null ? '<span class="if-count">' + left + " s left before automatic roll back.</span> " : "") +
-      (pd.after_reboot ? "" : '<button type="button" class="btn btn-primary btn-sm" id="if-confirm">Confirm (keep)</button> ') +
-      '<button type="button" class="btn btn-sm" id="if-rollback">Roll back now</button>';
+    if (pd.kind === "ipv6-takeover" && !pd.confirmable) { box.classList.remove("is-live", "is-urgent"); box.innerHTML = "<strong>IPv6 take-over: health check running…</strong>"; return; }
+    // The confirm prompt must be impossible to miss (first live failover test: it sat at the top of
+    // the page in theme colours and the 60 s ran out unnoticed): a fixed panel at the bottom of the
+    // window, amber, with a large countdown, a shrinking bar and one obvious button.
+    var live = !pd.after_reboot && left != null;
+    box.classList.toggle("is-live", live);
+    var total = pd.total || (pd.total = Math.max(left || 0, 60));
+    if (!live) {
+      box.innerHTML = "<strong>" + (pd.after_reboot ? "Written for the next reboot." : pd.kind === "ipv6-takeover" ? "IPv6 take-over applied — confirm to keep it." : "Applied — confirm to keep it.") + "</strong> " +
+        (pd.after_reboot ? "" : '<button type="button" class="btn btn-primary btn-sm" id="if-confirm">Keep changes</button> ') +
+        '<button type="button" class="btn btn-sm" id="if-rollback">Undo now</button>';
+    } else {
+      box.innerHTML = '<div class="if-pd-clock" aria-hidden="true"><span class="if-count">' + left + '</span><span class="if-pd-unit">s</span></div>' +
+        '<div class="if-pd-text"><strong class="if-pd-title">' + (pd.kind === "ipv6-takeover" ? "IPv6 take-over applied. Keep it?" : "Changes applied. Keep them?") + "</strong>" +
+        '<span class="if-pd-sub">Check that the internet still works, then press <b>Keep changes</b>. If you do nothing, the old setup comes back by itself when the time runs out.</span></div>' +
+        '<div class="if-pd-btns"><button type="button" class="btn btn-primary" id="if-confirm">Keep changes</button>' +
+        '<button type="button" class="btn btn-sm" id="if-rollback">Undo now</button></div>' +
+        '<div class="if-pd-bar" aria-hidden="true"><span style="width:' + Math.round(100 * left / total) + '%"></span></div>' +
+        '<span class="sr-only" aria-live="assertive">Changes applied. Press Keep changes within ' + left + " seconds or they are undone.</span>";
+    }
     if (left != null && !state.tick) {
       state.tick = setInterval(function () {
-        var c = $(".if-count", box);
+        var c = $(".if-count", box), bar = $(".if-pd-bar span", box);
         var l = Math.max(0, Math.round((state.pending ? state.pending.until - Date.now() : 0) / 1000));
-        if (c) c.textContent = l + " s left before automatic roll back.";
+        if (c) c.textContent = l;
+        if (bar && state.pending) bar.style.width = Math.round(100 * l / (state.pending.total || 60)) + "%";
+        box.classList.toggle("is-urgent", l <= 15);
         if (!state.pending || l <= 0) { clearInterval(state.tick); state.tick = 0; if (state.pending) { state.pending = null; load(true); } }
       }, 1000);
     }
@@ -1167,9 +1315,57 @@
     var bo = baseNet(key), dn = draftNet(key);
     if (!bo || !dn) return;
     if (key === "wan") { state.draft.wan = clone(bo); WZ.init = false; renderConn(); }
+    else if (key === "wan_backup") state.draft.wan_backup = [clone(bo)];
     else if (key === "lan") state.draft.lan = clone(bo);
     else state.draft.opt[dn.i] = clone(bo);
     renderNets(); touched();
+  }
+  function addBackup() {
+    withData(function () {
+      var d = draft(), free = freePorts();
+      if ((d.wan_backup || []).length) return;
+      d.wan_backup = [{ device: free[0] ? free[0].device : "", mode: "dhcp", label: "" }];
+      state.editing.wan_backup = true; state.focusKey = "wan_backup"; state.addOpen = false;
+      showPane("networks"); renderNets(); touched();
+    });
+  }
+  function removeBackup() { var d = draft(); d.wan_backup = []; delete state.editing.wan_backup; renderNets(); touched(); }
+  function keepBackup() { var bo = baseNet("wan_backup"); if (bo) { draft().wan_backup = [clone(bo)]; renderNets(); touched(); } }
+  function foTest() {
+    if (state.foBusy) return;
+    var b = (fo().backup || {});
+    Promise.resolve(window.twConfirm("Test failover for 5 minutes?\n\nNew connections use the backup line (" + (b.label || b.device || "backup") +
+      ") until the test ends; running connections stay where they are. Nothing is reachable from the internet over the backup, and IPv6 to the internet pauses. " +
+      "It returns to the main line by itself, or with End test.")).then(function (ok) {
+      if (!ok) return;
+      state.foBusy = true;
+      postJSON("/api/wan/failover/test", { minutes: 5 }).then(function (r) {
+        setStatus(r.ok ? (r.result === "pending" ? r.message : "Failover test started: the backup line carries new connections for 5 minutes.") : "Test refused: " + (r.error || r.__status), !r.ok);
+        foPoll(true);
+      }).catch(function (e) { setStatus("Test failed: " + e.message, true); }).then(function () { state.foBusy = false; });
+    });
+  }
+  function foCancel() {
+    if (state.foBusy) return;
+    state.foBusy = true;
+    postJSON("/api/wan/failover/cancel", {}).then(function (r) {
+      setStatus(r.ok ? "Test ended: back on the main line." : "Could not end the test: " + (r.error || r.__status), !r.ok);
+      foPoll(true);
+    }).catch(function (e) { setStatus("Could not end the test: " + e.message, true); }).then(function () { state.foBusy = false; });
+  }
+  // the failover state changes by itself (the monitor): a light poll while the page is open
+  function foPoll(now) {
+    clearTimeout(state.foTimer);
+    var go = function () {
+      if (view.hidden || !state.data || !fo().configured) return;
+      getJSON("/api/wan/failover").then(function (f) {
+        if (!f || f.configured == null || !state.data) return;
+        state.data.failover = f;
+        var editing = Object.keys(state.editing).length > 0;
+        if (!editing) renderNets();
+      }).catch(function () { }).then(function () { state.foTimer = setTimeout(go, 10000); });
+    };
+    if (now) go(); else state.foTimer = setTimeout(go, 10000);
   }
   function showRules(key) {
     showPane("policy");
@@ -1217,6 +1413,7 @@
         state.data = res[0]; state.policy = res[1]; state.at = Date.now();
         render();
         setStatus("Updated " + new Date().toLocaleTimeString());
+        if (fo().configured) foPoll(false);
       })
       .catch(function (e) { setStatus("Could not load interfaces: " + e.message, true); })
       .then(function () { state.loading = false; });
@@ -1473,6 +1670,7 @@
     if (!t) return;
     switch (t.id) {
       case "if-add-net": state.addOpen = true; renderAdd(); return;
+      case "if-add-backup": addBackup(); return;
       case "if-add-cancel": state.addOpen = false; renderAdd(); return;
       case "if-add-opt": addNet(""); return;
       case "if-add-vlan": vlanAdd(); return;
@@ -1493,6 +1691,10 @@
     if (t.hasAttribute("data-net-edit")) { var k = a("data-net-edit"); withData(function () { draft(); state.editing[k] = true; state.focusKey = k; renderNets(); }); return; }
     if (t.hasAttribute("data-net-done")) { delete state.editing[a("data-net-done")]; renderNets(); return; }
     if (t.hasAttribute("data-net-rm")) { removeNet(a("data-net-rm")); return; }
+    if (t.hasAttribute("data-bk-rm")) { removeBackup(); return; }
+    if (t.hasAttribute("data-bk-keep")) { keepBackup(); return; }
+    if (t.hasAttribute("data-fo-test")) { foTest(); return; }
+    if (t.hasAttribute("data-fo-cancel")) { foCancel(); return; }
     if (t.hasAttribute("data-net-undo")) { keepNet(a("data-net-undo")); return; }
     if (t.hasAttribute("data-net-revert")) { revertNet(a("data-net-revert")); return; }
     if (t.hasAttribute("data-net-rules")) { showRules(a("data-net-rules")); return; }
@@ -1532,6 +1734,7 @@
     var d = draft(), parts = k.split("."), o = d;
     for (var i = 0; i < parts.length - 1; i++) {
       if (parts[i] === "ipv6" && !o.ipv6) o.ipv6 = {};
+      if (parts[i] === "failover" && !o.failover) o.failover = {};
       o = o[/^\d+$/.test(parts[i]) ? +parts[i] : parts[i]]; if (!o) return;
     }
     var last = parts[parts.length - 1];

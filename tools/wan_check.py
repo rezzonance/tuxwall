@@ -5,7 +5,10 @@ Pure tests on fake readings (no ip command, no files outside a temp dir):
 - every lookup variant behaves exactly as the code it came from - including
   the differences between them, which are pinned here on purpose (QUIRK):
   step 3b unifies them, and these checks then change deliberately;
-- the multi-WAN / PPPoE API on top returns the single WAN as today;
+- the multi-WAN / PPPoE API on top returns the single WAN as today; with a backup
+  line (3.7.0 failover) every WAN list has it after the primary, active_line() names it
+  only while the monitor's fresh, running state says "backup", wan_info() carries the
+  failover block only when the monitor publishes one;
 - the parsing rules for modules with their own runner (3a-2);
 - lint: outside wan.py no new code in www/includes reads `ip route show
   default` or hard-codes the WAN name; the sites that still read (their own
@@ -20,6 +23,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INC = os.path.join(ROOT, "www", "includes")
@@ -54,8 +58,11 @@ class Fake:
 
 
 class Topo:
-    def __init__(self, wan_device="", port=""):
-        self.dev, self.port = wan_device, port
+    def __init__(self, wan_device="", port="", backups=()):
+        self.dev, self.port, self.backups = wan_device, port, list(backups)
+
+    def wan_backup_devices(self):
+        return list(self.backups)
 
     def wan_device(self):
         return self.dev
@@ -563,11 +570,58 @@ def t_network_json_unsupported():
     check("`/etc/tuxwall/network.json` (advanced, unsupported)" in readme, "README documents it as advanced / unsupported")
 
 
+def t_failover(tmp):
+    """3.7.0: the backup line in every WAN list; the monitor's state decides active_line()."""
+    setup(tmp, role="eth0", answers={ROUTE_TXT: "default via 192.0.2.1 dev eth0 proto dhcp\n"})
+    check(wan.backup_wans() == [] and wan.wan_interfaces() == ["eth0"] and wan.wan_devices_all() == ["eth0"]
+          and wan.wan_role("eth0") == "primary" and wan.wan_role("eth3") is None,
+          "single WAN: the lists are exactly the primary")
+    wan._topology = Topo("eth0", backups=["eth3"])
+    check(wan.backup_wans() == ["eth3"] and wan.wan_interfaces() == ["eth0", "eth3"]
+          and wan.wan_ports() == ["eth0", "eth3"] and wan.wan_devices_all() == ["eth0", "eth3"],
+          "backup: every WAN list has it after the primary (%r)" % wan.wan_interfaces())
+    check(wan.is_wan("eth3") and wan.wan_role("eth3") == "backup" and not wan.is_wan("eth1"), "is_wan / wan_role")
+    wan._topology = Topo("ppp0", port="eth0", backups=["eth3"])
+    check(wan.wan_interfaces() == ["ppp0", "eth3"] and wan.wan_devices_all() == ["ppp0", "eth3", "eth0"],
+          "PPPoE primary + backup: ppp0, the backup, then the PPPoE port (%r)" % wan.wan_devices_all())
+    wan._topology = Topo("eth0", backups=["eth3"])
+    st = os.path.join(tmp, "wanmon-state.json")
+    now = 1800000000.0
+
+    def put(d):
+        with open(st, "w") as f:
+            json.dump(d, f)
+        os.utime(st, None)
+        wan._FO["key"] = None
+    put({"at": now, "running": True, "active": "backup", "backup": {"device": "eth3"}})
+    check(wan.on_backup(st, now) and wan.active_line(st, now) == "eth3", "active_line: the backup while failed over")
+    put({"at": now - wan.FAILOVER_STALE_S - 1, "running": True, "active": "backup", "backup": {"device": "eth3"}})
+    check(not wan.on_backup(st, now) and wan.active_line(st, now) == "eth0", "a stale state means the primary")
+    put({"at": now, "running": False, "active": "backup", "backup": {"device": "eth3"}})
+    check(wan.active_line(st, now) == "eth0", "a stopped monitor means the primary")
+    put({"at": now, "running": True, "active": "primary", "backup": {"device": "eth3"}})
+    check(wan.active_line(st, now) == "eth0" and not wan.on_backup(st, now), "standby: the primary")
+    os.unlink(st)
+    wan._FO["key"] = None
+    check(wan.failover_state(st, now) == {} and wan.active_line(st, now) == "eth0", "no state file: the primary")
+    real = wan.FAILOVER_STATE
+    try:
+        wan.FAILOVER_STATE = st
+        setup(tmp, role="eth0", answers={ROUTE_JSON: json.dumps([{"dst": "default", "gateway": "192.0.2.1", "dev": "eth0"}])})
+        check("failover" not in wan.wan_info(), "wan_info: no failover block without a monitor state")
+        put({"at": time.time(), "running": True, "active": "backup", "backup": {"device": "eth3"}, "test": None})
+        fo = wan.wan_info().get("failover")
+        check(fo == {"active": "backup", "backup": "eth3", "test": False}, "wan_info: the failover block (%r)" % fo)
+    finally:
+        wan.FAILOVER_STATE = real
+        wan._FO["key"] = None
+
+
 def main():
     real_run, real_topo, real_conf = wan.subprocess.run, wan._topology, wan.NETWORK_CONF
     with tempfile.TemporaryDirectory(prefix="tw-wan-") as tmp:
         try:
-            for t in (t_matrix, t_ipv4, t_info, t_api, t_callers):
+            for t in (t_matrix, t_ipv4, t_info, t_api, t_callers, t_failover):
                 t(tmp)
             t_sqm_mismatch()
             t_no_import_time_wan()
