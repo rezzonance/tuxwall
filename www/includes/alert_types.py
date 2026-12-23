@@ -82,7 +82,7 @@ CORE_TYPES = (
     _t("wan-unstable", ("wan:unstable",), "WAN link is unstable",
        "The WAN port keeps losing its link: several drops within an hour.", "wan", ("warning",)),
     # 3.6.0: TuxWall never creates one; the WAN setting / role, else the first next-hop counts
-    # 3.7.0 WAN failover (D7): pushed when the backup takes over and when the main line is back
+    # 3.6.4 WAN failover (D7): pushed when the backup takes over and when the main line is back
     # (the resolve); the other three are dashboard only. A manual test raises nothing.
     _t("wan-failover", ("wan:failover",), "Running on the backup line",
        "The main line failed and the backup line carries new connections; the push on its resolve says the "

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WAN failover, phase 1 (3.7.0): the monitor, the apply, containment, the dashboard side.
+"""WAN failover, phase 1 (3.6.4): the monitor, the apply, containment, the dashboard side.
 
 Pure: a fake clock, fake probes, a fake `ip`/`nft` runner that keeps a model of the rules
 and tables, temp dirs for /sys, /proc/sys, /run and the record. No root, no host state:
@@ -105,6 +105,8 @@ class FakeNet:
                 return 0, ""
         if a[:1] == ["conntrack"]:
             return 0, ""
+        if a[:1] == ["unbound-control"]:
+            return (127, "not installed") if getattr(self, "no_unbound", False) else (0, "ok")
         if a[:1] != ["ip"]:
             return 127, "not faked"
         fam = a[1]
@@ -153,8 +155,15 @@ class FakeProber:
         self.up = {"eth0": True, "ppp0": True, "eth3": True}
         self.captive_verdict = "ok"
         self.captive_calls = 0
+        self.pattern = {}      # dev -> answered-of-3 per cycle, repeated (a line that half works)
+        self.n = {}
 
     def reach(self, dev, targets):
+        pat = self.pattern.get(dev)
+        if pat:
+            k = self.n[dev] = self.n.get(dev, -1) + 1
+            got = pat[k % len(pat)]
+            return got, len(targets), (12.0 if got else None)
         ok = self.up.get(dev, False)
         return (len(targets) if ok else 0), len(targets), (12.0 if ok else None)
 
@@ -462,6 +471,224 @@ def t_captive_unanswered_while_active(tmp):
     run(m, clk, W.CAPTIVE_EVERY_S + 4)
     check(state(root)["backup"]["state"] == "captive", "a sign-in page that answers counts at once (%s)"
           % state(root)["backup"]["state"])
+
+
+def t_loss_measure(tmp):
+    """Lab finding (2026-12-22): a line losing half its packets showed 15 % loss, because a
+    target counts as answered when the ping OR the TCP try after it gets through. With the
+    prober's detail (pings sent/answered, TCP tries/answers) the loss is the share of pings
+    lost, guarded against a line that filters ICMP."""
+    def line(samples):
+        ln = W.Line()
+        for k, (a, det) in enumerate(samples):
+            ln.add(1000.0 + 2 * k, a, 3, 10.0, det)
+        return ln, 1000.0 + 2 * (len(samples) - 1)
+    # half the pings lost, a third of the TCP tries after them too: (3 + 1) of (6 + 3) probes
+    ln, now = line([(3, (3, 2, 1, 1)), (2, (3, 1, 2, 1))] * 8)
+    check(abs(ln.loss(now, 30) - 4.0 / 9) < 0.01, "real loss: half the pings lost = 44 %% of all probes (%.2f)" % ln.loss(now, 30))
+    old = 1.0 - (5.0 / 6)
+    check(old < 0.2, "the figure this replaces was %.0f %% for the same samples" % (old * 100))
+    # ICMP filtered from one moment on: every ping lost, every TCP try answered = no loss
+    ln, now = line([(3, (3, 3, 0, 0))] * 8 + [(3, (3, 0, 3, 3))] * 8)
+    check(ln.loss(now, 30) == 0.0, "pings filtered but TCP answers: not loss (%.2f)" % ln.loss(now, 30))
+    # a line that never answers pings (a hotspot): the answered share decides, as before
+    ln, now = line([(3, (3, 0, 3, 3))] * 10 + [(1, (3, 0, 3, 1))] * 5)
+    check(abs(ln.loss(now, 30) - (10.0 / 45)) < 0.01, "no ping ever answered: the answered share (%.2f)" % ln.loss(now, 30))
+    # a healthy line, and a few lost pings without enough TCP tries to compare
+    ln, now = line([(3, (3, 3, 0, 0))] * 14 + [(3, (3, 2, 1, 1))])
+    check(abs(ln.loss(now, 30) - (1.0 / 45)) < 0.001, "one lost ping in 45: 2 %% (%.3f)" % ln.loss(now, 30))
+    # samples without detail (a fake prober, a dead link): unchanged arithmetic
+    ln, now = line([(3, None), (0, None)] * 8)
+    check(ln.loss(now, 30) == 0.5, "no detail: answered / asked as before")
+    ln, now = line([(3, (3, 3, 0, 0))] * 8 + [(0, None)] * 7)
+    check(abs(ln.loss(now, 30) - (21.0 / 45)) < 0.01, "mixed (the link dropped): answered / asked")
+    # the prober: one SYN only, and the detail it reports
+    src = open(os.path.join(ROOT, "pkg", "usr", "local", "sbin", "tuxwall-wanmon")).read()
+    check(W.SYN_ONCE_S < 1.0 and "s.settimeout(min(self.timeout + 0.5, SYN_ONCE_S))" in src,
+          "the TCP try gives up before the kernel repeats the SYN (a retried SYN would hide the loss)")
+    pr = W.Prober(timeout=1.0)
+    seq = {"t1": (True, 9.0, True, None), "t2": (True, 30.0, False, True), "t3": (False, None, False, False)}
+    pr._one = lambda dev, target, res, k: res.__setitem__(k, seq[target])
+    got = pr.reach("eth0", ["t1", "t2", "t3"])
+    check(got[:2] == (2, 3) and got[3] == (3, 1, 2, 1), "reach: answered 2 of 3; 3 pings, 1 answered; 2 TCP tries, 1 answered (%r)" % (got,))
+    # end to end: the monitor uses it (a prober that reports detail)
+    m, net, pr2, clk, root = monitor(tmp, rec_dhcp(failover={"loss_down_pct": 40}))
+    n = [0]
+
+    def reach(dev, targets):
+        if dev != "eth0":
+            return 3, 3, 12.0, (3, 3, 0, 0)
+        n[0] += 1
+        return (3, 3, 12.0, (3, 2, 1, 1)) if n[0] % 2 else (2, 3, 12.0, (3, 1, 2, 1))
+    pr2.reach = reach
+    run(m, clk, 60)
+    check(m.active == "backup" and re.search(r"4[0-9] % loss", m.reason or ""),
+          "40 %% threshold, half the pings lost though 5 of 6 targets answer: switches (%s, %r)" % (m.active, m.reason))
+
+
+def t_line_mtu(tmp):
+    """An internet line's MTU is a setting (3.6.4): wan.mtu on a DHCP / fixed-address WAN and
+    the backup line's mtu. Set = the port's MTU in netplan, the DHCP server's MTU ignored, the
+    NAT step re-runs (MSS clamp); cleared = the files are the original again."""
+    import interface_assign_check as H
+    import assign_apply as A
+    for v, ok in ((1280, True), (1500, True), (1400, True), (1279, False), (1501, False), ("abc", False), (True, False), (14.5, False)):
+        for where in ("wan", "backup"):
+            t = rec_dhcp(mtu=v) if where == "backup" else dict(rec_dhcp(), wan={"device": "eth0", "mode": "dhcp", "mtu": v})
+            errs = [e for e in T.validate(t)["errors"] if "MTU" in e]
+            check((not errs) == ok, "record: %s mtu %r %s (%r)" % (where, v, "accepted" if ok else "refused", errs))
+    for kind in ("2nic", "3nic"):
+        b = H.Box(kind)
+        s0 = _snap(b)
+        t = H.topo(b)
+        mode = t["wan"].get("mode") or "dhcp"
+        t["wan"]["mtu"] = "1400"          # typed in a form: digits
+        r = b.plan({"topology": t})
+        check(r.get("ok") and not r.get("errors"), "%s: WAN MTU plan ok (%r)" % (kind, r.get("errors")))
+        steps = [c["step"] for c in r["changes"]]
+        np = "\n".join(v for k, v in r["diffs"].items() if k.startswith("/etc/netplan/"))
+        check("netplan" in steps and "nat" in steps and re.search(r"^\+\s+mtu: 1400$", np, re.M)
+              and (mode == "static" or re.search(r"^\+\s+use-mtu: false$", np, re.M)),
+              "%s: WAN MTU -> netplan mtu, DHCP MTU ignored, NAT re-runs (%r)" % (kind, steps))
+        check(any("WAN MTU: 1400 bytes" in x for c in r["changes"] for x in c["items"]), "%s: the plan says it" % kind)
+        # networkd wants use-mtu the same for DHCPv4 and DHCPv6: netplan refused the file on the
+        # lab router (apply rolled back) when only dhcp4-overrides had it
+        newf = {k: v for k, v in r["diffs"].items() if k.startswith("/etc/netplan/")}
+        v6 = any(re.search(r"^ \s+dhcp6: true$", d, re.M) for d in newf.values())
+        n_use = sum(len(re.findall(r"^\+\s+use-mtu: false$", d, re.M)) for d in newf.values())
+        check(mode == "static" or n_use == (2 if v6 else 1),
+              "%s: use-mtu off for DHCPv4%s (%d line(s))" % (kind, " and DHCPv6 alike" if v6 else "", n_use))
+        if shutil.which("netplan"):
+            rv = b.plan({"topology": t}, validate=True)
+            bad = [x for x in rv.get("validators") or [] if x.get("step") == "netplan" and x.get("ok") is False]
+            check(not bad, "%s: netplan itself accepts the new file (%r)" % (kind, bad))
+        run = H.Runner()
+        code, out = A.apply({"topology": t, "plan_hash": r["plan_hash"]}, root=b.root, runner=run, schedule=lambda *a: None)
+        check(code == 200 and "systemctl restart tuxwall-nat" in run.calls and "netplan apply" in run.calls,
+              "%s: WAN MTU applied (%s %r)" % (kind, code, out.get("error")))
+        check("ip link set dev eth0 mtu 1400" in run.calls
+              and run.calls.index("netplan apply") < run.calls.index("ip link set dev eth0 mtu 1400") < run.calls.index("systemctl restart tuxwall-nat"),
+              "%s: the port's MTU is set after netplan apply, before NAT re-runs (%r)" % (kind, run.calls))
+        A.confirm(out.get("id"))
+        rec = json.loads(b.read(T.CONF))
+        check(rec["wan"].get("mtu") == 1400, "%s: recorded as a number (%r)" % (kind, rec["wan"].get("mtu")))
+        r2 = b.plan({"topology": rec})
+        check(not r2["files"] and not r2.get("errors"), "%s: a second plan is a no-op (%r)" % (kind, r2["files"]))
+        rec["wan"]["mtu"] = ""
+        r3 = b.plan({"topology": rec})
+        check(any("back to the port's default" in x for c in r3["changes"] for x in c["items"]), "%s: clearing it is a change" % kind)
+        run = H.Runner()
+        code, out = A.apply({"topology": rec, "plan_hash": r3["plan_hash"]}, root=b.root, runner=run, schedule=lambda *a: None)
+        # networkd does not put a port's MTU back by itself (lab: it stayed until a reboot)
+        check("ip link set dev eth0 mtu 1500" in run.calls, "%s: cleared = the port goes back to 1500 (%r)" % (kind, run.calls[:4]))
+        n = len(run.calls)
+        code_rb, _o = A.rollback(out["id"])
+        check(code_rb == 200 and "ip link set dev eth0 mtu 1400" in run.calls[n:],
+              "%s: rolling that back sets 1400 again (%r)" % (kind, run.calls[n:][:3]))
+        r3 = b.plan({"topology": rec})
+        code, out = A.apply({"topology": rec, "plan_hash": r3["plan_hash"]}, root=b.root, runner=H.Runner(), schedule=lambda *a: None)
+        A.confirm(out.get("id"))
+        s1 = _snap(b)
+        bad = sorted(k for k in set(s0) | set(s1) if s0.get(k) != s1.get(k))
+        check(code == 200 and not bad, "%s: set then cleared == the original files byte for byte (%r)" % (kind, bad))
+        # the backup line: its own MTU, changed on an existing backup
+        t = H.topo(b)
+        t["wan_backup"] = [{"device": "eth3", "mode": "dhcp"}]
+        r = b.plan({"topology": t})
+        code, out = A.apply({"topology": t, "plan_hash": r["plan_hash"]}, root=b.root, runner=H.Runner(), schedule=lambda *a: None)
+        A.confirm(out.get("id"))
+        t = json.loads(b.read(T.CONF))
+        t["wan_backup"][0]["mtu"] = 1428
+        r = b.plan({"topology": t})
+        np = "\n".join(v for k, v in r["diffs"].items() if k.startswith("/etc/netplan/"))
+        check(r.get("ok") and re.search(r"^\+\s+mtu: 1428$", np, re.M) and re.search(r"^\+\s+use-mtu: false$", np, re.M)
+              and any("Backup line eth3 MTU: 1428 bytes" in x for c in r["changes"] for x in c["items"]),
+              "%s: backup MTU -> its netplan stanza (%r)" % (kind, [c["items"] for c in r["changes"]][:2]))
+        run = H.Runner()
+        code, out = A.apply({"topology": t, "plan_hash": r["plan_hash"]}, root=b.root, runner=run, schedule=lambda *a: None)
+        check(code == 200 and "systemctl restart tuxwall-nat" in run.calls, "%s: backup MTU applied, NAT re-runs (%s)" % (kind, code))
+        A.confirm(out.get("id"))
+        t = json.loads(b.read(T.CONF))
+        t["wan_backup"] = []
+        r = b.plan({"topology": t})
+        code, out = A.apply({"topology": t, "plan_hash": r["plan_hash"]}, root=b.root, runner=H.Runner(), schedule=lambda *a: None)
+        A.confirm(out.get("id"))
+        s1 = _snap(b)
+        bad = sorted(k for k in set(s0) | set(s1) if s0.get(k) != s1.get(k))
+        check(code == 200 and not bad, "%s: backup with an MTU removed == the original files (%r)" % (kind, bad))
+        b.close()
+
+
+def t_loss_threshold(tmp):
+    """The loss the main line is given up at is a setting (loss_down_pct, default 60 as before).
+    Lab finding (2026-12-22): a main line losing half its packets was never left."""
+    check(W.DEFAULTS["loss_down_pct"] == 60 and W.LIMITS["loss_down_pct"] == (10, 100), "default 60 %, 10-100 %")
+    check(W.settings_of({"failover": {"loss_down_pct": 5}})["loss_down_pct"] == 60
+          and W.settings_of({"failover": {"loss_down_pct": 35}})["loss_down_pct"] == 35, "outside the limits -> default")
+    check(W.loss_return({"loss_down_pct": 60}) == 0.2 and W.loss_return({"loss_down_pct": 100}) == 0.2
+          and W.loss_return({"loss_down_pct": 30}) == 0.15 and W.loss_return({"loss_down_pct": 10}) == 0.05,
+          "return threshold: 20 %, or half the switch threshold when that is lower")
+    half = [3, 0]              # every other probe round unanswered: 50 % loss, never 15 s in a row
+    m, net, pr, clk, root = monitor(tmp)
+    pr.pattern["eth0"] = half
+    run(m, clk, 120)
+    check(m.active == "primary", "default 60 %%: a line with 50 %% loss stays in use (%s)" % m.reason)
+    m, net, pr, clk, root = monitor(tmp, rec_dhcp(failover={"loss_down_pct": 40}))
+    pr.pattern["eth0"] = half
+    run(m, clk, 60)
+    check(m.active == "backup" and re.search(r"50 % loss over 30 s", m.reason or ""),
+          "set to 40 %%: the same line is left (%s, %r)" % (m.active, m.reason))
+    # the return: 1 lost answer in 6 (17 %) is good enough after a 60 % setting, not after a 30 % one
+    for pct, want in ((60, "primary"), (30, "backup")):
+        m, net, pr, clk, root = monitor(tmp, rec_dhcp(failover={"loss_down_pct": pct, "up_after_s": 30}))
+        run(m, clk, 10)
+        pr.up["eth0"] = False
+        run(m, clk, 30)
+        on_backup = m.active
+        pr.pattern["eth0"] = [3, 2]
+        run(m, clk, 90)
+        check(on_backup == "backup" and m.active == want,
+              "switch at %d %%: a main line with 17 %% loss -> %s (got %s)" % (pct, want, m.active))
+    # 100 = only a full outage
+    m, net, pr, clk, root = monitor(tmp, rec_dhcp(failover={"loss_down_pct": 100}))
+    pr.pattern["eth0"] = [3, 0, 0, 0, 0]
+    run(m, clk, 120)
+    check(m.active == "primary", "100 %%: 80 %% loss does not switch (%s)" % m.reason)
+    # the record: validation and the plan's wording
+    for v, ok in ((10, True), (100, True), (9, False), (101, False), ("40", False), (True, False)):
+        t = rec_dhcp(failover={"loss_down_pct": v})
+        errs = T.validate(t)["errors"]
+        check((not [e for e in errs if "loss" in e]) == ok, "record: loss_down_pct %r %s (%r)" % (v, "accepted" if ok else "refused", errs))
+
+
+def t_resolver_flush(tmp):
+    """Every switch makes the local resolver forget the outage (unreachable servers, a trust
+    anchor it could not fetch, negative answers): without it every name answered SERVFAIL on a
+    working backup line (lab, boot with the main line dead). Cached answers are not flushed."""
+    want = ["unbound-control flush_infra all", "unbound-control flush_bogus",
+            "unbound-control flush_negative", "unbound-control flush_requestlist"]
+    m, net, pr, clk, root = monitor(tmp)
+    run(m, clk, 10)
+    check(not [c for c in net.calls if c.startswith("unbound-control")], "no switch: the resolver is left alone")
+    pr.up["eth0"] = False
+    run(m, clk, 30)
+    got = [c for c in net.calls if c.startswith("unbound-control")]
+    check(m.active == "backup" and got == want, "failover: resolver failure state flushed (%r)" % got)
+    check(not any(re.search(r"unbound-control (reload|flush_zone|flush$|flush_all|stop)", c) or c.endswith("flush .")
+                  for c in net.calls), "the answer cache is never flushed, the resolver never reloaded")
+    del net.calls[:]
+    pr.up["eth0"] = True
+    run(m, clk, W.DEFAULTS["up_after_s"] + 30)
+    got = [c for c in net.calls if c.startswith("unbound-control")]
+    check(m.active == "primary" and got == want, "return: flushed again (%r)" % got)
+    # no Unbound (or remote control off): one attempt per switch, the failover still happens
+    m, net, pr, clk, root = monitor(tmp)
+    net.no_unbound = True
+    run(m, clk, 10)
+    pr.up["eth0"] = False
+    run(m, clk, 30)
+    got = [c for c in net.calls if c.startswith("unbound-control")]
+    check(m.active == "backup" and got == want[:1], "no unbound-control: one try, still fails over (%r)" % got)
 
 
 def t_captive_async(tmp):
@@ -1103,6 +1330,10 @@ def main():
         t_both_down(tmp)
         t_captive(tmp)
         t_captive_unanswered_while_active(tmp)
+        t_loss_threshold(tmp)
+        t_loss_measure(tmp)
+        t_line_mtu(tmp)
+        t_resolver_flush(tmp)
         t_captive_async(tmp)
         t_backup_fails_while_active(tmp)
         t_link_blip(tmp)

@@ -413,6 +413,109 @@ def load():
     return detect()
 
 
+LEASE_MIN, LEASE_MAX = 60, 31536000      # the DHCP page's limits
+DNS_MAX = 4
+
+
+def kea_dns(subnet, d4):
+    """DNS servers a Kea subnet hands out (its own option, else the global one), as a list."""
+    for scope in (subnet, d4):
+        for o in (scope or {}).get("option-data") or []:
+            if isinstance(o, dict) and o.get("name") == "domain-name-servers":
+                return [v.strip() for v in str(o.get("data", "")).split(",") if v.strip()]
+    return []
+
+
+def kea_domain(subnet, d4):
+    """Domain name a Kea subnet hands out (its own option, else the global one), or ''."""
+    for scope in (subnet, d4):
+        for o in (scope or {}).get("option-data") or []:
+            if isinstance(o, dict) and o.get("name") == "domain-name":
+                return str(o.get("data", "")).strip()
+    return ""
+
+
+DOMAIN_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+
+
+def kea_lease(subnet, d4):
+    """Lease time in seconds (the subnet's, else the global one); None = Kea's built-in default."""
+    for scope in (subnet, d4):
+        v = (scope or {}).get("valid-lifetime")
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+    return None
+
+
+def check_dns(dns):
+    """Error text for a network's "dns" list (DNS servers handed to its devices), or ''."""
+    if not isinstance(dns, list) or len(dns) > DNS_MAX:
+        return "at most %d DNS server addresses" % DNS_MAX
+    for d in dns:
+        try:
+            if ipaddress.ip_address(str(d)).version != 4:
+                raise ValueError
+        except ValueError:
+            return "%s is not an IPv4 address" % d
+    return ""
+
+
+def sync_dhcp(device, pool=None, dns=None, lease=None, path=None, domain=None):
+    """The DHCP page changed a network in Kea: what interfaces.json records for that network
+    follows (3.6.4). Without this the record kept the old value and the next Interfaces > Apply,
+    of anything, put it back. Only a value that is recorded is touched (one that is not follows
+    Kea already). dns is the list Kea now hands out; the router's own address alone is recorded
+    as [] (= this router, whatever its address becomes). True when the record was rewritten."""
+    path = path or CONF
+    rec = _read_json(path)
+    if not isinstance(rec, dict) or not device:
+        return False
+    hit = False
+    for e in [rec.get("lan")] + list(rec.get("opt") or []):
+        if not isinstance(e, dict) or e.get("device") != device:
+            continue
+        if pool and e.get("pool") and e["pool"] != pool:
+            e["pool"] = pool
+            hit = True
+        if dns is not None and isinstance(e.get("dns"), list):
+            try:
+                own = str(ipaddress.ip_interface(e.get("address")).ip)
+            except ValueError:
+                own = ""
+            want = [] if list(dns) == [own] else [str(d) for d in dns]
+            if e["dns"] != want:
+                e["dns"] = want
+                hit = True
+        if lease and e.get("lease") and e["lease"] != lease:
+            e["lease"] = lease
+            hit = True
+        if domain is not None and isinstance(e.get("domain"), str) and e["domain"] != domain:
+            e["domain"] = domain
+            hit = True
+    if hit:
+        write(rec, path)
+    return hit
+
+
+def sync_pool(device, pool, path=None):
+    """The DHCP page changed a network's address range in Kea: a range recorded for that network
+    in interfaces.json follows (3.6.4). Without this the record kept the old range and the next
+    Interfaces > Apply, of anything, put it back. Only a network that has a recorded range is
+    touched (one without follows Kea already). True when the record was rewritten."""
+    path = path or CONF
+    rec = _read_json(path)
+    if not isinstance(rec, dict) or not device or not pool:
+        return False
+    hit = False
+    for e in [rec.get("lan")] + list(rec.get("opt") or []):
+        if isinstance(e, dict) and e.get("device") == device and e.get("pool") and e["pool"] != pool:
+            e["pool"] = pool
+            hit = True
+    if hit:
+        write(rec, path)
+    return hit
+
+
 def write(data, path=CONF):
     """Atomic write (0644; the record holds no secrets)."""
     d = os.path.dirname(path)
@@ -461,13 +564,14 @@ def ensure():
 WAN_MODES = ("dhcp", "static", "pppoe")
 WAN_MODES_LATER = ()
 
-# The backup WAN (3.7.0, failover phase 1): "wan_backup" in interfaces.json, a list with at
+# The backup WAN (3.6.4, failover phase 1): "wan_backup" in interfaces.json, a list with at
 # most one entry (list-shaped for later phases). Absent or empty = a single-WAN router, and
 # nothing of the failover machinery exists on it (no rules, tables, nft table, unit).
 #   device   its own Ethernet port (no VLAN, no PPPoE in phase 1)
 #   mode     "dhcp" | "static" (address with prefix + gateway)
 #   label    a name for the dashboard ("Backup", "LTE", ...)
-#   failover {down_after_s, up_after_s, targets, captive}: the health monitor's settings,
+#   mtu      optional, LINE_MTU_MIN-LINE_MTU_MAX (see check_line_mtu)
+#   failover {down_after_s, up_after_s, loss_down_pct, targets, captive}: the health monitor's settings,
 #            FAILOVER_DEFAULTS for what is left out
 # tuxwall-wanmon (pkg/usr/local/sbin) reads the same record and the same defaults; keep them
 # in step (tools/wan_failover_check.py compares both).
@@ -476,13 +580,30 @@ WAN_BACKUP_MAX = 1
 FAILOVER_DEFAULTS = {
     "down_after_s": 15,        # D1: switch after 15 s of failure
     "up_after_s": 120,         # D1: return after 120 s healthy
+    "loss_down_pct": 60,       # also switch at this packet loss over 30 s (a line that half works)
     "targets": ["1.1.1.1", "8.8.8.8", "9.9.9.9"],      # D10 (anycast; ICMP, TCP 443 fallback)
     "captive": ["http://connectivitycheck.gstatic.com/generate_204",
                 "http://cp.cloudflare.com/generate_204"],
 }
-FAILOVER_LIMITS = {"down_after_s": (5, 300), "up_after_s": (30, 3600)}
+FAILOVER_LIMITS = {"down_after_s": (5, 300), "up_after_s": (30, 3600), "loss_down_pct": (10, 100)}
 _IFNAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$")
 _CAPTIVE_RE = re.compile(r"^http://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?/[\x21-\x7e]{0,200}$")
+
+
+# The MTU of an internet line on an Ethernet port (3.6.4): wan.mtu with mode dhcp/static and
+# wan_backup[].mtu. Absent = the port's default (1500, or what the line's DHCP server says).
+# Set, the port gets that MTU (netplan), a DHCP-supplied MTU is ignored, and tuxwall-nat-ensure
+# clamps the TCP MSS of forwarded connections leaving on it. (A PPPoE wan.mtu is pppd's: pppoe.MTU_*.)
+LINE_MTU_MIN, LINE_MTU_MAX = 1280, 1500
+
+
+def check_line_mtu(mtu):
+    """'' when mtu is absent or a whole number LINE_MTU_MIN-LINE_MTU_MAX, else the message."""
+    if mtu is None:
+        return ""
+    if not isinstance(mtu, int) or isinstance(mtu, bool) or not LINE_MTU_MIN <= mtu <= LINE_MTU_MAX:
+        return "the MTU must be a whole number %d-%d (leave it empty for the default)." % (LINE_MTU_MIN, LINE_MTU_MAX)
+    return ""
 
 
 def wan():
@@ -587,7 +708,10 @@ def _validate_backups(t, devs, nets, errors, warnings, present):
         f = f or {}
         for k, (lo, hi) in FAILOVER_LIMITS.items():
             if k in f and f[k] is not None and (not isinstance(f[k], int) or isinstance(f[k], bool) or not lo <= f[k] <= hi):
-                errors.append("Backup WAN: %s must be %d-%d seconds." % (k.replace("_s", "").replace("_", " "), lo, hi))
+                if k == "loss_down_pct":
+                    errors.append("Backup WAN: the loss to switch at must be %d-%d %%." % (lo, hi))
+                else:
+                    errors.append("Backup WAN: %s must be %d-%d seconds." % (k.replace("_s", "").replace("_", " "), lo, hi))
         if "targets" in f and f["targets"] is not None:
             tg = f["targets"]
             ok = isinstance(tg, list) and 1 <= len(tg) <= 5
@@ -604,7 +728,10 @@ def _validate_backups(t, devs, nets, errors, warnings, present):
             cp = f["captive"]
             if not (isinstance(cp, list) and len(cp) <= 3 and all(isinstance(u, str) and _CAPTIVE_RE.match(u) for u in cp)):
                 errors.append("Backup WAN: sign-in page checks must be up to 3 plain http:// addresses that answer 204.")
-        extra = set(e) - {"device", "mode", "address", "gateway", "label", "failover"}
+        err = check_line_mtu(e.get("mtu"))
+        if err:
+            errors.append("Backup WAN: " + err)
+        extra = set(e) - {"device", "mode", "address", "gateway", "label", "failover", "mtu"}
         if extra:
             errors.append("Backup WAN: unknown setting(s) %s." % ", ".join(sorted(extra)))
 
@@ -724,8 +851,12 @@ def validate(topo=None):
         err = pppoe.check_user(w.get("user")) or pppoe.check_mtu(w.get("mtu", pppoe.MTU_DEFAULT))
         if err:
             errors.append("WAN: " + err)
-    elif w.get("user") or w.get("mtu") not in (None, ""):
-        errors.append("WAN: a PPPoE login and MTU are only used with PPPoE.")
+    else:
+        if w.get("user"):
+            errors.append("WAN: a PPPoE login is only used with PPPoE.")
+        err = check_line_mtu(w.get("mtu"))
+        if err:
+            errors.append("WAN: " + err)
     if w.get("mode") == "static":
         try:
             ipaddress.ip_interface(str(w.get("address") or ""))
@@ -794,6 +925,16 @@ def validate(topo=None):
                     elif a == ipi.network.network_address or (
                             ipi.version == 4 and b == ipi.network.broadcast_address):
                         errors.append("%s: DHCP pool %s includes the network or broadcast address." % (rid, pool))
+            if "dns" in e:
+                bad = check_dns(e["dns"])
+                if bad:
+                    errors.append("%s: DNS servers for devices: %s." % (rid, bad))
+            if e.get("domain") and not (isinstance(e["domain"], str) and DOMAIN_RE.match(e["domain"])):
+                errors.append("%s: the domain name for devices may hold letters, digits, hyphens and dots (e.g. lan or home.example)." % rid)
+            if "lease" in e:
+                lt = e["lease"]
+                if not (isinstance(lt, int) and not isinstance(lt, bool) and LEASE_MIN <= lt <= LEASE_MAX):
+                    errors.append("%s: the lease time must be %d-%d seconds." % (rid, LEASE_MIN, LEASE_MAX))
             nets.append((rid, ipi.network))
         if vid is not None and e.get("parent") and e.get("parent") == (t.get("wan") or {}).get("device"):
             warnings.append("%s: VLAN %s rides on the WAN interface %s." % (rid, vid, e["parent"]))
@@ -1177,6 +1318,8 @@ def bindings(topo=None):
         b["kea"] = {"listening": dev in kea_ifaces,
                     "subnets": [{"id": s.get("id"), "subnet": s.get("subnet"),
                                  "pools": [p.get("pool") for p in s.get("pools") or []],
+                                 "dns": kea_dns(s, kea4), "lease": kea_lease(s, kea4),
+                                 "domain": kea_domain(s, kea4),
                                  "reservations": len(s.get("reservations") or [])} for s in ks]}
         b["radvd"] = {"enabled": dev in radvd, "prefixes": radvd.get(dev, [])}
         b["unbound"] = {"access": [a for a in acl if a["action"] != "refuse" and in_net(a["net"], subs)],

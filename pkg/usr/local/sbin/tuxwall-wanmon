@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""tuxwall-wanmon - WAN failover monitor (3.7.0, failover phase 1).
+"""tuxwall-wanmon - WAN failover monitor (3.6.4, failover phase 1).
 
 Runs only on a router whose /etc/tuxwall/interfaces.json has a backup line ("wan_backup"):
 tuxwall-wanmon.service is installed disabled and only Interfaces > Apply enables it (and
@@ -76,14 +76,16 @@ CYCLE_S = 2
 DEFAULTS = {
     "down_after_s": 15,
     "up_after_s": 120,
+    "loss_down_pct": 60,
     "targets": ["1.1.1.1", "8.8.8.8", "9.9.9.9"],
     "captive": ["http://connectivitycheck.gstatic.com/generate_204",
                 "http://cp.cloudflare.com/generate_204"],
 }
-LIMITS = {"down_after_s": (5, 300), "up_after_s": (30, 3600)}
-LOSS_WINDOW_S = 30          # loss >= LOSS_DOWN over this window counts as down too
-LOSS_DOWN = 0.6
-LOSS_RETURN = 0.2           # the primary must stay below this for the whole return window
+LIMITS = {"down_after_s": (5, 300), "up_after_s": (30, 3600), "loss_down_pct": (10, 100)}
+LOSS_WINDOW_S = 30          # the primary's loss >= settings loss_down_pct over this window counts as down too
+LOSS_DOWN = 0.6             # the backup itself counts as bad from this loss on (not a setting)
+LOSS_RETURN = 0.2           # the primary must stay below this for the whole return window (see loss_return)
+SYN_ONCE_S = 0.9            # the TCP try gives up before the kernel's first SYN retransmit (1 s)
 BACKUP_FRESH_S = 10         # the backup's last good sample may be at most this old to fail over
 CAPTIVE_EVERY_S = 60        # sign-in page check of the backup while it is up
 CAPTIVE_RETRY_S = 20        # ... and after a failed / inconclusive check
@@ -132,6 +134,12 @@ def settings_of(entry):
     if isinstance(f.get("captive"), list):
         out["captive"] = [u for u in f["captive"] if isinstance(u, str) and u.startswith("http://")][:3]
     return out
+
+
+def loss_return(s):
+    """The loss the primary must stay below to be taken back: 20 %, or half the switch
+    threshold when that is lower (a line that fails over at 30 % must not return at 19 %)."""
+    return min(LOSS_RETURN, s["loss_down_pct"] / 200.0)
 
 
 def _is_v4(x):
@@ -430,7 +438,7 @@ class Prober:
             if p.returncode == 0:
                 m = re.search(r"= [\d.]+/([\d.]+)/", p.stdout or "")
                 rtt = float(m.group(1)) if m else None
-                res[k] = (True, rtt)
+                res[k] = (True, rtt, True, None)
                 return
         except Exception:
             pass
@@ -438,13 +446,15 @@ class Prober:
         s = None
         try:          # many hotspots / LTE lines drop ICMP: a TCP answer (SYN-ACK or RST) counts
             s = _bound(dev, socket.SOCK_STREAM)
-            s.settimeout(self.timeout + 0.5)
+            # one SYN only: the kernel repeats a lost SYN after 1 s (TCP_SYNCNT cannot switch
+            # that off), and a repeated SYN that gets through would hide the loss being measured
+            s.settimeout(min(self.timeout + 0.5, SYN_ONCE_S))
             s.connect((target, 443))
-            res[k] = (True, (time.monotonic() - t0) * 1000.0)
+            res[k] = (True, (time.monotonic() - t0) * 1000.0, False, True)
         except ConnectionRefusedError:
-            res[k] = (True, (time.monotonic() - t0) * 1000.0)
+            res[k] = (True, (time.monotonic() - t0) * 1000.0, False, True)
         except Exception:
-            res[k] = (False, None)
+            res[k] = (False, None, False, False)
         finally:
             if s is not None:
                 s.close()
@@ -458,7 +468,10 @@ class Prober:
             t.join(self.timeout + 4)
         ok = [r for r in res if r and r[0]]
         rtts = sorted(r[1] for r in ok if r[1] is not None)
-        return len(ok), len(targets), (round(rtts[len(rtts) // 2], 1) if rtts else None)
+        done = [r for r in res if r]
+        detail = (len(targets), len([r for r in done if r[2]]),
+                  len([r for r in done if r[3] is not None]), len([r for r in done if r[3]]))
+        return len(ok), len(targets), (round(rtts[len(rtts) // 2], 1) if rtts else None), detail
 
     def _resolve(self, dev, host, resolvers):
         for r in resolvers:
@@ -507,16 +520,17 @@ class Prober:
 # ── health of one line ──────────────────────────────────────────────────────
 
 class Line:
-    """Samples of one line: (t, answered, total, rtt)."""
+    """Samples of one line: (t, answered, total, rtt, detail). detail = (pings sent, pings
+    answered, TCP tries, TCP answers) when the prober reports it (see Prober.reach), else None."""
 
     def __init__(self):
         self.samples = collections.deque()
         self.first = None
 
-    def add(self, t, answered, total, rtt=None):
+    def add(self, t, answered, total, rtt=None, detail=None):
         if self.first is None:
             self.first = t
-        self.samples.append((t, answered, total, rtt))
+        self.samples.append((t, answered, total, rtt, detail))
         while self.samples and self.samples[0][0] < t - (RETURN_MAX_S + 60):
             self.samples.popleft()
 
@@ -537,9 +551,31 @@ class Line:
         return [s for s in self.samples if s[0] > now - window - 0.001]
 
     def loss(self, now, window):
+        """The line's packet loss over the window, 0.0-1.0.
+
+        A target counts as answered when the ping OR the TCP try after it got through, so
+        "targets not answered" hides loss: a line losing half its packets showed 15 % (lab,
+        2026-12-22). With the prober's detail the loss is the share of probes lost, pings and
+        the single-SYN TCP tries after lost pings together. Two guards: no ping answered in the
+        whole window = ICMP is not usable on this line (many hotspots drop it), the answered
+        share decides as before; and when the TCP tries fail less than half as often as the
+        pings, the pings are being filtered rather than packets lost - the TCP rate counts."""
         w = self.window(now, window)
         tot = sum(s[2] for s in w)
-        return (1.0 - float(sum(s[1] for s in w)) / tot) if tot else 1.0
+        base = (1.0 - float(sum(s[1] for s in w)) / tot) if tot else 1.0
+        d = [s[4] for s in w if len(s) > 4 and s[4]]
+        if not d or len(d) != len([s for s in w if s[2]]):
+            return base
+        ps, po, tt, to = (sum(x[k] for x in d) for k in range(4))
+        if not ps or not po:
+            return base
+        icmp = 1.0 - float(po) / ps
+        if tt < 3:
+            return icmp
+        tcp = 1.0 - float(to) / tt
+        if tcp < icmp / 2:
+            return tcp
+        return float((ps - po) + (tt - to)) / (ps + tt)
 
     def fail_streak(self, now):
         """Seconds since the first failed sample after the last good one (0: the last is good)."""
@@ -692,6 +728,23 @@ class Monitor:
             self.note("conntrack is not installed: connections that were open when the main line failed "
                       "stay on it until they time out (install the package conntrack)")
 
+    def flush_resolver(self):
+        """After a switch the local resolver (Unbound) still remembers the outage: upstream
+        servers marked unreachable and, worse, a DNSSEC trust anchor it could not fetch -
+        every name then answers SERVFAIL although the new line works (lab, 2026-12-22: a boot
+        with the main line dead; flush_bogus + flush_negative cured it at once). Forget that
+        failure state; answers already cached stay. Best effort: no Unbound or no remote
+        control = nothing to do. In the service it runs beside the cycle (never delays it)."""
+        def go():
+            for verb in (["flush_infra", "all"], ["flush_bogus"], ["flush_negative"], ["flush_requestlist"]):
+                rc, _out = self.cmd(["unbound-control"] + verb)
+                if rc != 0:
+                    return
+        if self.captive_async:
+            threading.Thread(target=go, daemon=True).start()
+        else:
+            go()
+
     def sync_rules(self, fam, want):
         rc, txt = self.cmd(["ip", fam, "rule", "show"])
         if rc != 0:
@@ -807,6 +860,8 @@ class Monitor:
             self.sync_v6_table(self.active)
         if to == "backup" and not test and self.conntrack:
             self.drop_primary_flows()
+        if addrs is not None:
+            self.flush_resolver()
         kind = ("test-start" if test else "failover") if to == "backup" else (
             "test-end" if prev == "backup" and reason.startswith("test") else "return")
         self.history(kind, reason=reason, primary=self.cfg["primary"]["device"], backup=self.cfg["backup"]["device"],
@@ -850,10 +905,10 @@ class Monitor:
         p = cfg["primary"]
         plink = self.carrier(p["port"]) and p["device"] in present
         if plink:
-            a, t, rtt = self.prober.reach(p["device"], s["targets"])
+            a, t, rtt, det = (tuple(self.prober.reach(p["device"], s["targets"])) + (None,))[:4]
         else:
-            a, t, rtt = 0, len(s["targets"]), None
-        self.lines["primary"].add(now, a, t, rtt)
+            a, t, rtt, det = 0, len(s["targets"]), None, None
+        self.lines["primary"].add(now, a, t, rtt, det)
         pl = self.lines["primary"]
         self.info["primary"] = {"device": p["device"], "port": p["port"], "mode": p["mode"], "link": plink,
                                 "address": addrs.get("primary", ""), "answered": a, "total": t,
@@ -881,8 +936,8 @@ class Monitor:
             state, why = "no_route", "no default route from the backup line (table %d)" % T_BACKUP
         bl = self.lines["backup"]
         if state is None:
-            a, t, rtt = self.prober.reach(b["device"], s["targets"])
-            bl.add(now, a, t, rtt)
+            a, t, rtt, det = (tuple(self.prober.reach(b["device"], s["targets"])) + (None,))[:4]
+            bl.add(now, a, t, rtt, det)
             good = bl.ok(bl.last()) and bl.loss(now, BACKUP_FRESH_S) < LOSS_DOWN
             if good and s["captive"]:
                 # passed: again every CAPTIVE_EVERY_S; failed / unknown: again after CAPTIVE_RETRY_S
@@ -956,13 +1011,13 @@ class Monitor:
         pl, s = self.lines["primary"], self.cfg["settings"]
         if pl.fail_streak(now) >= s["down_after_s"]:
             return "no answer from the test targets for %d s" % s["down_after_s"]
-        if pl.covered(now, LOSS_WINDOW_S) and pl.loss(now, LOSS_WINDOW_S) >= LOSS_DOWN:
+        if pl.covered(now, LOSS_WINDOW_S) and pl.loss(now, LOSS_WINDOW_S) >= s["loss_down_pct"] / 100.0:
             return "%d %% loss over %d s" % (round(pl.loss(now, LOSS_WINDOW_S) * 100), LOSS_WINDOW_S)
         return ""
 
     def primary_back(self, now, delay):
         pl = self.lines["primary"]
-        return pl.good_streak(now) >= delay and pl.loss(now, delay) < LOSS_RETURN
+        return pl.good_streak(now) >= delay and pl.loss(now, delay) < loss_return(self.cfg["settings"])
 
     def handle_control(self, now, c, addrs):
         act = c.get("action")

@@ -906,6 +906,49 @@ def t_vlan_tab():
     b.close()
 
 
+def t_pool_sync():
+    """3.6.4: a range saved on the DHCP page is the one Interfaces records. Before, a range
+    recorded for a network stayed in interfaces.json, and the next Interfaces apply (of
+    anything) put the old range back into Kea."""
+    b = Box("3nic")
+    conf = b.root + T.CONF
+    rec = json.loads(b.read(T.CONF))
+    lan_dev = rec["lan"]["device"]
+    rec["lan"]["pool"] = "10.10.1.100-10.10.1.200"
+    rec["opt"][0].pop("pool", None)
+    with open(conf, "w") as f:
+        json.dump(rec, f)
+    check(not b.plan({"topology": json.loads(b.read(T.CONF))})["files"], "pool sync: the starting point is a no-op")
+    # the DHCP page writes a new range into Kea ...
+    kp = b.root + "/etc/kea/kea-dhcp4.conf"
+    txt = open(kp).read()
+    check("10.10.1.100-10.10.1.200" in txt, "pool sync: fixture range")
+    with open(kp, "w") as f:
+        f.write(txt.replace("10.10.1.100-10.10.1.200", "10.10.1.50-10.10.1.99"))
+    r = b.plan({"topology": json.loads(b.read(T.CONF))})
+    check("10.10.1.100-10.10.1.200" in r["diffs"].get("/etc/kea/kea-dhcp4.conf", ""),
+          "pool sync: without the sync the record's old range would be put back (the bug)")
+    # ... and tells the record
+    check(T.sync_pool(lan_dev, "10.10.1.50-10.10.1.99", conf) is True
+          and json.loads(b.read(T.CONF))["lan"]["pool"] == "10.10.1.50-10.10.1.99", "pool sync: the record follows")
+    r = b.plan({"topology": json.loads(b.read(T.CONF))})
+    check(not r["files"] and not r.get("errors"), "pool sync: the next plan is a no-op (%r)" % r["files"])
+    before = b.read(T.CONF)
+    check(T.sync_pool(lan_dev, "10.10.1.50-10.10.1.99", conf) is False and b.read(T.CONF) == before, "pool sync: the same range = no write")
+    check(T.sync_pool(rec["opt"][0]["device"], "10.10.20.30-10.10.20.40", conf) is False and b.read(T.CONF) == before,
+          "pool sync: a network without a recorded range is left alone (it follows Kea)")
+    check(T.sync_pool("eth9", "10.10.9.2-10.10.9.9", conf) is False and T.sync_pool("", "x", conf) is False
+          and T.sync_pool(lan_dev, "", conf) is False and T.sync_pool(lan_dev, "1-2", b.root + "/nope.json") is False,
+          "pool sync: unknown port, empty values, no record: nothing")
+    api = open(os.path.join(os.path.dirname(HERE), "www", "includes", "api_server.py")).read()
+    for fn in ("save_dhcp_form", "save_dhcp_subnet"):
+        body = api[api.index("def %s(" % fn):]
+        body = body[:body.index("\ndef ", 10)]
+        check("_dhcp_sync_record(" in body and body.index("_reload_kea()") < body.index("_dhcp_sync_record("),
+              "pool sync: %s tells the record after Kea accepted the change" % fn)
+    b.close()
+
+
 def t_tools():
     """Real validators on rendered sandbox configs (root, tools installed)."""
     for kind, edit in (("2nic", lambda t: t["lan"].update(address="10.30.0.1/24")),
@@ -997,9 +1040,258 @@ def t_radvd_path():
           and B.service_for("etc/tuxwall/interfaces.json") == "tuxwall", "radvd: backup restore service hints")
 
 
+def t_dhcp_opts():
+    """3.6.4: DNS servers and lease time of a network are set in Interfaces > Networks."""
+    b = Box("3nic")
+    conf = b.root + T.CONF
+    rec = json.loads(b.read(T.CONF))
+    lan_dev = rec["lan"]["device"]
+    kp = "/etc/kea/kea-dhcp4.conf"
+
+    def built(t):
+        """(planned Kea document or None, planned record or None)"""
+        f = P.build({"topology": t}, "", b.ctx()).files
+        return (json.loads(f[kp]["new"]) if kp in f else None,
+                json.loads(f[T.CONF]["new"]) if T.CONF in f else None)
+
+    def paths(r):
+        return [f["path"] for f in r["files"]]
+
+    def items(r):
+        return [x for g in r["changes"] for x in g["items"]]
+
+    def put(path, text):
+        with open(b.root + path, "w") as f:
+            f.write(text)
+
+    check(json.loads(b.read(kp))["Dhcp4"].get("valid-lifetime") == 86400, "dhcp opts: fixture has a global lease time of 1 day")
+    r = b.plan({"topology": rec})
+    check(not r["files"], "dhcp opts: a record without dns/lease changes nothing (%r)" % paths(r))
+    # other DNS servers + a lease time on the LAN
+    t = copy.deepcopy(rec)
+    t["lan"].update(dns="9.9.9.9, 149.112.112.112", lease="14400")
+    r = b.plan({"topology": t})
+    k, nr = built(t)
+    check(r["ok"] and k is not None and nr is not None, "dhcp opts: plan %s" % r.get("error"))
+    s0 = k["Dhcp4"]["subnet4"][0]
+    check({"name": "domain-name-servers", "data": "9.9.9.9, 149.112.112.112"} in s0["option-data"]
+          and s0["valid-lifetime"] == 14400 and k["Dhcp4"]["valid-lifetime"] == 86400, "dhcp opts: kea %s" % s0)
+    check(k["Dhcp4"]["subnet4"][1] == json.loads(b.read(kp))["Dhcp4"]["subnet4"][1], "dhcp opts: the other network is untouched")
+    check(nr["lan"]["dns"] == ["9.9.9.9", "149.112.112.112"] and nr["lan"]["lease"] == 14400, "dhcp opts: record normalised %s" % nr["lan"])
+    check(any("DNS servers handed out on LAN: 9.9.9.9, 149.112.112.112" in x for x in items(r))
+          and any("lease time on LAN: 4 hours" in x for x in items(r)), "dhcp opts: change text %s" % items(r))
+    check(any("DNS filter" in w for w in r["warnings"]), "dhcp opts: bypassing the router is warned about")
+    check(set(paths(r)) == {kp, T.CONF}, "dhcp opts: only Kea and the record change %s" % paths(r))
+    # the lease time Kea already uses (the global one) is not written again
+    t1 = copy.deepcopy(rec); t1["lan"]["lease"] = 86400
+    check(kp not in paths(b.plan({"topology": t1})), "dhcp opts: the lease time already in force = Kea untouched")
+    # the router plus another server: no bypass warning
+    t2 = copy.deepcopy(rec); t2["lan"]["dns"] = ["10.10.1.1", "9.9.9.9"]
+    r2 = b.plan({"topology": t2})
+    check(r2["ok"] and kp in paths(r2) and not any("DNS filter" in w for w in r2["warnings"]), "dhcp opts: router first = no warning")
+    # [] and the router's own address alone both mean "this router"; Kea has that already
+    for v in ([], ["10.10.1.1"], "10.10.1.1", ""):
+        t3 = copy.deepcopy(rec); t3["lan"]["dns"] = v
+        r3 = b.plan({"topology": t3})
+        check(r3["ok"] and kp not in paths(r3) and built(t3)[1]["lan"]["dns"] == [],
+              "dhcp opts: %r = this router, Kea untouched (%s)" % (v, paths(r3)))
+    # applied, the next plan is a no-op
+    put(kp, json.dumps(k, indent=4))
+    put(T.CONF, json.dumps(nr))
+    r = b.plan({"topology": json.loads(b.read(T.CONF))})
+    check(r["ok"] and kp not in paths(r), "dhcp opts: applied = Kea is not touched again (%s)" % paths(r))
+    # back to the router
+    t4 = json.loads(b.read(T.CONF)); t4["lan"]["dns"] = []
+    r4 = b.plan({"topology": t4})
+    k4 = built(t4)[0]
+    check(r4["ok"] and k4 and {"name": "domain-name-servers", "data": "10.10.1.1"} in k4["Dhcp4"]["subnet4"][0]["option-data"]
+          and any("this router (10.10.1.1)" in x for x in items(r4)), "dhcp opts: back to this router %s" % items(r4))
+    # the DHCP page changes both: the record follows, and the next plan leaves Kea alone
+    k["Dhcp4"]["subnet4"][0]["valid-lifetime"] = 3600
+    for od in k["Dhcp4"]["subnet4"][0]["option-data"]:
+        if od["name"] == "domain-name-servers":
+            od["data"] = "1.1.1.1"
+    put(kp, json.dumps(k, indent=4))
+    check(kp in paths(b.plan({"topology": json.loads(b.read(T.CONF))})), "dhcp opts: without the sync the record would undo the DHCP page (the bug)")
+    check(T.sync_dhcp(lan_dev, None, ["1.1.1.1"], 3600, conf) is True, "dhcp opts: sync writes")
+    now = json.loads(b.read(T.CONF))["lan"]
+    check(now["dns"] == ["1.1.1.1"] and now["lease"] == 3600, "dhcp opts: record follows %s" % now)
+    check(kp not in paths(b.plan({"topology": json.loads(b.read(T.CONF))})), "dhcp opts: after the sync Kea is left alone")
+    before = b.read(T.CONF)
+    check(T.sync_dhcp(lan_dev, None, ["1.1.1.1"], 3600, conf) is False and b.read(T.CONF) == before, "dhcp opts: same values = no write")
+    check(T.sync_dhcp(rec["opt"][0]["device"], None, ["8.8.8.8"], 7200, conf) is False and b.read(T.CONF) == before,
+          "dhcp opts: a network without recorded values is left alone")
+    check(T.sync_dhcp(lan_dev, None, ["10.10.1.1"], 3600, conf) is True and json.loads(b.read(T.CONF))["lan"]["dns"] == [],
+          "dhcp opts: the router's own address is recorded as []")
+    # refused values
+    for mut, word in ((dict(dns=["nope"]), "IPv4"), (dict(dns=["2001:db8::1"]), "IPv4"),
+                      (dict(dns=["1.1.1.%d" % i for i in range(1, 6)]), "at most"),
+                      (dict(lease=30), "lease time"), (dict(lease="soon"), "lease time"), (dict(lease=True), "lease time")):
+        t5 = copy.deepcopy(rec); t5["lan"].update(mut)
+        r5 = b.plan({"topology": t5})
+        check(not r5["ok"] and word in r5.get("error", ""), "dhcp opts: %r refused (%s)" % (mut, r5.get("error")))
+    # DHCP off: the values leave the record
+    t6 = copy.deepcopy(rec); t6["opt"][0].update(dhcp=False, dns=["9.9.9.9"], lease=3600)
+    r6 = b.plan({"topology": t6})
+    o6 = (built(t6)[1] or {"opt": [{}]})["opt"][0]
+    check(r6["ok"] and "dns" not in o6 and "lease" not in o6 and o6.get("dhcp") is False, "dhcp opts: off = not recorded %s" % o6)
+    # a new network with its own values
+    t7 = copy.deepcopy(rec)
+    t7["opt"].append({"name": "Lab", "vlan": 77, "parent": lan_dev, "address": "10.10.77.1/24", "dhcp": True,
+                      "ra": False, "dns": ["9.9.9.9"], "lease": 14400})
+    r7 = b.plan({"topology": t7})
+    new = [x for x in (built(t7)[0] or {"Dhcp4": {"subnet4": []}})["Dhcp4"]["subnet4"] if x.get("subnet") == "10.10.77.0/24"] if r7["ok"] else []
+    check(r7["ok"] and new and new[0].get("valid-lifetime") == 14400
+          and {"name": "domain-name-servers", "data": "9.9.9.9"} in new[0]["option-data"], "dhcp opts: new network %s %s" % (r7.get("error"), new))
+    # a lease time outside Kea's own max is refused in the plan, not by Kea at apply time
+    d = json.loads(b.read(kp)); d["Dhcp4"]["max-valid-lifetime"] = 7200
+    put(kp, json.dumps(d, indent=4))
+    t8 = json.loads(b.read(T.CONF)); t8["lan"]["lease"] = 43200
+    r8 = b.plan({"topology": t8})
+    check(not r8["ok"] and "max-valid-lifetime" in r8.get("error", ""), "dhcp opts: over max-valid-lifetime refused (%s)" % r8.get("error"))
+    api = open(os.path.join(os.path.dirname(HERE), "www", "includes", "api_server.py")).read()
+    check("_topology.sync_dhcp(iface, pool, dns, lease, domain=domain)" in api
+          and '_dhcp_sync_record(subnet.get("interface"), pools[0]["pool"], dns_list, lifetime, domain)' in api
+          and '_dhcp_sync_record(iface, entry["pools"][0]["pool"], dns_list, lease, domain)' in api,
+          "dhcp opts: the DHCP page passes DNS, lease and domain to the record")
+    # the domain name handed to devices
+    b.close()
+    b = Box("3nic")
+    conf = b.root + T.CONF
+    dn = {"name": "domain-name", "data": "lan"}
+    t9 = copy.deepcopy(rec); t9["lan"]["domain"] = " lan. "
+    r9 = b.plan({"topology": t9})
+    k9, n9 = built(t9)
+    check(r9["ok"] and dn in k9["Dhcp4"]["subnet4"][0]["option-data"] and n9["lan"]["domain"] == "lan"
+          and dn not in k9["Dhcp4"]["subnet4"][1].get("option-data", [])
+          and any("Domain name handed out on LAN: lan." in x for x in items(r9)), "dhcp opts: domain set %s" % items(r9))
+    put(kp, json.dumps(k9, indent=4)); put(T.CONF, json.dumps(n9))
+    check(kp not in paths(b.plan({"topology": json.loads(b.read(T.CONF))})), "dhcp opts: domain applied = Kea left alone")
+    t10 = json.loads(b.read(T.CONF)); t10["lan"]["domain"] = ""
+    r10 = b.plan({"topology": t10})
+    k10 = built(t10)[0]
+    check(r10["ok"] and k10 and not [x for x in k10["Dhcp4"]["subnet4"][0]["option-data"] if x["name"] == "domain-name"]
+          and any("Domain name handed out on LAN: none." in x for x in items(r10)), "dhcp opts: domain cleared %s" % items(r10))
+    # a search domain equal to the domain name (what the installer writes) moves with it; another one stays
+    k12 = json.loads(json.dumps(k9))
+    k12["Dhcp4"]["subnet4"][0]["option-data"][2:2] = [{"name": "domain-search", "data": "lan"}]
+    k12["Dhcp4"]["subnet4"][1].setdefault("option-data", []).append({"name": "domain-search", "data": "lan"})
+    put(kp, json.dumps(k12, indent=4))
+    t12 = json.loads(b.read(T.CONF)); t12["lan"]["domain"] = "home.example"
+    o12 = built(t12)[0]["Dhcp4"]["subnet4"]
+    check({"name": "domain-search", "data": "home.example"} in o12[0]["option-data"] and {"name": "domain-name", "data": "home.example"} in o12[0]["option-data"]
+          and {"name": "domain-search", "data": "lan"} in o12[1]["option-data"]
+          and [x["name"] for x in o12[0]["option-data"]] == [x["name"] for x in k12["Dhcp4"]["subnet4"][0]["option-data"]],
+          "dhcp opts: the matching search domain follows, in place %s" % o12[0]["option-data"])
+    t12["lan"]["domain"] = ""
+    o12 = built(t12)[0]["Dhcp4"]["subnet4"][0]["option-data"]
+    check(not [x for x in o12 if x["name"] in ("domain-name", "domain-search")], "dhcp opts: cleared domain takes its search domain along %s" % o12)
+    put(kp, json.dumps(k9, indent=4))
+    check(T.sync_dhcp(lan_dev, None, None, None, conf, domain="home.example") is True
+          and json.loads(b.read(T.CONF))["lan"]["domain"] == "home.example", "dhcp opts: the record follows a domain saved on the DHCP page")
+    for bad in ("my domain", "-lan", "a..b", "x" * 70):
+        t11 = copy.deepcopy(rec); t11["lan"]["domain"] = bad
+        r11 = b.plan({"topology": t11})
+        check(not r11["ok"] and "domain name" in r11.get("error", ""), "dhcp opts: domain %r refused (%s)" % (bad, r11.get("error")))
+    check(T.kea_domain({"option-data": [dn]}, {}) == "lan" and T.kea_domain({}, {"option-data": [dn]}) == "lan"
+          and T.kea_domain({}, {}) == "", "dhcp opts: effective domain")
+    check(T.kea_dns({"option-data": [{"name": "domain-name-servers", "data": "1.1.1.1, 9.9.9.9"}]}, {}) == ["1.1.1.1", "9.9.9.9"]
+          and T.kea_dns({}, {"option-data": [{"name": "domain-name-servers", "data": "10.0.0.1"}]}) == ["10.0.0.1"]
+          and T.kea_lease({}, {"valid-lifetime": 4000}) == 4000 and T.kea_lease({"valid-lifetime": 60}, {"valid-lifetime": 4000}) == 60
+          and T.kea_lease({}, {}) is None, "dhcp opts: effective values")
+    b.close()
+
+
+def t_first_address():
+    """3.6.4: a network saved without a router address, then given one. Before, only Kea and the
+    record changed: the address never reached the port ("DHCP is not running ... the interface has
+    no IPv4 address"), and the resolver and Suricata never learned the subnet."""
+    b = Box("2nic")
+
+    def step(t, presets=None):
+        body = {"topology": t}
+        if presets:
+            body["presets"] = presets
+        r = b.plan(body)
+        for path, f in P.build(body, "", b.ctx()).files.items():
+            full = b.root + path
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            if f.get("new") is None:
+                if os.path.exists(full):
+                    os.unlink(full)
+            else:
+                with open(full, "w") as fh:
+                    fh.write(f["new"])
+        return r
+
+    def items(r):
+        return [x for g in r["changes"] for x in g["items"]]
+
+    def stanza():
+        for n in sorted(os.listdir(b.root + "/etc/netplan")):
+            e = ((T._yaml_load(b.read("/etc/netplan/" + n)) or {}).get("network") or {}).get("ethernets") or {}
+            if "eth2" in e:
+                return e["eth2"] or {}
+        return None
+
+    t = json.loads(b.read(T.CONF))
+    t["opt"].append({"name": "Work", "device": "eth2", "address": "", "dhcp": False, "ra": False})
+    r = step(t, {"opt1": "internet"})
+    check(r["ok"] and any("no router address yet" in w for w in r["warnings"]), "first address: a network without one is warned about %s" % r["warnings"])
+    check(stanza() == {"optional": True}, "first address: starting stanza %s" % stanza())
+    tx = json.loads(b.read(T.CONF))
+    tx["opt"].append({"name": "Empty", "device": "eth0", "address": "", "dhcp": True, "ra": False})
+    rx = b.plan({"topology": dict(tx, opt=[dict(tx["opt"][-1], device="eth3")] + tx["opt"][:-1])})
+    check(not rx["ok"] and "enter its router address" in rx.get("error", ""),
+          "first address: a new network with DHCP on and no address is refused (%s)" % rx.get("error"))
+    t = json.loads(b.read(T.CONF))
+    t["opt"][0].update(address="10.10.40.1/24", dhcp=True)
+    r = step(t)
+    paths = [f["path"] for f in r["files"]]
+    st = stanza() or {}
+    check(r["ok"] and st.get("addresses") == ["10.10.40.1/24"] and st.get("dhcp4") is False and st.get("optional") is True,
+          "first address: the port gets it %s (%s)" % (st, paths))
+    check(any("Work gets its router address 10.10.40.1/24 on eth2" in x for x in items(r)), "first address: change text %s" % items(r))
+    ub = "".join(b.read(T.UNBOUND_DIR + "/" + n) for n in os.listdir(b.root + T.UNBOUND_DIR) if n.endswith(".conf"))
+    check("interface: 10.10.40.1" in ub and "access-control: 10.10.40.0/24 allow" in ub, "first address: the resolver answers the new subnet")
+    check("10.10.40.0/24" in b.read(T.SURICATA_CONF), "first address: Suricata HOME_NET has the subnet")
+    kea = json.loads(b.read("/etc/kea/kea-dhcp4.conf"))["Dhcp4"]
+    check("eth2" in kea["interfaces-config"]["interfaces"] and any(x["subnet"] == "10.10.40.0/24" for x in kea["subnet4"]), "first address: Kea serves it")
+    r = b.plan({"topology": json.loads(b.read(T.CONF))})
+    check(r["ok"] and not r["files"], "first address: then nothing is left to do %s" % [f["path"] for f in r["files"]])
+    # ... and giving the address up again takes all of it back
+    t = json.loads(b.read(T.CONF))
+    t["opt"][0].update(address="", dhcp=False); t["opt"][0].pop("pool", None)
+    r = step(t)
+    st = stanza() or {}
+    check(r["ok"] and "addresses" not in st, "last address: it leaves the port %s" % st)
+    ub = "".join(b.read(T.UNBOUND_DIR + "/" + n) for n in os.listdir(b.root + T.UNBOUND_DIR) if n.endswith(".conf"))
+    check("10.10.40." not in ub and "10.10.40.0/24" not in b.read(T.SURICATA_CONF), "last address: resolver and Suricata forget the subnet")
+    check(not any(x["subnet"] == "10.10.40.0/24" for x in json.loads(b.read("/etc/kea/kea-dhcp4.conf"))["Dhcp4"]["subnet4"]), "last address: Kea stops")
+    check(any("gives up its router address 10.10.40.1/24" in x for x in items(r)), "last address: change text %s" % items(r))
+    b.close()
+    # a VLAN network the same way
+    b2 = Box("vlan")
+    t = topo(b2)
+    t["opt"].append({"name": "Cams", "vlan": 55, "parent": t["opt"][0]["parent"], "address": "", "dhcp": False, "ra": False})
+    body = {"topology": t}
+    f1 = P.build(body, "", b2.ctx()).files
+    for path, f in f1.items():
+        if f.get("new") is not None:
+            os.makedirs(os.path.dirname(b2.root + path), exist_ok=True)
+            with open(b2.root + path, "w") as fh:
+                fh.write(f["new"])
+    t = json.loads(b2.read(T.CONF))
+    t["opt"][-1].update(address="10.10.55.1/24", dhcp=True)
+    f2 = P.build({"topology": t}, "", b2.ctx()).files
+    vl = "".join(f["new"] or "" for p_, f in f2.items() if p_.startswith("/etc/netplan/"))
+    check("10.10.55.1/24" in vl, "first address: a VLAN network gets it too (%s)" % sorted(f2))
+    b2.close()
+
+
 def main():
     tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_detect_pppoe, t_pppoe, t_policy_edits, t_raw_wg,
-             t_apply_sandbox, t_vlan_tab, t_radvd_path]
+             t_apply_sandbox, t_vlan_tab, t_radvd_path, t_pool_sync, t_dhcp_opts, t_first_address]
     if "--tools" in sys.argv:
         tests.append(t_tools)
     for fn in tests:

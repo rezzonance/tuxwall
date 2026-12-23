@@ -1261,7 +1261,7 @@ def t_nat_ensure():
             calls = open(d + "/calls").read().splitlines() if os.path.exists(d + "/calls") else []
             # PPPoE (step 1): every run first lists mangle FORWARD (read-only) for stale ppp* MSS clamps
             calls = [c for c in calls if c != "-w 10 -t mangle -S FORWARD"]
-            # failover (3.7.0): every run lists nat POSTROUTING (read-only) for a backup line's
+            # failover (3.6.4): every run lists nat POSTROUTING (read-only) for a backup line's
             # stale tagged masquerade; it must stay the LAST call and change nothing here
             if calls and calls[-1] == "-w 10 -t nat -S POSTROUTING":
                 calls = calls[:-1]

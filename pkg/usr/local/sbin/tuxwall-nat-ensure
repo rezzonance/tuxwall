@@ -10,7 +10,7 @@
 #
 # The WAN interface comes from TUXWALL_WAN_IFACE (exotic setups: bonded WAN,
 # pppoe, ...), else the "wan" role in /etc/tuxwall/interfaces.json, else the
-# default route. A backup line (interfaces.json "wan_backup", 3.7.0 failover) is
+# default route. A backup line (interfaces.json "wan_backup", 3.6.4 failover) is
 # masqueraded as well, with a tagged rule of its own; a single-WAN router gets exactly
 # the one rule it always had. At boot the ISP's DHCP lease (and so the default route) can
 # arrive after this oneshot runs; if nothing else names the WAN, wait up to
@@ -83,7 +83,7 @@ drop_stale_mss() {
 drop_stale_mss
 case "$WAN" in ppp*) mss_clamp ;; esac
 
-# The backup WAN line(s) (3.7.0 failover): masqueraded too, always (the failover monitor only
+# The backup WAN line(s) (3.6.4 failover): masqueraded too, always (the failover monitor only
 # decides which line new connections use). Their rules carry the comment BK_TAG, so a line
 # that is no longer the backup (removed, apply rolled back) loses exactly its rule here.
 BK_TAG=tuxwall-wan-backup
@@ -97,6 +97,50 @@ for b in (d.get("wan_backup") if isinstance(d.get("wan_backup"), list) else []):
         print(v)' 2>/dev/null)" || BACKUPS=""
 fi
 rc=0
+
+# A line with an MTU set on Interfaces (3.6.4: wan.mtu on a DHCP / fixed-address WAN, a backup
+# line's mtu): the same clamp as on PPPoE, so sites that drop ICMP "fragmentation needed" do
+# not hang behind a line that carries less than 1500 bytes. These rules carry the comment
+# MTU_TAG; a tagged rule whose line has no MTU set any more is removed (only that exact rule).
+MTU_TAG=tuxwall-line-mtu
+MTU_DEVS=""
+if [ -r /etc/tuxwall/interfaces.json ]; then
+  MTU_DEVS="$(python3 -I -c 'import json, re
+d = json.load(open("/etc/tuxwall/interfaces.json"))
+w = d.get("wan") if isinstance(d.get("wan"), dict) else {}
+lines = [w] if w.get("mode") != "pppoe" else []
+lines += [b for b in (d.get("wan_backup") if isinstance(d.get("wan_backup"), list) else []) if isinstance(b, dict)]
+for e in lines:
+    v, m = str(e.get("device") or ""), e.get("mtu")
+    if re.match(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,14}$", v) and isinstance(m, int) and not isinstance(m, bool) and 1280 <= m <= 1500:
+        print(v)' 2>/dev/null)" || MTU_DEVS=""
+fi
+for ipt in iptables ip6tables; do
+  command -v "$ipt" >/dev/null 2>&1 || continue
+  for dev in $MTU_DEVS; do
+    "$ipt" -w 10 -t mangle -C FORWARD -o "$dev" -p tcp --tcp-flags SYN,RST SYN \
+        -m comment --comment "$MTU_TAG" -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null && continue
+    if "$ipt" -w 10 -t mangle -A FORWARD -o "$dev" -p tcp --tcp-flags SYN,RST SYN \
+        -m comment --comment "$MTU_TAG" -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null; then
+      echo "tuxwall-nat-ensure: TCP MSS clamped to the path MTU on $dev (its MTU is set; $ipt)"
+    else
+      echo "tuxwall-nat-ensure: could not clamp the TCP MSS on $dev ($ipt)" >&2
+    fi
+  done
+  "$ipt" -w 10 -t mangle -S FORWARD 2>/dev/null | while read -r line; do
+    case "$line" in
+      "-A FORWARD -o "*" -p tcp -m tcp --tcp-flags SYN,RST SYN -m comment --comment $MTU_TAG -j TCPMSS --clamp-mss-to-pmtu") ;;
+      *) continue ;;
+    esac
+    dev=${line#-A FORWARD -o }; dev=${dev%% *}
+    keep=0
+    for b in $MTU_DEVS; do [ "$b" = "$dev" ] && keep=1; done
+    [ "$keep" = 1 ] && continue
+    "$ipt" -w 10 -t mangle -D FORWARD -o "$dev" -p tcp --tcp-flags SYN,RST SYN \
+        -m comment --comment "$MTU_TAG" -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null &&
+      echo "tuxwall-nat-ensure: removed the TCP MSS clamp on $dev (no MTU set any more; $ipt)"
+  done
+done
 
 # -w: wait for the xtables lock (ufw/fail2ban/the bouncer may hold it at boot)
 # instead of failing. A failed add exits 1 with the reason on stderr (journal),

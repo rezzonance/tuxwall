@@ -9858,10 +9858,15 @@
         <td class="mono">${esc(s.router || "—")}</td>
         <td class="mono">${esc(s.dns || "—")}</td>
         <td>${s.reservations != null ? s.reservations : "—"}</td>
-        <td>${actBtn("edit", "Edit pool", `data-key="${s.key}"`, "pool-edit")}</td>
+        <td>${d.managed ? "" : actBtn("edit", "Edit pool", `data-key="${s.key}"`, "pool-edit")}</td>
       </tr>`;
       }).join("") || `<tr><td colspan="7" class="muted">No DHCP pools configured. Add one for a LAN interface.</td></tr>`;
-      els.sysPoolsNote.textContent = `${(d.subnets || []).length} pool(s)`;
+      // 3.6.4: on a setup that Interfaces manages, a network's range, DNS servers and lease time
+      // are edited in one place, Interfaces > Networks; this table is then a read-only summary.
+      // An install that still runs the old setup keeps the editor here (it has no Networks form).
+      els.sysPoolsNote.innerHTML = `${(d.subnets || []).length} pool(s)` + (d.managed
+        ? ' · read-only here: change the range, DNS servers, lease time and domain on <a href="#interfaces">Interfaces → Networks</a>' : "");
+      if (els.sysPoolAdd) els.sysPoolAdd.hidden = !!d.managed;
       els.sysPoolsBody.querySelectorAll(".pool-edit").forEach((btn) => {
         btn.addEventListener("click", () => openPoolForm(btn.dataset.key));
       });

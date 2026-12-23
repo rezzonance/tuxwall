@@ -6,7 +6,7 @@ Pure tests on fake readings (no ip command, no files outside a temp dir):
   the differences between them, which are pinned here on purpose (QUIRK):
   step 3b unifies them, and these checks then change deliberately;
 - the multi-WAN / PPPoE API on top returns the single WAN as today; with a backup
-  line (3.7.0 failover) every WAN list has it after the primary, active_line() names it
+  line (3.6.4 failover) every WAN list has it after the primary, active_line() names it
   only while the monitor's fresh, running state says "backup", wan_info() carries the
   failover block only when the monitor publishes one;
 - the parsing rules for modules with their own runner (3a-2);
@@ -571,7 +571,7 @@ def t_network_json_unsupported():
 
 
 def t_failover(tmp):
-    """3.7.0: the backup line in every WAN list; the monitor's state decides active_line()."""
+    """3.6.4: the backup line in every WAN list; the monitor's state decides active_line()."""
     setup(tmp, role="eth0", answers={ROUTE_TXT: "default via 192.0.2.1 dev eth0 proto dhcp\n"})
     check(wan.backup_wans() == [] and wan.wan_interfaces() == ["eth0"] and wan.wan_devices_all() == ["eth0"]
           and wan.wan_role("eth0") == "primary" and wan.wan_role("eth3") is None,

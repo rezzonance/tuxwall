@@ -136,7 +136,7 @@ REQUIRED = {
     "./etc/systemd/system/tuxwall-ddns.timer": "-rw-r--r--",
     "./usr/lib/networkd-dispatcher/routable.d/50-tuxwall-ddns": "-rwxr-xr-x",
     "./etc/ppp/ip-up.d/50-tuxwall": "-rwxr-xr-x",   # PPPoE WAN up: the WAN hooks with IFACE=ppp0 + SQM (3.7.0)
-    # WAN failover (3.7.0): the monitor (root helper), its unit (installed disabled), the dashboard module
+    # WAN failover (3.6.4): the monitor (root helper), its unit (installed disabled), the dashboard module
     "./usr/local/sbin/tuxwall-wanmon": "-rwxr-xr-x",
     "./etc/systemd/system/tuxwall-wanmon.service": "-rw-r--r--",
     "./var/www/html/includes/wan_failover.py": None,

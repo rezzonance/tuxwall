@@ -496,7 +496,7 @@ class Detector:
         self.ip_json = ip_json or _ip_json
         self.http = http or http_request
         self.interfaces_json = interfaces_json or INTERFACES_JSON
-        # WAN failover (3.7.0, D6): while the backup line carries the traffic, the external
+        # WAN failover (3.6.4, D6): while the backup line carries the traffic, the external
         # address check would see the backup's address - it is skipped then
         self.on_backup = on_backup or _wan.on_backup
 

@@ -2626,7 +2626,7 @@ class Engine:
             w = w.get("device") if isinstance(w, dict) else w
             if isinstance(w, str) and w:
                 wan.add(w)
-            # the backup WAN line (3.7.0 failover): its gateway (a hotspot, an LTE router) is
+            # the backup WAN line (3.6.4 failover): its gateway (a hotspot, an LTE router) is
             # no LAN device - in standby it has no default route in the main table
             for b in conf.get("wan_backup") or [] if isinstance(conf.get("wan_backup"), list) else []:
                 if isinstance(b, dict) and isinstance(b.get("device"), str) and b["device"]:

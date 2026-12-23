@@ -350,7 +350,7 @@ def t_api():
         env.nft, env.ip = "/usr/sbin/nft", "/usr/sbin/ip"
         A._devm._QUAR["env"] = env
         A._wan.primary_wan = lambda: "wan0"          # wan.py since 3.6.0 (one rule since step 3b)
-        # failover (3.7.0): wan_interfaces() adds the backup line from the settings file of the
+        # failover (3.6.4): wan_interfaces() adds the backup line from the settings file of the
         # machine running the check; this test is about a single-WAN router
         if hasattr(A._wan, "backup_wans"):
             A._wan.backup_wans = lambda: []

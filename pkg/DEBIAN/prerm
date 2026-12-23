@@ -41,7 +41,7 @@ case "$1" in
       # package; networkd's delegation and the drop-ins stay as they are
       systemctl stop tuxwall-ipv6-pd.timer tuxwall-ipv6-pd.service 2>/dev/null || true
       systemctl disable tuxwall-ipv6-pd.timer 2>/dev/null || true
-      # WAN failover (3.7.0): without the package nothing would keep the backup's routing
+      # WAN failover (3.6.4): without the package nothing would keep the backup's routing
       # sane, so removing it stops the monitor and removes its rules, tables and nft table
       # (the primary carries everything; the backup's netplan stanza stays until Interfaces
       # is used again or the owner removes it)

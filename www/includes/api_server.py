@@ -42,7 +42,7 @@ except Exception as _exc:  # the API must still start without it
     _topology = None
 import wan as _wan  # noqa: E402  WAN lookups (3.6.0 step 3a); stdlib + topology only
 try:
-    import wan_failover as _wfo  # WAN failover, dashboard side (3.7.0): reads tuxwall-wanmon's state
+    import wan_failover as _wfo  # WAN failover, dashboard side (3.6.4): reads tuxwall-wanmon's state
 except Exception as _exc:
     print("tuxwall: wan_failover module unavailable: %r" % _exc, flush=True)
     _wfo = None
@@ -4137,6 +4137,7 @@ def save_dhcp_form(body):
             pass
         raise RuntimeError("Kea rejected the config, restored backup: %s"
                            % exc)
+    _dhcp_sync_record(subnet.get("interface"), pools[0]["pool"], dns_list, lifetime, domain)
     out = get_dhcp_form()
     out["backup"] = bak
     out["warnings"] = warnings
@@ -4203,8 +4204,14 @@ def list_dhcp_subnets():
                    "is_wan": n == wan}
                   for n, nets in sorted(ifaces.items())
                   if n != "lo" and nets]
+    managed = False
+    try:
+        managed = bool(_topology is not None and _topology.has_file())
+    except Exception:
+        pass
+    # managed: Interfaces > Networks edits the same address ranges (the pane links there)
     return {"ok": True, "subnets": subnets, "interfaces": candidates,
-            "wan": wan}
+            "wan": wan, "managed": managed}
 
 
 def save_dhcp_subnet(body):
@@ -4344,10 +4351,21 @@ def save_dhcp_subnet(body):
             pass
         raise RuntimeError("Kea rejected the config, restored backup: %s"
                            % exc)
+    _dhcp_sync_record(iface, entry["pools"][0]["pool"], dns_list, lease, domain)
     out = list_dhcp_subnets()
     out["backup"] = bak
     out["warnings"] = warnings
     return out
+
+
+def _dhcp_sync_record(iface, pool, dns=None, lease=None, domain=None):
+    """What is saved on the DHCP page (range, DNS servers, lease time, domain) is what Interfaces >
+    Networks shows and re-applies."""
+    try:
+        if _topology is not None and _topology.has_file():
+            _topology.sync_dhcp(iface, pool, dns, lease, domain=domain)
+    except Exception:
+        pass
 
 
 def _unbound_read_lines():
@@ -9624,7 +9642,7 @@ def _af_section_nat():
     txt = "present" if mine else "MISSING (LAN IPv4 has no internet - see the tuxwall-connectivity skill)"
     if len(mine) > 1:
         txt += " (%d copies)" % len(mine)
-    # the backup line (3.7.0 failover) has its own tagged rule
+    # the backup line (3.6.4 failover) has its own tagged rule
     bk_want = ["-A POSTROUTING -o %s -m comment --comment tuxwall-wan-backup -j MASQUERADE" % b
                for b in _wan.backup_wans()]
     other = [r.replace("-A POSTROUTING ", "") for r in rules if r != want and r not in bk_want]

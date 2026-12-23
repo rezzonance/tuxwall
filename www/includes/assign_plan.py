@@ -36,7 +36,7 @@ UNBOUND_ROUTER = T.UNBOUND_DIR + "/router-dns.conf"
 UFW_BEFORE = ("/etc/ufw/before.rules", "/etc/ufw/before6.rules")
 KEA_LEASES = "/var/lib/kea/kea-leases4.csv"
 TAG = "tuxwall-policy:"
-# Backup WAN (3.7.0, failover phase 1). Everything the apply writes for it carries this tag or
+# Backup WAN (3.6.4, failover phase 1). Everything the apply writes for it carries this tag or
 # lives in a file of its own, so removing the backup takes exactly that away again.
 BK_TAG = "tuxwall-wan-backup"
 BK_DROPIN = "60-tuxwall-wan-backup.conf"
@@ -227,8 +227,15 @@ class Model(object):
                 self.ip_map[str(a["ip"].ip)] = str(b["ip"].ip)
                 if a["ip"].network != b["ip"].network:
                     self.ip_map[str(a["ip"].network)] = str(b["ip"].network)
+        # a kept network that gets its first router address, or gives its address up (3.6.4).
+        # ip_map only maps address -> address, so these were missed: the address never reached
+        # the port, and the resolver and Suricata never learned the subnet.
+        self.gain = [i for i in self.kept if self.old[i]["role"] not in ("wan", "vpn")
+                     and not self.old[i]["ip"] and self.nw[i]["ip"]]
+        self.lose = [i for i in self.kept if self.old[i]["role"] not in ("wan", "vpn")
+                     and self.old[i]["ip"] and not self.nw[i]["ip"]]
         self.removed_devs = {self.old[i]["device"] for i in self.removed if self.old[i].get("device")}
-        # the backup WAN line(s) (3.7.0 failover): device -> normalised entry
+        # the backup WAN line(s) (3.6.4 failover): device -> normalised entry
         self.bk_old, self.bk_new = _backups(cur), _backups(new)
         self.v6_old = self.v6_new = {}
         self.v6_lan_if = None
@@ -244,7 +251,7 @@ class Model(object):
     def backup_moved(self, dev):
         """dev's netplan stanza must be rendered again: added, removed or re-addressed backup."""
         a, b = self.bk_old.get(dev), self.bk_new.get(dev)
-        return (a is None) != (b is None) or (a is not None and any(a.get(k) != b.get(k) for k in ("mode", "address", "gateway")))
+        return (a is None) != (b is None) or (a is not None and any(a.get(k) != b.get(k) for k in ("mode", "address", "gateway", "mtu")))
 
     @property
     def wan_changed(self):
@@ -358,6 +365,10 @@ def backup_netplan(e):
     else:
         cfg["dhcp4-overrides"] = {"use-dns": False, "use-ntp": False, "use-hostname": False,
                                   "use-domains": False, "send-hostname": False}
+    if e.get("mtu"):
+        cfg["mtu"] = int(e["mtu"])
+        if e.get("mode") != "static":
+            cfg["dhcp4-overrides"]["use-mtu"] = False
     return cfg
 
 
@@ -388,8 +399,23 @@ def r_backup_networkd(ctx, m, res):
                        if want else "%s: the backup line's networkd drop-in is removed." % dev)
 
 
+def _first_last_addr(m, dev, cfg):
+    """A stanza of a kept network that gets its first router address, or gives it up."""
+    for i in m.gain:
+        if m.nw[i].get("device") == dev:
+            want = m.nw[i]["ip"].with_prefixlen
+            cfg["addresses"] = [a for a in cfg.get("addresses") or [] if str(a) != want] + [want]
+            if not m.nw[i].get("vlan"):
+                cfg["dhcp4"] = False
+    for i in m.lose:
+        if m.nw[i].get("device") == dev and isinstance(cfg.get("addresses"), list):
+            cfg["addresses"] = [a for a in cfg["addresses"] if str(a) != m.old[i]["ip"].with_prefixlen]
+            if not cfg["addresses"]:
+                del cfg["addresses"]
+
+
 def r_netplan(ctx, m, res):
-    if not (m.dev_map or m.ip_map or m.wan_changed or m.backup_changed or
+    if not (m.dev_map or m.ip_map or m.wan_changed or m.backup_changed or m.gain or m.lose or
             any(m.old[i]["role"] != "vpn" for i in m.removed) or
             any(m.nw[i]["role"] != "vpn" for i in m.added)):
         return
@@ -417,8 +443,15 @@ def r_netplan(ctx, m, res):
                     rp = {}
                 if m.backup_moved(dev):
                     rp = {}       # backup added/removed/re-addressed: its stanza is rendered below
+                    if (m.bk_old.get(dev) or {}).get("mtu") and out[dev].get("mtu") == m.bk_old[dev]["mtu"]:
+                        out[dev].pop("mtu")     # the MTU TuxWall set for the backup line (not a role key)
                 if rp:
                     roles[m.dev_map.get(dev, dev)] = rp
+            # the MTU TuxWall set on the old WAN port goes with the setting (or the port's role);
+            # _netplan_wan writes the new one. "mtu" is not a role key: it stays with the port.
+            om = wan_old.get("mtu") if wan_old.get("mode") != "pppoe" else None
+            if om and m.wan_changed and (out.get(wan_old.get("device")) or {}).get("mtu") == om:
+                out[wan_old["device"]].pop("mtu")
             for dev, rp in roles.items():
                 rp = copy.deepcopy(rp)
                 if isinstance(rp.get("addresses"), list):
@@ -435,6 +468,7 @@ def r_netplan(ctx, m, res):
                         n == os.path.basename(NETPLAN_MANAGED):
                     del out[dev]      # a removed backup port: TuxWall's own stanza goes with it
                     continue
+                _first_last_addr(m, dev, out[dev])
                 if not out[dev]:
                     out[dev] = {"optional": True}
                 out[dev] = _keep_order(out[dev], eth.get(dev))
@@ -455,6 +489,7 @@ def r_netplan(ctx, m, res):
                     cfg["id"], cfg["link"] = int(ent["vlan"]), ent.get("parent") or cfg.get("link")
                 if isinstance(cfg.get("addresses"), list):
                     cfg["addresses"] = [m.ip_map.get(str(a), a) for a in cfg["addresses"]]
+                _first_last_addr(m, nd, cfg)
                 out[nd] = cfg
                 placed.add(nd)
             net["vlans"] = out
@@ -537,10 +572,31 @@ def r_netplan(ctx, m, res):
             "a PPPoE port (%s: link only, no address of its own)" % wan_new.get("device")
             if wan_new.get("mode") == "pppoe" else
             "a DHCP client" if wan_new.get("mode") != "static" else "static %s" % wan_new.get("address")))
+    if wan_new.get("mode") != "pppoe" and (wan_new.get("mtu") or None) != (
+            (wan_old.get("mtu") or None) if wan_old.get("mode") != "pppoe" else None):
+        res.change("netplan", "WAN MTU: %s." % (
+            "%d bytes on %s (an MTU from the line's DHCP server is ignored; the TCP MSS of forwarded "
+            "connections is clamped to it)" % (wan_new["mtu"], wan_new.get("device")) if wan_new.get("mtu")
+            else "back to the port's default"))
+    for dev in sorted(set(m.bk_old) & set(m.bk_new)):
+        a, b = m.bk_old[dev].get("mtu"), m.bk_new[dev].get("mtu")
+        if a != b:
+            res.change("netplan", "Backup line %s MTU: %s." % (dev, "%d bytes" % b if b else "back to the port's default"))
     for i in m.added:
         if m.nw[i]["role"] != "vpn":
             res.change("netplan", "New network %s on %s (%s)." % (m.nw[i]["name"], m.nw[i]["device"],
                                                                  m.nw[i].get("address") or "no address"))
+            if m.nw[i]["role"] != "wan" and not m.nw[i]["ip"]:
+                if m.nw[i].get("dhcp"):
+                    res.errors.append("%s: enter its router address (for example 192.168.20.1/24). Without one "
+                                      "DHCP cannot hand out addresses on it." % m.nw[i]["name"])
+                else:
+                    res.warn("%s has no router address yet: devices on it get no address, DNS or internet "
+                             "until you set one." % m.nw[i]["name"])
+    for i in m.gain:
+        res.change("netplan", "%s gets its router address %s on %s." % (m.nw[i]["name"], m.nw[i]["ip"].with_prefixlen, m.nw[i]["device"]))
+    for i in m.lose:
+        res.change("netplan", "%s gives up its router address %s." % (m.nw[i]["name"], m.old[i]["ip"].with_prefixlen))
     for i in m.removed:
         if m.old[i]["role"] != "vpn":
             res.change("netplan", "%s (%s) is unassigned; its addresses are removed." % (m.old[i]["name"], m.old[i]["device"]))
@@ -557,6 +613,33 @@ def r_netplan(ctx, m, res):
                 else "address from its DHCP server"))
 
 
+    _mtu_actions(m, res, wan_old, wan_new)
+
+
+def _mtu_actions(m, res, wan_old, wan_new):
+    """networkd sets a port's MTU when the file names one, but does not put it back when the
+    line goes (lab, 2026-12-22: a cleared MTU stayed on the port until a reboot). So every
+    line whose MTU setting changes gets it set here too: the new value, or Ethernet's 1500
+    when it is cleared; the undo (a rollback) does the same with the old one. It runs in the
+    NAT step, after "netplan apply": networkd puts back the MTU it found when it first saw
+    the port, which is the old setting if networkd was restarted since (seen in the lab)."""
+    def lines(w, bks):
+        out = {}
+        if w.get("mode") != "pppoe" and w.get("device") and w.get("mtu"):
+            out[w["device"]] = int(w["mtu"])
+        for dev, e in bks.items():
+            if e.get("mtu"):
+                out[dev] = int(e["mtu"])
+        return out
+    old, new = lines(wan_old, m.bk_old), lines(wan_new, m.bk_new)
+    for dev in sorted(set(old) | set(new)):
+        if old.get(dev) != new.get(dev):
+            res.extra_actions.append({"step": "nat",
+                                      "cmd": ["ip", "link", "set", "dev", dev, "mtu", str(new.get(dev) or 1500)],
+                                      "undo": ["ip", "link", "set", "dev", dev, "mtu", str(old.get(dev) or 1500)]})
+            res.steps.add("nat")
+
+
 PPPOE_PORT = {"dhcp4": False, "dhcp6": False, "accept-ra": False, "link-local": []}
 
 
@@ -566,6 +649,8 @@ def _netplan_wan(cfg, old, new):
         for k in ("addresses", "routes", "nameservers", "dhcp4-overrides", "dhcp6-overrides", "gateway4", "gateway6"):
             cfg.pop(k, None)
         cfg.update(copy.deepcopy(PPPOE_PORT))
+        if old.get("mode") != "pppoe" and old.get("mtu") and cfg.get("mtu") == old["mtu"]:
+            cfg.pop("mtu")        # the line MTU TuxWall set on the port; the PPPoE MTU is pppd's
         return
     if old.get("mode") == "pppoe":
         # back from PPPoE: the port's link-only keys go (netplan's defaults return)
@@ -595,6 +680,31 @@ def _netplan_wan(cfg, old, new):
             cfg["routes"] = routes
         else:
             cfg.pop("routes", None)
+    # the line's MTU (3.6.4): set = the port's MTU, and a DHCP-supplied MTU is ignored. Cleared =
+    # only what TuxWall wrote goes (an "mtu" somebody put in the netplan file by hand stays).
+    old_mtu = old.get("mtu") if old.get("mode") != "pppoe" else None
+    ov = dict(cfg["dhcp4-overrides"]) if isinstance(cfg.get("dhcp4-overrides"), dict) else {}
+    if new.get("mtu"):
+        cfg["mtu"] = int(new["mtu"])
+    elif old_mtu and cfg.get("mtu") == old_mtu:
+        cfg.pop("mtu")
+    # networkd wants use-mtu the same for DHCPv4 and DHCPv6 (netplan refuses the file otherwise:
+    # lab, 2026-12-22), so a line that runs DHCPv6 gets it in dhcp6-overrides too
+    ov6 = dict(cfg["dhcp6-overrides"]) if isinstance(cfg.get("dhcp6-overrides"), dict) else {}
+    if new.get("mtu") and new.get("mode") != "static":
+        ov["use-mtu"] = False
+        if cfg.get("dhcp6"):
+            ov6["use-mtu"] = False
+    elif old_mtu:
+        if ov.get("use-mtu") is False:
+            ov.pop("use-mtu")
+        if ov6.get("use-mtu") is False:
+            ov6.pop("use-mtu")
+    for key, val in (("dhcp4-overrides", ov), ("dhcp6-overrides", ov6)):
+        if val:
+            cfg[key] = val
+        elif key in cfg and old_mtu:
+            cfg.pop(key)
 
 
 # ---------------------------------------------------------------- ipv6 (DHCPv6-PD)
@@ -866,6 +976,7 @@ def r_kea(ctx, m, res):
                 if od.get("name") in ("routers", "domain-name-servers") and o["ip"]:
                     vals = [v.strip() for v in str(od.get("data", "")).split(",")]
                     od["data"] = ", ".join(str(n["ip"].ip) if v == str(o["ip"].ip) else v for v in vals)
+            _dhcp_opts(s, d4, n, res, False)
             if o["device"] != nd:
                 res.change("kea", "DHCP for %s now listens on %s." % (n["name"], nd))
         else:
@@ -877,6 +988,7 @@ def r_kea(ctx, m, res):
                                          {"name": "domain-name-servers", "data": gw}]})
             res.change("kea", "DHCP starts on %s: subnet %s (id %d), pool %s." % (
                 n["name"], n["ip"].network, sid, n.get("pool") or default_pool(n["ip"])))
+            _dhcp_opts(subs[-1], d4, n, res, True)
         if o["device"] in [x.split("/")[0] for x in ifaces]:
             if o["device"] != nd:
                 if_map[o["device"]] = nd
@@ -895,6 +1007,7 @@ def r_kea(ctx, m, res):
                                      {"name": "domain-name-servers", "data": gw}]})
         if_add.append(n["device"])
         res.change("kea", "DHCP on new network %s: subnet %s (id %d), pool %s." % (n["name"], n["ip"].network, sid, pool))
+        _dhcp_opts(subs[-1], d4, n, res, True)
     backups = getattr(m, "bk_new", None) or {}
     for dev in backups:           # a backup WAN port is never served (a stale entry would be)
         if dev in [x.split("/")[0] for x in ifaces] and if_map.get(dev, dev):
@@ -921,6 +1034,65 @@ def r_kea(ctx, m, res):
         if T.kea_conf.body_has_comments(text):
             res.warn("%s is rewritten from its parsed form: comments inside the JSON are not kept "
                      "(the header comment and the snapshot are)." % T.KEA_CONF)
+
+
+def lease_text(sec):
+    for n, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if sec >= n and sec % n == 0:
+            return "%d %s%s" % (sec // n, unit, "" if sec == n else "s")
+    return "%d seconds" % sec
+
+
+def _dhcp_opts(s, d4, n, res, fresh):
+    """DNS servers and lease time of a network's Kea subnet, from its record (3.6.4). A key the
+    record does not have leaves Kea as it is. Written on the subnet, so the global values and
+    the other networks are untouched; nothing is written when Kea already hands out the value."""
+    if "dns" in n:
+        gw = str(n["ip"].ip)
+        want = list(n["dns"]) or [gw]
+        if T.kea_dns(s, d4) != want:
+            od = s.setdefault("option-data", [])
+            for x in od:
+                if x.get("name") == "domain-name-servers":
+                    x["data"] = ", ".join(want)
+                    break
+            else:
+                od.append({"name": "domain-name-servers", "data": ", ".join(want)})
+            if not fresh or want != [gw]:
+                res.change("kea", "DNS servers handed out on %s: %s." % (
+                    n["name"], "this router (%s)" % gw if want == [gw] else ", ".join(want)))
+            if gw not in want:
+                res.warn("%s: its devices are sent to %s for DNS, not to this router, so the DNS filter "
+                         "and local names do not apply to them." % (n["name"], ", ".join(want)))
+    if isinstance(n.get("domain"), str) and T.kea_domain(s, d4) != n["domain"]:
+        was, dom, od, seen = T.kea_domain(s, d4), n["domain"], [], False
+        for x in s.get("option-data") or []:
+            # the installer writes a search domain equal to the domain name: the two move together
+            mine = x.get("name") == "domain-name" or (
+                x.get("name") == "domain-search" and was and str(x.get("data", "")).strip() == was)
+            if not mine:
+                od.append(x)
+            elif dom:
+                od.append(dict(x, data=dom))
+            seen = seen or x.get("name") == "domain-name"
+        if dom and not seen:
+            od.append({"name": "domain-name", "data": dom})
+        if od != (s.get("option-data") or []):
+            s["option-data"] = od
+            res.change("kea", "Domain name handed out on %s: %s." % (n["name"], dom or "none"))
+    lt = n.get("lease")
+    if lt and T.kea_lease(s, d4) != lt:
+        s["valid-lifetime"] = lt
+        res.change("kea", "DHCP lease time on %s: %s." % (n["name"], lease_text(lt)))
+        for k, bad in (("min-valid-lifetime", lambda v: v > lt), ("max-valid-lifetime", lambda v: v < lt)):
+            for scope in (s, d4):
+                v = scope.get(k)
+                if isinstance(v, int) and bad(v):
+                    res.errors.append("%s: the lease time %s is outside the %s of %d seconds set in %s."
+                                      % (n["name"], lease_text(lt), k, v, T.KEA_CONF))
+                    break
+                if v is not None:
+                    break
 
 
 def _pool_ok(pool, ipi):
@@ -990,7 +1162,7 @@ def r_radvd(ctx, m, res):
 def r_unbound(ctx, m, res):
     files = [n for n in ctx.listdir(T.UNBOUND_DIR) if n.endswith(".conf")]
     gone_ips, gone_nets = set(), set()
-    for i in m.removed:
+    for i in m.removed + m.lose:
         o = m.old[i]
         if o["role"] != "vpn" and o["ip"]:
             gone_ips.add(str(o["ip"].ip)); gone_nets.add(str(o["ip"].network))
@@ -1010,7 +1182,7 @@ def r_unbound(ctx, m, res):
         if new != text:
             res.file("unbound", path, text, new)
     adds_if, adds_acl = [], []
-    for i in m.added:
+    for i in m.added + m.gain:
         e = m.nw[i]
         if e["role"] in ("wan", "vpn") or not e["ip"]:
             continue
@@ -1033,10 +1205,10 @@ def r_unbound(ctx, m, res):
         for a in reversed(adds_acl):
             lines.insert(k + 1 if k >= 0 else len(lines), "    access-control: %s allow\n" % a)
         res.file("unbound", path, cur or None, "".join(lines))
-    for i in m.added:
+    for i in m.added + m.gain:
         if m.nw[i]["role"] not in ("wan", "vpn") and m.nw[i]["ip"]:
             res.change("unbound", "DNS answers %s on %s." % (m.nw[i]["ip"].network, m.nw[i]["ip"].ip))
-    for i in m.removed:
+    for i in m.removed + m.lose:
         if m.old[i]["role"] not in ("wan", "vpn") and m.old[i]["ip"]:
             res.change("unbound", "DNS stops listening/answering for %s." % m.old[i]["ip"].network)
     if any(":" not in k and "/" not in k for k in m.ip_map) and any(p.startswith(T.UNBOUND_DIR) for p in res.files):
@@ -1464,6 +1636,9 @@ def r_nat(ctx, m, res):
     if m.changed("wan", "device") or m.dev_map or m.ip_map or m.added or m.removed:
         res.change("nat", "tuxwall-nat re-runs and masquerades out of the WAN (%s)." % (m.nw.get("wan") or {}).get("device"))
         res.steps.add("nat")
+    if m.changed("wan", "mtu", "mode") and "nat" not in res.steps:
+        res.change("nat", "tuxwall-nat re-runs (the TCP MSS clamp follows the line's MTU setting).")
+        res.steps.add("nat")
     if m.backup_changed:
         devs = sorted(m.bk_new)
         res.change("nat", ("tuxwall-nat masquerades out of the backup line too (%s, its rule tagged %s)." % (", ".join(devs), BK_TAG))
@@ -1547,8 +1722,8 @@ def avahi_deny(text, drop, add):
 
 
 def r_suricata(ctx, m, res):
-    gone = {str(m.old[i]["ip"].network) for i in m.removed if m.old[i]["ip"]}
-    add = [str(m.nw[i]["ip"].network) for i in m.added if m.nw[i]["ip"] and m.nw[i]["role"] != "wan"]
+    gone = {str(m.old[i]["ip"].network) for i in m.removed + m.lose if m.old[i]["ip"]}
+    add = [str(m.nw[i]["ip"].network) for i in m.added + m.gain if m.nw[i]["ip"] and m.nw[i]["role"] != "wan"]
 
     def fn(t):
         def home(x):
@@ -2023,6 +2198,30 @@ def _norm_topology(cur, want):
     for e in [t["lan"]] + t["opt"]:
         if e.get("pool") in ("", None):
             e.pop("pool", None)
+        # DNS servers and lease time handed to the network's devices (3.6.4). "dns": [] = this
+        # router; no "dns" / no "lease" = whatever Kea has stays.
+        if not e.get("dhcp"):
+            e.pop("dns", None); e.pop("lease", None); e.pop("domain", None)
+        if e.get("domain") is None:
+            e.pop("domain", None)                # "" = no domain name is handed out
+        elif isinstance(e["domain"], str):
+            e["domain"] = e["domain"].strip().strip(".")
+        if isinstance(e.get("dns"), str):
+            e["dns"] = e["dns"].replace(",", " ").split()
+        elif e.get("dns") is None:
+            e.pop("dns", None)
+        if isinstance(e.get("dns"), list):
+            try:
+                own = str(ipaddress.ip_interface(e.get("address")).ip)
+            except ValueError:
+                own = ""
+            e["dns"] = [str(d).strip() for d in e["dns"]]
+            if e["dns"] == [own]:
+                e["dns"] = []
+        if e.get("lease") in ("", None):
+            e.pop("lease", None)
+        elif isinstance(e["lease"], str) and e["lease"].strip().isdigit():
+            e["lease"] = int(e["lease"].strip())
     # IPv6 (3.5.3): an editor that does not send "ipv6" keeps the recorded setting;
     # an explicit mode decides radvd ("ra") too
     cur_by = {"lan": cur.get("lan") or {}}
@@ -2079,8 +2278,24 @@ def _norm_wan(w, cw):
         for k in ("address", "gateway"):
             w.pop(k, None)
     else:
-        for k in ("port", "user", "mtu"):
+        for k in ("port", "user"):
             w.pop(k, None)
+        if cw.get("mode") == "pppoe" and w.get("mtu") == cw.get("mtu"):
+            w.pop("mtu", None)    # the PPPoE MTU left in the record sent back: not this line's
+        _norm_mtu(w)
+
+
+def _norm_mtu(e):
+    """An Ethernet line's optional MTU: '' / None = not set; digits typed in a form = a number."""
+    v = e.get("mtu")
+    if isinstance(v, str):
+        v = v.strip()
+        if v.isdigit():
+            v = int(v)
+    if v in (None, ""):
+        e.pop("mtu", None)
+    else:
+        e["mtu"] = v
 
 
 def _phys(t):
@@ -2173,9 +2388,10 @@ def r_failover(ctx, m, res):
         e = list(m.bk_new.values())[0]
         st = T.failover_settings(e)
         res.change("failover", "tuxwall-wanmon starts: it checks both lines every 2 s and moves new connections to %s "
-                   "after %d s without internet on the main line, back after %d s of a healthy main line. "
+                   "after %d s without internet on the main line (or %d %% packet loss over 30 s), back after "
+                   "%d s of a healthy main line. "
                    "The main routing table is never edited; if the monitor stops, the main line carries everything."
-                   % (e["device"], st["down_after_s"], st["up_after_s"]))
+                   % (e["device"], st["down_after_s"], st["loss_down_pct"], st["up_after_s"]))
         res.change("failover", "Policy routing (rules 990-1210, tables 201/202/206), the nft table inet tuxwall_wan "
                    "(connection marks) and loose rp_filter on both lines appear while a backup line is set.")
         res.warn("While on the backup line: no port forwards, WireGuard or honeypot from the internet, IPv6 to the "
@@ -2254,10 +2470,11 @@ def _norm_backups(want, cur):
         if e.get("mode") != "static":
             e.pop("address", None)
             e.pop("gateway", None)
+        _norm_mtu(e)
         f = e.get("failover")
         if isinstance(f, dict):
             f = {k: v for k, v in f.items() if v not in (None, "")}
-            for k in ("down_after_s", "up_after_s"):
+            for k in T.FAILOVER_LIMITS:
                 if isinstance(f.get(k), str) and f[k].strip().isdigit():
                     f[k] = int(f[k])
             for k, dv in T.FAILOVER_DEFAULTS.items():

@@ -92,7 +92,7 @@ class Env:
         wan = data.get("wan") if isinstance(data, dict) else None
         if isinstance(wan, dict) and wan.get("device"):
             out.add(str(wan["device"]))
-        # the backup WAN line(s) (3.7.0 failover): never served either
+        # the backup WAN line(s) (3.6.4 failover): never served either
         bk = data.get("wan_backup") if isinstance(data, dict) else None
         for b in bk if isinstance(bk, list) else []:
             if isinstance(b, dict) and b.get("device"):

@@ -1,5 +1,5 @@
 [Unit]
-# WAN failover (3.7.0, phase 1). Installed DISABLED: the package never enables it (a router
+# WAN failover (3.6.4, phase 1). Installed DISABLED: the package never enables it (a router
 # without a backup WAN must stay byte-for-byte single-WAN). Interfaces > Apply enables it when
 # a backup line is assigned and disables it again when the backup is removed.
 Description=TuxWall WAN failover monitor (backup line health, policy routing)

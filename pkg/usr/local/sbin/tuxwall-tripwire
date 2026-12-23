@@ -592,7 +592,7 @@ def wan_ifaces():
     rec = rec if isinstance(rec, dict) else {}
     role = rec.get("wan")
     add(role.get("device") if isinstance(role, dict) else "")
-    # the backup WAN line(s) (3.7.0 failover): contained like the primary - a tripped device
+    # the backup WAN line(s) (3.6.4 failover): contained like the primary - a tripped device
     # must not reach the internet over the backup either
     for b in rec.get("wan_backup") or [] if isinstance(rec.get("wan_backup"), list) else []:
         add(b.get("device") if isinstance(b, dict) else "")

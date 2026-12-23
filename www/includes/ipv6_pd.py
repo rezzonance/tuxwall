@@ -680,10 +680,43 @@ def reload_unbound(runner=None):
     unbound-control reload (synchronous) when remote control works, else
     systemctl reload-or-restart. -> (rc, output)."""
     runner = runner or _run
-    rc, out = runner(["unbound-control", "reload"])
-    if rc == 0:
-        return rc, out
+    # reload_keep_cache first (3.6.4): an access-list change does not need an empty cache, and a
+    # reload right after the main line dropped (its prefix went with it) emptied the cache just as
+    # the house moved to a slow backup line - names stopped resolving while ping still worked
+    for verb in ("reload_keep_cache", "reload"):
+        rc, out = runner(["unbound-control", verb])
+        if rc == 0:
+            return rc, out
     return runner(["systemctl", "reload-or-restart", "unbound"])
+
+
+def _inc_nets(text):
+    out = []
+    for m in re.finditer(r"^\s*access-control:\s*(\S+)\s+allow\s*$", text or "", re.M):
+        try:
+            out.append(ipaddress.ip_network(m.group(1), strict=False))
+        except ValueError:
+            pass
+    return out
+
+
+def hold_include(rec, st, cur, want, root=""):
+    """True when the include should stay as it is: the delegation is gone for now (main line
+    down, a lease gap, a failover) while a network still wants a delegated prefix, and the new
+    text would only take entries away. The same prefix usually comes back, and then nothing
+    has to be reloaded at all; a different one replaces the file as before."""
+    if cur is None or st.get("delegated"):
+        return False
+    try:
+        if not any(e["mode"] == "pd" for e in effective(rec, root).values()):
+            return False
+    except Exception:
+        return False
+    have = _inc_nets(cur)
+    for n in _inc_nets(want):
+        if not any(n.version == h.version and (n == h or n.subnet_of(h)) for h in have):
+            return False
+    return True
 
 
 def load_record(root=""):
@@ -710,7 +743,9 @@ def sync(root="", live=None, runner=None, write_state=True):
         path = _p(root, UNBOUND_INC)
         cur = _read(path)
         want = render_unbound(rec, st, root)
-        if want != cur and (want is not None or cur is not None):
+        if want != cur and hold_include(rec, st, cur, want, root):
+            msg = "no delegated prefix right now: resolver access list kept until one arrives"
+        elif want != cur and (want is not None or cur is not None):
             if want is None:
                 os.unlink(path)
             else:

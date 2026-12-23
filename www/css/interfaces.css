@@ -343,7 +343,7 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-net-access > .if-fv { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; flex: 1; min-width: 0; }
 .if-net-access .if-vl-pcs { margin-top: 0; }
 
-/* backup internet line (WAN failover, 3.7.0): green = healthy, amber = warning, red = down */
+/* backup internet line (WAN failover, 3.6.4): green = healthy, amber = warning, red = down */
 .if-net-wanb { --if-c: color-mix(in srgb, var(--if-wan) 60%, var(--muted)); }
 .if-fo-st { font-weight: 600; }
 .if-fo-st.is-ok { color: var(--green); }
@@ -352,7 +352,7 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-fo-st.is-muted { color: var(--muted); font-weight: 500; }
 .if-fv .if-fo-st + .if-sub { display: block; margin-top: 1px; }
 .if-fo-note { grid-column: 1 / -1; margin-top: 4px; }
-.if-fo-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 11em)); gap: 10px 20px; align-items: start; }
+.if-fo-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(9em, 11em)); gap: 10px 20px; align-items: start; }
 
 /* --- confirm / roll back countdown: a fixed amber panel at the bottom of the window -------------
    (the old in-flow strip at the top of the page was overlooked on the first live failover test) */
@@ -384,3 +384,12 @@ html[data-theme-style]:not([data-theme-style=""]) .ni-interfaces { --ni-color: v
 .if-pending[hidden] { display: none !important; }
 /* the one obvious button: the shared button system in its warning tone, shown filled (its hover look) at rest */
 html:not(#_tw#_x) .if-pending.is-live #if-confirm { --bc: var(--amber, #d29922); --b-bg: var(--b-bg-h); --b-bd: var(--b-bd-h); --b-sh: var(--b-sh-h); color: #14161b !important; }
+
+/* DHCP range as two fields (3.6.4) */
+.if-pool { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin: 6px 0 4px; }
+.if-pool-f { display: grid; gap: 3px; flex: 1 1 9.5em; max-width: 13em; min-width: 0; }
+.if-pool-f > span { color: var(--muted); font-size: .74rem; font-weight: 500; }
+.if-form > .if-dhcp-pair { grid-template-columns: minmax(0, 1.4fr) 10em minmax(0, 1fr); }
+@media (max-width: 720px) { .if-form > .if-dhcp-pair { grid-template-columns: 1fr; } }
+.if-pool-n { flex: 0 0 auto; padding-bottom: .5em; color: var(--muted); font-size: .78rem; white-space: nowrap; }
+#if-wz-lmtu { max-width: 9em; }

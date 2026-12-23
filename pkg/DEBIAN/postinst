@@ -878,7 +878,7 @@ unbound_apply() {           # -> one status line, never fails
 # Without a LAN interface: only RFC1918/ULA sources (never the internet),
 # with a warning. Upgrades leave the rules alone. tools/pkg_scripts_check.py
 # runs these.
-# The backup WAN line(s) of the interfaces.json record (3.7.0 failover, "wan_backup"): a WAN
+# The backup WAN line(s) of the interfaces.json record (3.6.4 failover, "wan_backup"): a WAN
 # for mDNS/avahi like the primary. Nothing on a single-WAN router. tools/wan_failover_check.py
 # runs this.
 tw_wan_backup_devs() {      # tw_wan_backup_devs [ROLES_JSON] -> one device per line
@@ -1557,7 +1557,7 @@ EOF
     WAN_IF="$(tw_wan_dev)"
     while read -r _if _ip; do
       [[ -n "$LAN_IF" || "$_if" == "$WAN_IF" || "$_if" == "wg0" ]] && continue
-      # a backup WAN line (3.7.0 failover) with a private DHCP address is never the LAN
+      # a backup WAN line (3.6.4 failover) with a private DHCP address is never the LAN
       tw_wan_backup_devs | grep -qxF -- "$_if" && continue
       case "$_ip" in
         192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) LAN_IF="$_if"; LAN_IP="$_ip" ;;
@@ -1711,7 +1711,7 @@ RADVD
     LAN_IF_D=""; WAN_IF_D="$WAN_IF"
     while read -r _if _ip; do
       [[ -n "$LAN_IF_D" || "$_if" == "$WAN_IF_D" || "$_if" == "wg0" ]] && continue
-      tw_wan_backup_devs | grep -qxF -- "$_if" && continue    # the backup WAN line is no LAN (3.7.0)
+      tw_wan_backup_devs | grep -qxF -- "$_if" && continue    # the backup WAN line is no LAN (3.6.4)
       case "$_ip" in
         192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) LAN_IF_D="$_if" ;;
       esac
@@ -1853,7 +1853,7 @@ EOF
         *) ip addr show "$iface" 2>/dev/null | grep -q 'inet 192\.168\.\|inet 10\.\|inet 172\.\(1[6-9]\|2[0-9]\|3[01]\)\.' || continue ;;
       esac
       tw_wan_devs | grep -xF -- "$iface" >/dev/null && continue
-      # the backup WAN line (3.7.0 failover) is a WAN too, whatever its address range
+      # the backup WAN line (3.6.4 failover) is a WAN too, whatever its address range
       tw_wan_backup_devs | grep -xF -- "$iface" >/dev/null && continue
       ufw status 2>/dev/null | grep -q "5353.* on ${iface}" || \
         ufw allow in on "$iface" to any port 5353 proto udp comment 'mDNS reflector' >/dev/null 2>&1 || true
@@ -1878,7 +1878,7 @@ EOF
     [[ -f /etc/avahi/avahi-daemon.conf ]] || ui_skip "avahi-daemon.conf not found"
     if [[ -f /etc/avahi/avahi-daemon.conf ]]; then
       WAN_IF="$(tw_wan_dev)"
-      # + the backup WAN line(s) (3.7.0 failover; nothing on a single-WAN router)
+      # + the backup WAN line(s) (3.6.4 failover; nothing on a single-WAN router)
       for _bk in $(tw_wan_backup_devs); do
         case ",${WAN_IF}," in *",${_bk},"*) ;; *) WAN_IF="${WAN_IF:+$WAN_IF,}$_bk" ;; esac
       done
@@ -2046,7 +2046,7 @@ PY
     # Dynamic DNS (3.5.3): every 5 min; a no-op without entries (nothing is
     # looked up or sent until one is added under DNS > Dynamic DNS)
     systemctl enable --now tuxwall-ddns.timer >/dev/null 2>&1 || true
-    # WAN failover monitor (3.7.0): NEVER enabled here - only Interfaces > Apply enables it, when a
+    # WAN failover monitor (3.6.4): NEVER enabled here - only Interfaces > Apply enables it, when a
     # backup line is assigned. Where it already runs, it restarts with the new code (its stop
     # drops to the primary line for a moment; it starts on the primary again).
     if systemctl is-enabled --quiet tuxwall-wanmon.service 2>/dev/null; then

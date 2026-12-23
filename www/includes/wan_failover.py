@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WAN failover, the dashboard side (3.7.0, phase 1).
+"""WAN failover, the dashboard side (3.6.4, phase 1).
 
 The monitor itself is pkg/usr/local/sbin/tuxwall-wanmon (root, CAP_NET_ADMIN/CAP_NET_RAW,
 installed disabled; Interfaces > Apply enables it when a backup line is assigned). This

@@ -135,7 +135,7 @@ def t_nat_ensure(tmp):
         p = subprocess.run(["sh", script], env=env, capture_output=True, text=True, timeout=30)
         calls = open(os.path.join(d, "calls")).read().splitlines() if os.path.exists(os.path.join(d, "calls")) else []
         if want:
-            # failover (3.7.0): the read-only sweep for a stale backup masquerade comes last
+            # failover (3.6.4): the read-only sweep for a stale backup masquerade comes last
             check(calls and calls[-1] == "iptables -w 10 -t nat -S POSTROUTING",
                   "nat-ensure %s: the backup sweep only lists POSTROUTING (%r)" % (name, calls[-1:]))
             calls = calls[:-1]
@@ -155,6 +155,44 @@ def t_nat_ensure(tmp):
         else:
             check(p.returncode == 1 and not calls and "no WAN interface" in p.stderr,
                   "nat-ensure without a default route: no rule, exit 1 as before (%r)" % p.stderr.strip())
+    # a line with an MTU set (3.6.4): clamped too, its rule tagged; a tagged rule of a line
+    # without an MTU any more is removed; nothing else in FORWARD is touched
+    d = os.path.join(tmp, "nat-mtu")
+    os.makedirs(d)
+    env = fake_ip(d, FIXTURES[0][1])
+    wan_dev = FIXTURES[0][2]
+    rec = os.path.join(d, "interfaces.json")
+    with open(rec, "w") as f:
+        json.dump({"wan": {"device": wan_dev, "mode": "dhcp", "mtu": 1400},
+                   "wan_backup": [{"device": "bk0", "mode": "dhcp", "mtu": 1428}, {"device": "bk1", "mode": "dhcp"},
+                                  {"device": "bk2", "mode": "dhcp", "mtu": 99999}]}, f)
+    tagged = "-p tcp -m tcp --tcp-flags SYN,RST SYN -m comment --comment tuxwall-line-mtu -j TCPMSS --clamp-mss-to-pmtu"
+    for ipt in ("iptables", "ip6tables"):
+        with open(os.path.join(d, "fbin", ipt), "w") as f:
+            f.write('#!/bin/sh\necho "%s $*" >> "%s/calls"\ncase " $* " in *" -C "*) exit 1 ;;\n'
+                    '  *" -S FORWARD "*) echo "-P FORWARD ACCEPT"\n'
+                    '    echo "-A FORWARD -o old9 %s"\n'
+                    '    echo "-A FORWARD -o bk0 %s"\n'
+                    '    echo "-A FORWARD -o old9 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu"\n'
+                    '    echo "-A FORWARD -o old9 -j ACCEPT" ;;\nesac\nexit 0\n' % (ipt, d, tagged, tagged))
+        os.chmod(os.path.join(d, "fbin", ipt), 0o755)
+    script = os.path.join(d, "nat-ensure")
+    with open(script, "w") as f:
+        f.write(src.replace("export PATH=/usr/sbin:/usr/bin:/sbin:/bin", "export PATH=%s/fbin:/usr/sbin:/usr/bin:/sbin:/bin" % d)
+                .replace("/etc/tuxwall/interfaces.json", rec))
+    env.pop("TUXWALL_WAN_IFACE", None)
+    env["TUXWALL_NAT_WAIT"] = "0"
+    p = subprocess.run(["sh", script], env=env, capture_output=True, text=True, timeout=30)
+    calls = open(os.path.join(d, "calls")).read().splitlines()
+    adds = sorted(c for c in calls if "TCPMSS" in c and " -A " in c)
+    opts = "-p tcp --tcp-flags SYN,RST SYN -m comment --comment tuxwall-line-mtu -j TCPMSS --clamp-mss-to-pmtu"
+    want = sorted("%s -w 10 -t mangle -A FORWARD -o %s %s" % (i, dv, opts) for i in ("iptables", "ip6tables") for dv in (wan_dev, "bk0"))
+    check(p.returncode == 0 and adds == want, "nat-ensure, MTU set: the WAN and the backup with an MTU are clamped, tagged (%r)" % adds)
+    dels = sorted(c for c in calls if " -D " in c)
+    check(dels == sorted("%s -w 10 -t mangle -D FORWARD -o old9 %s" % (i, opts) for i in ("iptables", "ip6tables")),
+          "nat-ensure, MTU set: only the tagged rule of a line without an MTU is removed (%r)" % dels)
+    check("TCP MSS clamped to the path MTU on bk0" in p.stdout, "nat-ensure says what it clamped")
+
     d = os.path.join(tmp, "nat-nolib")
     os.makedirs(d)
     env = fake_ip(d, FIXTURES[0][1])
@@ -174,7 +212,7 @@ def t_nat_ensure(tmp):
 
 
 def t_nat_backup(tmp):
-    """3.7.0 failover: the backup line gets its own tagged masquerade; a tagged rule of a line
+    """3.6.4 failover: the backup line gets its own tagged masquerade; a tagged rule of a line
     that is no longer the backup is removed (only that rule); a single-WAN record adds none."""
     src = open(os.path.join(ROOT, "pkg", "usr", "local", "sbin", "tuxwall-nat-ensure")).read()
     for name, rec, want_add, want_del in (

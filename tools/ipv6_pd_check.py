@@ -396,7 +396,8 @@ def t_unbound_helper():
     st, msg = V.sync(b.root, live(PFX60), run)
     inc = b.read(V.UNBOUND_INC)
     check("access-control: %s allow" % PFX60 in inc and run.calls == [
-        "unbound-checkconf %s/etc/unbound/unbound.conf" % b.root, "unbound-control reload"], "sync writes %s" % run.calls)
+        "unbound-checkconf %s/etc/unbound/unbound.conf" % b.root, "unbound-control reload_keep_cache"],
+          "sync writes, reload keeps the cache %s" % run.calls)
     s = json.loads(b.read(V.STATE_FILE))
     check(s["managed"] == "tuxwall" and s["delegated"][0]["prefix"] == PFX60 and V.read_state(b.root), "state file")
     run = C.Runner()
@@ -406,28 +407,42 @@ def t_unbound_helper():
     run = C.Runner()
     V.sync(b.root, live("2001:db8:0:40::/60"), run)
     check("2001:db8:0:40::/60" in b.read(V.UNBOUND_INC) and PFX60 not in b.read(V.UNBOUND_INC)
-          and "unbound-control reload" in run.calls, "prefix change")
-    # a lease gap (no delegation reported, the LAN still has its /64): the /64 stays allowed
+          and "unbound-control reload_keep_cache" in run.calls, "prefix change")
+    # a lease gap / the main line down / a failover (no delegation reported): the include is
+    # kept as it is and nothing is reloaded (3.6.4; before, it shrank to the LAN /64 with a
+    # reload that emptied the resolver cache, and grew back with a second one). The /60 it
+    # keeps covers the /64 the LAN still has.
+    before = b.read(V.UNBOUND_INC)
     run = C.Runner()
-    V.sync(b.root, live(None, {"eth1": ["2001:db8:0:40::1/64", "fd00:10::1/64"]}), run)
-    inc = b.read(V.UNBOUND_INC)
-    check("access-control: 2001:db8:0:40::/64 allow" in inc, "lease gap keeps the LAN /64: %s" % inc)
-    # unbound-control unavailable -> systemctl reload-or-restart
-    run = C.Runner(fail_on="unbound-control")
+    st, msg = V.sync(b.root, live(None, {"eth1": ["2001:db8:0:40::1/64", "fd00:10::1/64"]}), run)
+    check(b.read(V.UNBOUND_INC) == before and not run.calls and "kept" in msg,
+          "delegation gone: include kept, no reload (%s, %s)" % (run.calls, msg))
+    run = C.Runner()
+    st, msg = V.sync(b.root, live(None), run)
+    check(b.read(V.UNBOUND_INC) == before and not run.calls, "delegation and addresses gone: still kept (%s)" % run.calls)
+    # the same prefix comes back: nothing to do at all
+    run = C.Runner()
     V.sync(b.root, live("2001:db8:0:40::/60"), run)
-    check(run.calls[-2:] == ["unbound-control reload", "systemctl reload-or-restart unbound"], "reload fallback %s" % run.calls)
+    check(b.read(V.UNBOUND_INC) == before and not run.calls, "the same prefix returns: no reload (%s)" % run.calls)
+    # unbound-control unavailable -> plain reload, then systemctl reload-or-restart
+    run = C.Runner(fail_on="unbound-control")
+    V.sync(b.root, live("2001:db8:0:60::/60"), run)
+    check(run.calls[-3:] == ["unbound-control reload_keep_cache", "unbound-control reload",
+                             "systemctl reload-or-restart unbound"], "reload fallback %s" % run.calls)
+    check("2001:db8:0:60::/60" in b.read(V.UNBOUND_INC) and "2001:db8:0:40::/60" not in b.read(V.UNBOUND_INC),
+          "a different prefix replaces the kept one")
     # checkconf fails -> previous file kept, no reload
     before = b.read(V.UNBOUND_INC)
     run = C.Runner(fail_on="unbound-checkconf")
     st, msg = V.sync(b.root, live("2001:db8:0:50::/60"), run)
-    check(b.read(V.UNBOUND_INC) == before and "rejected" in msg and "unbound-control reload" not in run.calls,
+    check(b.read(V.UNBOUND_INC) == before and "rejected" in msg and not any("unbound-control" in c for c in run.calls),
           "checkconf failure: %s" % msg)
     # no PD and no ULA nets -> include removed
     rec2 = C.topo(b)
     write(b, T.CONF, json.dumps(rec2))
     run = C.Runner()
     V.sync(b.root, live(None), run)
-    check(not os.path.exists(b.root + V.UNBOUND_INC) and "unbound-control reload" in run.calls, "include removed")
+    check(not os.path.exists(b.root + V.UNBOUND_INC) and "unbound-control reload_keep_cache" in run.calls, "include removed")
     # stale state is not used
     s = json.loads(b.read(V.STATE_FILE))
     s["at"] = int(time.time()) - 3600

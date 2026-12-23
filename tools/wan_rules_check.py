@@ -14,7 +14,7 @@ wan.py's reference rules on the same route fixtures (v4 and v6, text and JSON):
   wan.sh tw_wan_devs == route_text_devices(v4)
   pkg/usr/local/sbin/opencanary-render-conf wan_iface (no role) == route_dev(v4)
 
-WAN failover (3.7.0): the backup line ("wan_backup" in interfaces.json) is a WAN for every
+WAN failover (3.6.4): the backup line ("wan_backup" in interfaces.json) is a WAN for every
 containment helper - the tripwire's wan_ifaces and kea-iface's wan_devices list it next to
 the role even when it has no default route in the main table (standby), and a single-WAN
 record adds nothing.
@@ -113,7 +113,7 @@ def t_tripwire(tmp):
         fx = ("odd names", "default dev lo scope link\ndefault dev veth0@if3 scope link\n", [], "", [])
         E.subprocess.run = lambda argv, **k: subprocess.CompletedProcess(argv, 0, answer(fx, argv), "")
         check(E.wan_ifaces() == ["veth0"], "tripwire: lo dropped, @peer stripped (its own filter)")
-        # 3.7.0: the backup line is contained like the primary (standby: no route of its own)
+        # 3.6.4: the backup line is contained like the primary (standby: no route of its own)
         os.makedirs(os.path.dirname(E.INTERFACES_CONF), exist_ok=True)
         with open(E.INTERFACES_CONF, "w") as f:
             json.dump({"wan": {"device": "enp5s0", "mode": "dhcp"},

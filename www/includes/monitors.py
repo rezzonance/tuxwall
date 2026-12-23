@@ -484,7 +484,7 @@ class InsightsHistory:
             except Exception:
                 r[name] = None
         try:
-            # the line that carries the traffic now: the backup while failed over (3.7.0); a
+            # the line that carries the traffic now: the backup while failed over (3.6.4); a
             # switch starts a new rate series (the rate below needs the same interface twice)
             wan = _wan.active_line()
             r["wan"] = wan

@@ -2047,7 +2047,7 @@ def _honey_is_self(ip):
 def _honey_wan_ip():
     """Resolve the MAIN line's WAN IPv4 without sending a packet (UDP connect).
 
-    The probe socket is bound to the primary WAN device (3.7.0): with a backup
+    The probe socket is bound to the primary WAN device (3.6.4): with a backup
     line, the default route points at the backup during a failover, and an
     unbound probe then answered with the backup address - the watchdog rebound
     the traps there (unreachable: the backup has no inbound rules) and the main

@@ -112,6 +112,17 @@
       var pool = function (id) { var k = (b[id] || {}).kea || {}; return (((k.subnets || [])[0] || {}).pools || [])[0] || ""; };
       if (t.lan && t.lan.dhcp && !t.lan.pool) t.lan.pool = pool("lan");
       (t.opt || []).forEach(function (o) { if (o.dhcp && !o.pool) o.pool = pool(o.id); });
+      // DNS servers and lease time: the form edits text; what Kea hands out now fills a value the
+      // record does not have. dns "" = this router.
+      var sub = function (id) { return (((b[id] || {}).kea || {}).subnets || [])[0] || {}; };
+      [["lan", t.lan]].concat((t.opt || []).map(function (o) { return [o.id, o]; })).forEach(function (p) {
+        var n = p[1]; if (!n || !n.dhcp) return;
+        var own = String(n.address || "").split("/")[0];
+        var dns = Array.isArray(n.dns) ? n.dns : (sub(p[0]).dns || []);
+        n.dns = dns.length === 1 && dns[0] === own ? "" : dns.join(", ");
+        n.lease = String(n.lease || sub(p[0]).lease || "");
+        n.domain = typeof n.domain === "string" ? n.domain : (sub(p[0]).domain || "");
+      });
       if (!v6Manual() && v6().nets) {
         [["lan", t.lan]].concat((t.opt || []).map(function (o) { return [o.id, o]; })).forEach(function (p) {
           var x = v6net(p[0]);
@@ -364,7 +375,7 @@
     if (s.managed === "off") return '<span class="muted">Not used by any network</span>';
     return d ? "Prefix from the ISP " + d : '<span class="if-warn">no prefix from the ISP yet</span>';
   }
-  /* ------------------------------------------------------------ backup internet line (WAN failover, 3.7.0) */
+  /* ------------------------------------------------------------ backup internet line (WAN failover, 3.6.4) */
   function fo() { return (state.data && state.data.failover) || {}; }
   function hhmm(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : ""; }
   // colour meaning: green = healthy, amber = warning, red = down
@@ -399,8 +410,8 @@
   }
   function foTimers(b) {
     var f = (b && b.failover) || {};
-    var dn = f.down_after_s || 15, up = f.up_after_s || 120;
-    return "After " + dn + " s down; back after " + up + " s healthy";
+    var dn = f.down_after_s || 15, up = f.up_after_s || 120, ls = f.loss_down_pct || 60;
+    return "After " + dn + " s down" + (ls < 100 ? " or " + ls + " % loss" : "") + "; back after " + up + " s healthy";
   }
   function backupForm(n) {
     var f = [], pre = "wan_backup.0", fs = n.failover || {};
@@ -414,10 +425,12 @@
       f.push(field("Gateway", inp(pre + ".gateway", n.gateway, "192.168.8.1"), "", "The backup router or modem."));
     }
     f.push(field("Name", inp(pre + ".label", n.label, "e.g. LTE, Hotspot"), "", "Shown on the dashboard and in the alerts."));
-    f.push('<details class="if-adv" data-adv="wan_backup"' + (state.advOpen.wan_backup ? " open" : "") + "><summary>Advanced: when to switch</summary>" +
+    f.push('<details class="if-adv" data-adv="wan_backup"' + (state.advOpen.wan_backup ? " open" : "") + "><summary>Advanced: when to switch, MTU</summary>" +
       '<div class="if-adv-body"><div class="if-fo-pair">' +
       field("Switch after (s)", inp(pre + ".failover.down_after_s", fs.down_after_s, "15", ' inputmode="numeric"'), "if-f-sm", "5–300 s without internet on the main line.") +
       field("Return after (s)", inp(pre + ".failover.up_after_s", fs.up_after_s, "120", ' inputmode="numeric"'), "if-f-sm", "30–3600 s of a healthy main line.") +
+      field("Switch at loss (%)", inp(pre + ".failover.loss_down_pct", fs.loss_down_pct, "60", ' inputmode="numeric"'), "if-f-sm", "10–100 % of test packets lost over 30 s: a main line that still answers but barely works. 100 = only a full outage.") +
+      field("MTU", inp(pre + ".mtu", n.mtu, "1500", ' inputmode="numeric"'), "if-f-sm", "1280–1500. Empty = the port's default; LTE routers and hotspots sometimes need less (1400 to 1428).") +
       "</div><p class=\"if-hint\">Both lines are checked every 2 s against 1.1.1.1, 8.8.8.8 and 9.9.9.9, each over its own port. The backup must also pass a sign-in page check (a hotspot's login page) before it is used.</p></div></details>");
     f.push('<p class="if-hint if-fo-note">While the backup carries the traffic: nothing is reachable from the internet over it (port forwards, WireGuard, honeypot), IPv6 to the internet pauses (IPv4 only), traffic shaping is off and Dynamic DNS keeps the main line\'s address.</p>');
     return '<div class="if-form">' + f.join("") + "</div>";
@@ -536,8 +549,20 @@
     var k = 1; while (used[k]) k++;
     return k.toString(16);
   }
+  // A new network starts with a real, free router address (3.6.4). The form only showed a grey
+  // example, which reads as filled in: accepting it saved a network with no address at all.
+  function suggestAddress() {
+    var used = {}, d = state.data ? draft() : {};
+    var note = function (a) { var v = ip4(String(a || "").split("/")[0]); if (v != null && (v >>> 16) === 0xc0a8) used[(v >>> 8) & 255] = 1; };
+    [d.lan].concat(d.opt || []).forEach(function (n) { if (n) note(n.address); });
+    ((state.data || {}).inventory || []).forEach(function (i) { (i.addresses || []).forEach(function (a) { note(a.cidr); }); });
+    for (var pass = 0; pass < 2; pass++)
+      for (var x = pass ? 2 : 20; x < 255; x += pass ? 1 : 10) if (!used[x]) return "192.168." + x + ".1/24";
+    return "";
+  }
   function newOpt(o) {
     o.__k = "new" + (++state.nk);
+    if (!o.address) o.address = suggestAddress();
     if (state.data && state.data.ipv6 && !v6Manual()) {
       var lan = v6net("lan");
       o.ipv6 = { mode: lan && lan.ula ? "ula" : "off", subnet_id: v6NextSid() };
@@ -548,7 +573,7 @@
 
   function netForm(key, n, prefix, kind, isNew) {
     var f = [];
-    var placeholder = kind === "lan" ? "192.168.1.1/24" : "192.168.20.1/24";
+    var placeholder = kind === "lan" ? "e.g. 192.168.1.1/24" : "e.g. 192.168.20.1/24";
     if (n.vlan != null && kind === "opt") {
       f.push('<div class="if-f-pair">' + field("Shared port", '<select class="tw-select if-in" data-k="' + prefix + '.parent">' + nicOptions(n.parent, false) + "</select>", "",
         "The port that carries tagged traffic to your switch or access point.") +
@@ -561,9 +586,19 @@
     f.push(field("Router address", inp(prefix + ".address", n.address, placeholder), "",
       "The router's own address on this network and its size: /24 fits 254 devices."));
     f.push('<div class="if-f"><span>Addresses for devices</span>' + chk(prefix + ".dhcp", n.dhcp, "Hand out addresses automatically (DHCP)") +
-      (n.dhcp ? inp(prefix + ".pool", n.pool, "first-last, blank = automatic", ' aria-label="DHCP address range"') +
-        '<small class="if-hint">The range to hand out, for example 192.168.20.20-192.168.20.250. Leave it blank and TuxWall picks one.</small>'
+      (n.dhcp ? poolFields(prefix, n) +
+        '<small class="if-hint">The range of addresses handed out. Leave both empty and TuxWall picks the range shown in grey. Addresses outside it stay free for devices you set by hand; a fixed address for one device is set under DHCP → Static.</small>'
         : '<small class="if-hint">Off: every device needs an address set by hand.</small>') + "</div>");
+    if (n.dhcp) {
+      var own = String(n.address || "").split("/")[0];
+      f.push('<div class="if-f-pair if-dhcp-pair">' +
+        field("DNS servers for devices", inp(prefix + ".dns", n.dns, "This router" + (own ? " (" + own + ")" : ""), ' inputmode="decimal"'), "",
+          "Empty: devices ask this router, so the DNS filter and local names work. Other servers, separated by commas, bypass both.") +
+        field("Lease time", '<select class="tw-select if-in" data-k="' + prefix + '.lease">' + leaseOptions(n.lease) + "</select>", "",
+          "How long a device keeps its address before asking again.") +
+        field("Domain name", inp(prefix + ".domain", n.domain, "none"), "",
+          "Optional, e.g. lan: devices can then use short names such as printer for printer.lan.") + "</div>");
+    }
     if (kind === "opt") {
       f.push(field("Access", '<select class="tw-select if-in" data-preset-new="' + esc(key) + '"><option value="">' +
         (isNew ? "Internet only (IoT): the default" : "Keep the current rules") + "</option>" +
@@ -575,6 +610,65 @@
       '<div class="if-adv-body"><div class="if-f-pair">' + field("IPv6", v6Field(prefix, n)) + (sid ? field("Subnet ID (hex)", sid, "if-f-sm") : "") + "</div>" +
       (v6Manual() ? "" : '<p class="if-hint">' + esc(V6_HELP) + "</p>") + "</div></details>");
     return '<div class="if-form">' + f.join("") + "</div>";
+  }
+
+  var LEASES = [[3600, "1 hour"], [7200, "2 hours"], [14400, "4 hours"], [43200, "12 hours"], [86400, "1 day"], [259200, "3 days"], [604800, "7 days"]];
+  function leaseOptions(cur) {
+    cur = String(cur || "");
+    var known = LEASES.some(function (l) { return String(l[0]) === cur; });
+    // no lease time in Kea at all = its built-in 2 hours; a value set elsewhere stays selectable
+    return (cur ? "" : '<option value="" selected>Not set (2 hours)</option>') +
+      (cur && !known ? '<option value="' + esc(cur) + '" selected>' + esc(cur) + " seconds</option>" : "") +
+      LEASES.map(function (l) { return '<option value="' + l[0] + '"' + (String(l[0]) === cur ? " selected" : "") + ">" + l[1] + "</option>"; }).join("");
+  }
+
+  // The DHCP range as two fields (3.6.4; it was one free-text "first-last" box that was easy to
+  // miss). The record keeps "pool": "first-last"; both empty = TuxWall picks (assign_plan.default_pool,
+  // mirrored by poolDefault for the placeholders).
+  function ip4s(v) { return [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255].join("."); }
+  function poolDefault(address) {
+    var a = String(address || "").split("/"), gw = ip4(a[0]), len = +a[1];
+    if (gw == null || !(len >= 8 && len <= 30)) return null;
+    var mask = (0xffffffff << (32 - len)) >>> 0, net = (gw & mask) >>> 0, bc = (net | (~mask >>> 0)) >>> 0;
+    var hosts = bc - net - 1, lo = net + (hosts > 60 ? 20 : 2), hi = bc - 1;
+    if (lo <= gw && gw <= hi) { if (gw - lo > hi - gw) hi = gw - 1; else lo = gw + 1; }
+    return hi >= lo ? [lo, hi] : null;
+  }
+  function poolCount(n) {
+    var pr = String(n.pool || "").split("-"), lo = ip4(pr[0]), hi = ip4(pr[1]), d = poolDefault(n.address);
+    if (!n.pool && d) { lo = d[0]; hi = d[1]; }
+    if (lo == null || hi == null) return n.pool ? "Enter the first and the last address." : "";
+    if (hi < lo) return "The last address is before the first.";
+    return (hi - lo + 1) + " address" + (hi === lo ? "" : "es") + (n.pool ? "" : " (automatic)");
+  }
+  function poolFields(prefix, n) {
+    var pr = String(n.pool || "").split("-"), d = poolDefault(n.address);
+    var one = function (i, label) {
+      return '<label class="if-pool-f"><span>' + label + '</span><input class="if-in" type="text" data-pool="' + esc(prefix) + '" data-part="' + i + '" value="' + esc((pr[i] || "").trim()) +
+        '" placeholder="' + esc(d ? ip4s(d[i]) : "automatic") + '" spellcheck="false" autocomplete="off" inputmode="decimal"></label>';
+    };
+    return '<div class="if-pool" data-pool-box="' + esc(prefix) + '">' + one(0, "First address") + one(1, "Last address") +
+      '<span class="if-pool-n" aria-live="polite">' + esc(poolCount(n)) + "</span></div>";
+  }
+  function poolInput(el) {
+    var prefix = el.getAttribute("data-pool"), box = el.closest(".if-pool");
+    var parts = prefix.split("."), n = draft()[parts[0]];
+    if (parts.length > 1 && n) n = n[+parts[1]];
+    if (!n || !box) return;
+    var v = [].map.call(box.querySelectorAll("[data-pool]"), function (i) { return i.value.trim(); });
+    n.pool = v[0] || v[1] ? v[0] + "-" + v[1] : "";
+    var c = box.querySelector(".if-pool-n"); if (c) c.textContent = poolCount(n);
+    touched();
+  }
+  function poolRefresh(prefix, clear) {
+    var box = $('[data-pool-box="' + prefix + '"]');
+    if (!box) return;
+    var parts = prefix.split("."), n = draft()[parts[0]];
+    if (parts.length > 1 && n) n = n[+parts[1]];
+    if (!n) return;
+    var d = poolDefault(n.address);
+    [].forEach.call(box.querySelectorAll("[data-pool]"), function (i, k) { if (clear) i.value = ""; i.placeholder = d ? ip4s(d[k]) : "automatic"; });
+    var c = box.querySelector(".if-pool-n"); if (c) c.textContent = poolCount(n);
   }
 
   function netCard(key) {
@@ -923,10 +1017,10 @@
     if (pre && pre.id !== "custom" && pre.mode !== mode) pre = null;
     pre = pre || (ppp0().presets || []).filter(function (p) { return p.mode === mode && p.id !== "custom"; })[0];
     WZ = { init: true, preset: pre ? pre.id : "custom", mode: mode, port: mode === "pppoe" ? w.port : w.device, user: w.user || "", pw: "",
-           mtu: w.mtu || ppp0Mtu(), address: w.address || "", gateway: w.gateway || "", test: null, testing: false, err: "", msg: "" };
+           mtu: (mode === "pppoe" && w.mtu) || ppp0Mtu(), lmtu: mode !== "pppoe" && w.mtu ? String(w.mtu) : "", address: w.address || "", gateway: w.gateway || "", test: null, testing: false, err: "", msg: "" };
   }
   function wzRead() {
-    [["#if-wz-user", "user"], ["#if-wz-pw", "pw"], ["#if-wz-mtu", "mtu"], ["#if-wz-addr", "address"], ["#if-wz-gw", "gateway"], ["#if-wz-port", "port"]]
+    [["#if-wz-user", "user"], ["#if-wz-pw", "pw"], ["#if-wz-mtu", "mtu"], ["#if-wz-lmtu", "lmtu"], ["#if-wz-addr", "address"], ["#if-wz-gw", "gateway"], ["#if-wz-port", "port"]]
       .forEach(function (x) {
         var el = $(x[0]);
         if (!el) return;
@@ -974,9 +1068,9 @@
       d.push('<div class="if-wz-grid">' + field("Address / prefix", '<input type="text" class="if-in" id="if-wz-addr" value="' + esc(WZ.address) + '" placeholder="203.0.113.2/24" spellcheck="false" autocomplete="off">', "",
         "The address and size the ISP gave you.") +
         field("Gateway", '<input type="text" class="if-in" id="if-wz-gw" value="' + esc(WZ.gateway) + '" placeholder="203.0.113.1" spellcheck="false" autocomplete="off">', "",
-          "The ISP's side of the line.") + "</div>");
+          "The ISP's side of the line.") + lineMtuField() + "</div>");
     } else {
-      d.push('<p class="if-sub">Nothing to fill in: the modem or the ISP hands the router its address automatically.</p>');
+      d.push('<p class="if-sub">Nothing you have to fill in: the modem or the ISP hands the router its address automatically.</p><div class="if-wz-grid">' + lineMtuField() + "</div>");
     }
     s.push(wzStep(3, WZ.mode === "pppoe" ? "Your login from the ISP" : WZ.mode === "static" ? "The address from your ISP" : "Details", d.join("")));
     if (WZ.mode === "pppoe") {
@@ -991,6 +1085,10 @@
       '<div class="if-wz-btns"><span class="if-sub">Adds these settings to your unsaved changes. Nothing changes until you review and apply them, and a connection change you do not confirm within 60 s is undone by itself.</span>' +
       '<span class="toolbar-spacer"></span><button type="button" class="btn btn-sm" id="if-wz-reset">Revert to current</button>' +
       '<button type="button" class="btn btn-sm btn-primary" id="if-wz-use"' + (WZ.mode === "pppoe" && P.available === false ? " disabled" : "") + ">Use these settings</button></div>";
+  }
+  function lineMtuField() {
+    return field("MTU (optional)", '<input type="number" class="if-in" id="if-wz-lmtu" value="' + esc(WZ.lmtu || "") + '" min="1280" max="1500" placeholder="1500">', "if-f-sm",
+      "Leave it empty unless the ISP or modem names a smaller packet size (some LTE, cable and tunnel lines need 1400 to 1492).");
   }
   function wzField(el) {
     wzRead();
@@ -1020,6 +1118,7 @@
       else if (!WZ.pw && !keep) err = "Enter the PPPoE password from your ISP.";
       else if (!(mtu >= (P.mtu_min || 1280) && mtu <= (P.mtu_max || 1500))) err = "MTU must be " + (P.mtu_min || 1280) + "-" + (P.mtu_max || 1500) + ".";
     } else if (WZ.mode === "static" && (!WZ.address || !WZ.gateway)) err = "Enter the address and the gateway.";
+    else if (WZ.lmtu !== "" && WZ.lmtu != null && !(/^\d+$/.test(String(WZ.lmtu)) && +WZ.lmtu >= 1280 && +WZ.lmtu <= 1500)) err = "MTU must be 1280-1500, or empty for the default.";
     if (err) { WZ.err = err; WZ.msg = ""; wzRender(); return; }
     var nw = { mode: WZ.mode, preset: WZ.preset };
     if (WZ.mode === "pppoe") {
@@ -1029,6 +1128,7 @@
     } else {
       nw.device = WZ.port;
       if (WZ.mode === "static") { nw.address = WZ.address; nw.gateway = WZ.gateway; }
+      if (WZ.lmtu !== "" && WZ.lmtu != null) nw.mtu = +WZ.lmtu;
     }
     if (w.ipv6_pd_hint != null) nw.ipv6_pd_hint = w.ipv6_pd_hint;
     draft().wan = nw;
@@ -1090,15 +1190,25 @@
         if (o.__preset) { if (!o.id) o.id = nextOptId(d, k); presets[o.id] = o.__preset; }
         delete o.__preset; delete o.__k;
         if (o.vlan === "" || o.vlan == null) { delete o.vlan; delete o.parent; }
-        if (!o.dhcp) delete o.pool;
       });
-      if (d.lan && !d.lan.dhcp) delete d.lan.pool;
+      [d.lan].concat(d.opt || []).forEach(function (o) {
+        if (!o) return;
+        if (!o.dhcp) { delete o.pool; delete o.dns; delete o.lease; delete o.domain; return; }
+        if (typeof o.domain !== "string") delete o.domain;
+        // empty range = the automatic one shown in grey (the server would keep Kea's current range)
+        var pd = !o.pool && poolDefault(o.address);
+        if (pd) o.pool = ip4s(pd[0]) + "-" + ip4s(pd[1]);
+        if (typeof o.dns === "string") o.dns = o.dns.split(/[\s,]+/).filter(Boolean);
+        else if (!Array.isArray(o.dns)) delete o.dns;      // a network that just got DHCP: the router
+        if (/^\d+$/.test(String(o.lease || ""))) o.lease = +o.lease; else delete o.lease;
+      });
       (d.wan_backup || []).forEach(function (b) {
         if (b.mode !== "static") { delete b.address; delete b.gateway; }
-        ["label", "address", "gateway"].forEach(function (k) { if (b[k] === "") delete b[k]; });
+        ["label", "address", "gateway", "mtu"].forEach(function (k) { if (b[k] === "") delete b[k]; });
+        if (/^\d+$/.test(String(b.mtu))) b.mtu = +b.mtu;
         var f = b.failover;
         if (f) {
-          ["down_after_s", "up_after_s"].forEach(function (k) { if (f[k] === "" || f[k] == null) delete f[k]; else if (/^\d+$/.test(String(f[k]))) f[k] = +f[k]; });
+          ["down_after_s", "up_after_s", "loss_down_pct"].forEach(function (k) { if (f[k] === "" || f[k] == null) delete f[k]; else if (/^\d+$/.test(String(f[k]))) f[k] = +f[k]; });
           if (!Object.keys(f).length) delete b.failover;
         }
       });
@@ -1715,18 +1825,19 @@
       if (dn) { if (el.value) dn.o.__preset = el.value; else delete dn.o.__preset; }
       touched(); return;
     }
+    if (el.hasAttribute && el.hasAttribute("data-pool")) { poolInput(el); return; }
     var k = el.getAttribute && el.getAttribute("data-k");
     if (!k) return;
     setPath(k, el.type === "checkbox" ? el.checked : el.value.trim());
     touched();
     // text fields never re-render the cards (a re-render on blur would swallow the click that caused it)
-    if (e.type === "change" && /\.address$/.test(k)) {
+    if (/\.address$/.test(k)) {
       var pre = k.replace(/\.address$/, "");
-      if (dropStalePool(pre)) {
-        var pi = $('[data-k="' + pre + '.pool"]'); if (pi) pi.value = "";
+      if (e.type === "change" && dropStalePool(pre)) {
+        poolRefresh(pre, true);
         setStatus("The DHCP range no longer fit the new address, so it was cleared: TuxWall picks one, or enter your own.");
-      }
-      return;
+      } else poolRefresh(pre, false);
+      if (e.type === "change") return;
     }
     if (e.type === "change" && (el.type === "checkbox" || el.tagName === "SELECT") && k !== "wan.ipv6_pd_hint") renderNets();
   }

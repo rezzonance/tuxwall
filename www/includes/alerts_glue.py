@@ -27,7 +27,7 @@ from uuid import uuid4
 
 import wan as _wan          # WAN lookups (3.6.0 step 3a)
 try:
-    import wan_failover as _wfo  # WAN failover alerts (3.7.0)
+    import wan_failover as _wfo  # WAN failover alerts (3.6.4)
 except Exception:  # pragma: no cover - ships next to this file
     _wfo = None
 
@@ -944,7 +944,7 @@ def _incident_conditions():
     elif _iface_operstate(wan) != "up":
         add("wan:link", "critical", "WAN link is down",
             "%s reports %s." % (wan, _iface_operstate(wan)))
-    # WAN failover (3.7.0): wan:failover (pushed, its resolve too) replaces the primary's own
+    # WAN failover (3.6.4): wan:failover (pushed, its resolve too) replaces the primary's own
     # outage alerts while the backup carries the traffic; the rest is dashboard only (D7)
     if _wfo is not None:
         try:
@@ -971,7 +971,7 @@ def _incident_conditions():
         # derive: every UP non-WAN physical interface (skip VLAN subs,
         # the tarpit handles those separately)
         wan = _wan.primary_wan()
-        wans = set(_wan.wan_interfaces()) | ({wan} if wan else set())   # + the backup line (3.7.0)
+        wans = set(_wan.wan_interfaces()) | ({wan} if wan else set())   # + the backup line (3.6.4)
         try:
             out = subprocess.run(["ip", "-o", "link", "show"],
                                  capture_output=True, text=True, timeout=5).stdout

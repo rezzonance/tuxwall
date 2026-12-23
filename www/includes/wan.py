@@ -34,7 +34,7 @@ routes through their own runner hand the readings to the parsing rules here
 the root helpers that keep their own copy are pinned against route_text_devices
 / route_json_devices (tools/wan_rules_check.py).
 
-Every WAN (3.7.0, failover phase 1: the record's "wan_backup" line after the primary):
+Every WAN (3.6.4, failover phase 1: the record's "wan_backup" line after the primary):
   wan_interfaces()  all WANs, primary first (a single-WAN router: a list of one, or empty)
   backup_wans()     the backup line(s) of the record ([] on a single-WAN router)
   is_wan(iface)     iface is one of wan_interfaces()
@@ -214,7 +214,7 @@ def wan_info():
                         wan["ipv6"].append(a.get("local", ""))
         except Exception:
             pass
-    # WAN failover (3.7.0): the main table's default route stays the primary's while the
+    # WAN failover (3.6.4): the main table's default route stays the primary's while the
     # backup carries new connections, so say which line is active (System card)
     st = failover_state()
     if st:
@@ -285,7 +285,7 @@ def route_json_devices(routes):
     return out
 
 
-# ── every WAN: the primary and the backup line (3.7.0, failover phase 1) ──
+# ── every WAN: the primary and the backup line (3.6.4, failover phase 1) ──
 # The backup comes from the interfaces.json record only ("wan_backup", topology.wan_backups):
 # never guessed from routes. A router without a backup gets exactly the single-WAN answers.
 

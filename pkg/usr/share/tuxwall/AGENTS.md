@@ -189,7 +189,7 @@ first in any outage:
   updates and errors (no tokens), its timer + journal
 - `sudo tuxwall-diag ipv6` - IPv6 prefix delegation: TuxWall or managed
   outside (reasons), per network, the take-over preview
-- `sudo tuxwall-diag wan` - WAN failover (3.7.0): which line is active and
+- `sudo tuxwall-diag wan` - WAN failover (3.6.4): which line is active and
   why, both lines' health, the backup's sign-in page check, the monitor's
   rules/tables/nft table, recent switches; read-only (no switch command)
 - `sudo tuxwall-diag cloudflared` - Cloudflare Tunnel: status from the

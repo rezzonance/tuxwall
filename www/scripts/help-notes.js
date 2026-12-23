@@ -57,7 +57,7 @@
       "s": "The address ranges Kea hands out on each network, with the gateway and DNS servers clients are told to use.",
       "p": [
         "Each pool belongs to the interface whose address lies in its subnet; Kea only serves a subnet where that interface actually holds an address.",
-        "Saving reloads Kea automatically and keeps a backup of the previous config.",
+        "On a setup managed by **Interfaces**, this table is read-only: a network's range, DNS servers, lease time and domain name are changed on **Interfaces → Networks**. On the old setup they are edited here; saving reloads Kea and keeps a backup of the previous config.",
         "No pool is needed for WireGuard (peer addresses are fixed in their configs) or the WAN (your ISP assigns it)."
       ],
       "ask": "Check my DHCP pools: are the ranges sensible for each network, and is any pool close to full?",
