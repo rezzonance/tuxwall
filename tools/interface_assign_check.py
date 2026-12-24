@@ -623,6 +623,98 @@ def t_policy_edits():
     b.close()
 
 
+def _add_mdns(box, dev):
+    """Append the reflector allow the way the package scripts do (ufw appends)."""
+    for fam, path in (("v4", "/etc/ufw/user.rules"), ("v6", "/etc/ufw/user6.rules")):
+        t = box.read(path)
+        blk = P.ufw_block(fam, False, "allow", dev, proto="udp", dport="5353", comment="mDNS reflector")
+        with open(box.root + path, "w") as f:
+            f.write(t.replace("### END RULES ###", blk + "### END RULES ###", 1))
+
+
+def _mdns_order(text, fam, dev):
+    """(index of the 5353 allow, index of the tagged gateway deny-all) on dev."""
+    pre = "ufw-user-input" if fam == "v4" else "ufw6-user-input"
+    return (text.find("-A %s -i %s -p udp --dport 5353 -j ACCEPT" % (pre, dev)),
+            text.find("-A %s -i %s -j DROP" % (pre, dev)))
+
+
+def _items(r):
+    return [i for c in r.get("changes") or [] for i in c.get("items") or []]
+
+
+def t_policy_mdns():
+    files = (("v4", "/etc/ufw/user.rules"), ("v6", "/etc/ufw/user6.rules"))
+    # 1) the reflector rule is there first, then the network gets 'DNS + DHCP only'
+    b = Box("3nic")
+    _add_mdns(b, "eth1")
+    body = {"policy": {"lan": {"gw": "dns_dhcp", "opt1": "allow"}}}
+    r = b.plan(body, ip="10.10.1.9")
+    check(r["ok"] and r["matrix_after"]["lan"]["gw"] == "dns_dhcp", "mdns: plan %s" % r.get("error"))
+    res = P.build(body, "", b.ctx())
+    for fam, path in files:
+        a, d = _mdns_order(res.files[path]["new"], fam, "eth1")
+        check(0 <= a < d, "mdns: %s allow 5353 not before the gateway deny (%d, %d)" % (fam, a, d))
+        check(res.files[path]["new"].count("--dport 5353") == 1, "mdns: %s rule duplicated" % fam)
+    check(any("mDNS" in c and "5353" in c for c in _items(r)), "mdns: change not listed: %s" % r["changes"])
+    code, out = A.apply(dict(body, plan_hash=r["plan_hash"], ack_lockout=True), "10.10.1.9", root=b.root,
+                        runner=Runner(), schedule=lambda *a: None)
+    check(code == 200, "mdns: sandbox apply %s %s" % (code, out))
+    A.confirm(out.get("id"))
+    check(b.plan(body)["summary"] == "No changes", "mdns: re-plan after apply is not empty")
+    b.close()
+    # 2) the policy block is there first and the reflector rule is appended later (package upgrade):
+    #    the next plan, with no edit at all, puts it back in front
+    b = Box("3nic")
+    r = b.plan(body, ip="10.10.1.9")
+    code, out = A.apply(dict(body, plan_hash=r["plan_hash"], ack_lockout=True), "10.10.1.9", root=b.root,
+                        runner=Runner(), schedule=lambda *a: None)
+    A.confirm(out.get("id"))
+    _add_mdns(b, "eth1")
+    for fam, path in files:
+        a, d = _mdns_order(b.read(path), fam, "eth1")
+        check(0 <= d < a, "mdns: fixture should start with the allow behind the deny (%s)" % fam)
+    r = b.plan({})
+    check(r["ok"] and r["summary"] != "No changes" and any("5353" in c for c in _items(r)),
+          "mdns: empty plan does not repair the order: %s" % r.get("changes"))
+    res = P.build({}, "", b.ctx())
+    for fam, path in files:
+        a, d = _mdns_order(res.files[path]["new"], fam, "eth1")
+        check(0 <= a < d, "mdns: %s order not repaired (%d, %d)" % (fam, a, d))
+    check(r["matrix_after"]["lan"]["gw"] == "dns_dhcp", "mdns: state kept")
+    b.close()
+    # 3) 'block' means block: the reflector rule stays behind a plain deny
+    b = Box("3nic")
+    _add_mdns(b, "eth1")
+    body = {"policy": {"lan": {"gw": "block"}}}
+    r = b.plan(body, ip="10.10.1.9")
+    res = P.build(body, "", b.ctx())
+    for fam, path in files:
+        a, d = _mdns_order(res.files[path]["new"], fam, "eth1")
+        check(0 <= d < a, "mdns: %s 'block' must stay ahead of the reflector rule (%d, %d)" % (fam, a, d))
+    check(r["matrix_after"]["lan"]["gw"] == "block", "mdns: block state %s" % r["matrix_after"]["lan"]["gw"])
+    # another network's rule is never touched
+    b.close()
+    b = Box("3nic")
+    _add_mdns(b, "eth2")
+    r = b.plan({"policy": {"lan": {"gw": "dns_dhcp", "opt1": "allow"}}}, ip="10.10.1.9")
+    check(not any("5353" in c for c in _items(r)), "mdns: other interface moved: %s" % r["changes"])
+    b.close()
+    # 4) an isolated (guest-shaped) network, with no path to or from any other network, gets no mDNS
+    b = Box("3nic")
+    _add_mdns(b, "eth1")
+    body = {"policy": {"lan": {"gw": "dns_dhcp"}}}
+    check(states(matrix(b))["lan"]["opt1"] == "block" and states(matrix(b))["opt1"]["lan"] == "block",
+          "mdns: fixture LAN should be isolated from opt1")
+    r = b.plan(body, ip="10.10.1.9")
+    res = P.build(body, "", b.ctx())
+    for fam, path in files:
+        a, d = _mdns_order(res.files[path]["new"], fam, "eth1")
+        check(0 <= d < a, "mdns: %s isolated network must not get the reflector rule (%d, %d)" % (fam, a, d))
+    check(not any("5353" in c for c in _items(r)), "mdns: isolated network listed a move: %s" % r["changes"])
+    b.close()
+
+
 def t_raw_wg():
     raw = [{"family": "v4", "dir": "in", "dev": "wg0", "target": "ACCEPT", "text": "-A FORWARD -i wg0 -j ACCEPT"},
            {"family": "v4", "dir": "out", "dev": "wg0", "target": "ACCEPT", "text": "-A FORWARD -o wg0 -j ACCEPT"}]
@@ -1290,7 +1382,7 @@ def t_first_address():
 
 
 def main():
-    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_detect_pppoe, t_pppoe, t_policy_edits, t_raw_wg,
+    tests = [t_no_changes, t_lan_readdress, t_add_opt, t_vlan, t_swap, t_validation, t_wan_schema, t_detect_pppoe, t_pppoe, t_policy_edits, t_policy_mdns, t_raw_wg,
              t_apply_sandbox, t_vlan_tab, t_radvd_path, t_pool_sync, t_dhcp_opts, t_first_address]
     if "--tools" in sys.argv:
         tests.append(t_tools)

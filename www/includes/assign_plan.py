@@ -1328,6 +1328,65 @@ def _cell_blocks(fam, s, d, state):
     return [ufw_block(fam, True, "allow" if state == "allow" else "deny", s["device"], d["device"], comment=tag)]
 
 
+def _isolated_devs(pol, zones):
+    """Devices of networks that reach no other internal network and are reached by none
+    (the 'Isolated guest' shape). With no path either way, reflected mDNS would only show
+    such a network the names of devices it cannot use, so it gets none."""
+    inner = [z for z in zones if not str(z.get("role", "")).startswith("wan") and z["device"]]
+    cells = pol.get("cells") or {}
+
+    def reach(a, b):
+        c = (cells.get(a) or {}).get(b) or {}
+        return c.get("state") == "allow" or bool(c.get("exceptions"))
+
+    out = set()
+    for z in inner:
+        others = [o["id"] for o in inner if o["id"] != z["id"]]
+        if others and not any(reach(z["id"], o) or reach(o, z["id"]) for o in others):
+            out.add(z["device"])
+    return out
+
+
+def _mdns_first(blocks, fam, skip=()):
+    """Keep the mDNS reflector allow (udp 5353, added per interface outside the policy
+    matrix) ahead of a 'DNS + DHCP only' gateway block on the same interface. The block
+    ends in a deny-all, and a rule behind it never matches, which silently switches the
+    reflector off for that network. A plain 'block' cell (deny only) and the devices in skip are left alone.
+    Returns (blocks, [devices whose rule moved])."""
+    tup = [_block_tuple(b, fam) for b in blocks]
+
+    def gw_tag(r):
+        return bool(r) and not r["route"] and r["in"] and (r.get("comment") or "").startswith(TAG) \
+            and (r.get("comment") or "").endswith("->gw")
+
+    first = {}
+    for k, r in enumerate(tup):
+        if not gw_tag(r):
+            continue
+        e = first.setdefault((r["in"], r["comment"]), {"at": k, "allow": False, "deny": False})
+        if r["action"] == "allow":
+            e["allow"] = True
+        elif r["dport"] == "any" and r["proto"] == "any":
+            e["deny"] = True
+    at = {}
+    for (dev, _tag), e in first.items():
+        if e["allow"] and e["deny"] and dev not in skip:
+            at[dev] = min(e["at"], at.get(dev, e["at"]))
+    move = [k for k, r in enumerate(tup)
+            if r and not r["route"] and not gw_tag(r) and r["action"] == "allow" and r["in"] in at
+            and k > at[r["in"]] and str(r["dport"]) == "5353" and r["proto"] in ("udp", "any")
+            and T._any(r["src"]) and T._any(r["dst"])]
+    if not move:
+        return blocks, []
+    out = []
+    for k, b in enumerate(blocks):
+        if k in move:
+            continue
+        out.extend(blocks[j] for j in move if at[tup[j]["in"]] == k)
+        out.append(b)
+    return out, sorted({tup[j]["in"] for j in move})
+
+
 def _strip_tag(blocks, fam, tag):
     out = []
     for b in blocks:
@@ -1527,6 +1586,16 @@ def r_ufw(ctx, m, res, body):
             zmap[s]["name"], zmap[d]["name"], cur.get("state", "?"), label, tag))
         if d == "gw" and st != "allow":
             res.lockout_cells.append(s)
+    moved = set()
+    guests = _isolated_devs(derive(blocks, raw_after), zones)
+    for f in ("v4", "v6"):
+        if parsed[f]:
+            blocks[f], devs = _mdns_first(blocks[f], f, guests)
+            moved.update(devs)
+    for dev in sorted(moved):
+        z = next((x for x in zones if x["device"] == dev), None)
+        res.change("ufw", "mDNS (udp 5353) on %s is checked before the 'DNS + DHCP only' gateway rules, so the "
+                   "mDNS reflector keeps working there." % (z["name"] if z else dev))
     after = derive(blocks, raw_after)
     for s, d, st, cur in edits:
         got = after["cells"][s][d]["state"]
