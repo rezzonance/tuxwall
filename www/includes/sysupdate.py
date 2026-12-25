@@ -35,6 +35,7 @@ import time
 
 DIR = os.environ.get("TUXWALL_SYSUPDATE_DIR") or "/var/lib/tuxwall/sysupdate"
 UNIT = "tuxwall-sysupdate"
+PYTHON = sys.executable         # the interpreter the runner is started with
 SELF_PKG = "tuxwall"            # updated last and on its own, see Runner.upgrade
 OPS = ("check", "apply", "repair")
 CONF_MODES = ("keep", "new", "ask")
@@ -469,7 +470,7 @@ def start(op, opts=None):
             pass
     _write_json(_path("state.json"), {"running": True, "op": op, "stage": STAGES[op][0][0], "phase": "Starting",
                                       "percent": 0, "started": time.time(), "exit_code": None, "pid": None})
-    argv = [sys.executable, "-B", os.path.abspath(__file__), "run", op]
+    argv = [PYTHON, "-B", os.path.abspath(__file__), "run", op]
     err = ""
     try:
         if shutil.which("systemd-run") and os.geteuid() == 0 and not os.environ.get("TUXWALL_SYSUPDATE_NO_UNIT"):

@@ -376,6 +376,10 @@ class Harness:
             mod._sysupd.START_GRACE = 1e9                # a started job stays "starting": no clock in the recording
             mod._sysupd.SCHEDULED_FILE = os.path.join(s, "sysupdate", "scheduled")     # not this machine's
             mod._sysupd.REBOOT_FLAG = os.path.join(s, "sysupdate", "reboot-required")   # restart state
+            mod._sysupd.PYTHON = "/usr/bin/python3"      # not the recording machine's interpreter path (CI: hostedtoolcache)
+            # ... nor its apt history: "last check" / "last upgrade" must not depend on the machine that records
+            mod._sysupd.HISTORY_LOG = os.path.join(s, "sysupdate", "apt-history.log")
+            mod._sysupd.CHECK_STAMPS = (os.path.join(s, "sysupdate", "update-success-stamp"),)
             mod._sysupd._PLAN.update(key=None, plan=None)
         if getattr(mod, "_ddns", None) is not None:      # Dynamic DNS (3.5.3): never the router's files
             mod._ddns.CONFIG_FILE = os.path.join(s, "ddns.json")
