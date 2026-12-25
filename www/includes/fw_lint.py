@@ -209,6 +209,137 @@ def _fix_from_repair(rep):
     return None
 
 
+def _advice(steps, href="", href_label="", review=False, label="Suggested fix"):
+    """A fix the dashboard cannot apply for you: what to do, in order, and where (3.6.5).
+    Before, such a finding showed no way forward at all."""
+    f = {"kind": "advice", "label": label, "steps": [x for x in steps if x]}
+    if f["steps"] and f["steps"][0].startswith("Nothing needs fixing"):
+        f["label"] = "No fix needed"
+    if href:
+        f["href"], f["href_label"] = href, href_label or "Open"
+    if review:
+        f["review"] = True      # the page asks Interfaces for a plan when it opens (no edit needed)
+    return f
+
+
+def _managed_shadow_fix(a, ca, shadowed, cls, fam, nums):
+    """The rule in front belongs to a feature, so it cannot be moved from here."""
+    na = nums[(fam, a["index"])]
+    label, href = G.OWNERS.get(ca["owner"], ("", ""))
+    behind = [cls[(fam, x["index"])] for x in shadowed]
+    yours = [nums[(fam, x["index"])] for x, c in zip(shadowed, behind) if not c["managed"]]
+    gw = ca["owner"] == "policy" and (a.get("comment") or "").endswith("->gw")
+    if gw and behind and all(c["owner"] == "mdns" for c in behind):
+        return _advice([
+            "Rule #%d is this network's \"DNS + DHCP only\" access rule. It is checked before the mDNS allow "
+            "(udp 5353), so the mDNS reflector is switched off for that network." % na,
+            "Open Interfaces: a review is prepared that moves the mDNS allow in front. It reads \"mDNS (udp 5353) "
+            "on ... is checked before the 'DNS + DHCP only' gateway rules\". Apply it and confirm within 60 seconds.",
+            "If the review lists no such change, this network is isolated from every other network on purpose "
+            "(guest): mDNS stays off there and nothing needs fixing."],
+            "#interfaces", "Open Interfaces and review", review=True)
+    steps = []
+    if ca["owner"] == "policy":
+        steps.append("Rule #%d comes from Interfaces → Access rules and is always placed first on its interface, "
+                     "so moving a rule in front of it does not last." % na)
+        steps.append("If this traffic should pass, change that cell on Interfaces → Access rules (Allow, or add an "
+                     "exception), review and apply.")
+    elif label:
+        steps.append("Rule #%d is managed by %s; change it there, not on the Rules tab." % (na, label))
+    else:
+        steps.append("Rule #%d is managed by TuxWall and cannot be moved from here." % na)
+    if yours:
+        steps.append("If rule #%d is what you want, the rule%s behind it (%s) do%s nothing: disable %s on the Rules "
+                     "tab (reversible)." % (na, "s" if len(yours) > 1 else "",
+                                            ", ".join("#%d" % n for n in yours), "" if len(yours) > 1 else "es",
+                                            "them" if len(yours) > 1 else "it"))
+    return _advice(steps, href, ("Open " + label) if href else "")
+
+
+def _iptables_delete(lines, limit=6):
+    """`sudo iptables -D ...` for raw '-A ...' lines (as listed in a finding's raw)."""
+    out = []
+    for ln in lines[:limit]:
+        m = re.match(r"^-A (.+?)(?: \((v[46])\))?$", ln.strip())
+        if m:
+            out.append("sudo %s -D %s" % ("ip6tables" if m.group(2) == "v6" else "iptables", m.group(1)))
+    return out
+
+
+def _advise(f, ctx):
+    """A suggested fix for a finding that has none. None only when there is truly nothing to say."""
+    fid, sev = f["id"], f["severity"]
+    wg = ctx.wg["iface"]
+    if fid == "raw-wg-forward":
+        return _advice(["Nothing needs fixing: every path these raw rules accept is already allowed by ufw.",
+                        "To remove them anyway, model the VPN on Interfaces → Access rules; applying it stops "
+                        "TuxWall from adding the raw accepts."], "#interfaces/policy", "Open Interfaces → Access rules")
+    if fid.startswith("raw-wg-input"):
+        if sev == "info":
+            return _advice(["Nothing needs fixing: ufw already allows the same traffic, so these rules change nothing."])
+        return _advice(["Decide what the VPN may reach on the router itself (usually DNS, port 53) and add it as a "
+                        "rule on the Rules tab: allow in on %s to any port 53." % wg,
+                        "Then remove what goes further from the WireGuard config's PostUp line (VPN → WireGuard); "
+                        "the raw rules come back from there each time the tunnel starts."],
+                       "#wireguard", "Open VPN → WireGuard")
+    if fid == "raw-accept":
+        return _advice(["Find what adds them: a script, /etc/rc.local, or another tool's PostUp line. Otherwise they "
+                        "come back.",
+                        "Add what you still need as a rule on the Rules tab, so it is visible here and part of "
+                        "snapshots.",
+                        "Remove the raw rules (they are listed under the finding):"] + _iptables_delete(f.get("raw") or []))
+    if fid.startswith("canary-egress-nolog"):
+        name = "before6.rules" if fid.endswith("v6") else "before.rules"
+        return _advice(["Edit /etc/ufw/%s and remove the opencanary containment block (the lines with "
+                        "--uid-owner opencanary and its comment line)." % name,
+                        "Right away run: sudo python3 /var/www/html/includes/canary_egress.py --apply",
+                        "That inserts the current block, with the [TUXWALL-CANARY-EGRESS] log lines the tripwire "
+                        "watches, and reloads ufw."])
+    if fid.startswith("before-dup"):
+        name = "before6.rules" if fid.endswith("v6") else "before.rules"
+        return _advice(["Edit /etc/ufw/%s and remove the repeated lines listed under the finding; keep the first "
+                        "of each." % name, "Then run: sudo ufw reload"])
+    if fid == "uncommented":
+        return _advice(["Click a rule number below to jump to the rule, choose Edit and add a short comment saying "
+                        "why the rule exists.", "Nothing breaks without comments; they make later clean-ups safe."])
+    if fid == "honeypot-untagged":
+        return _advice(["Nothing needs fixing: the rules are recognised and protected as they are."])
+    if fid == "zero-hit":
+        return _advice(["Click a rule number below to see the rule.",
+                        "An allow you no longer need: Disable it on the Rules tab (reversible), and delete it later "
+                        "if nothing misses it.", "A block you still want: leave it. Matching nothing is what a "
+                                                  "block does on a quiet network."])
+    if fid.startswith("asym:"):
+        return _advice(["If the rule should apply to IPv4 and IPv6 alike, add the same rule for the other family "
+                        "on the Rules tab: a rule without addresses is written for both.",
+                        "If the difference is intended (a service that only speaks one of them), nothing needs fixing."])
+    if fid.startswith("guard:tripwire-"):
+        return _advice(["Run on the router: sudo tuxwall-tripwire enforce",
+                        "If the rule is missing again a minute later: sudo systemctl status tuxwall-tripwire"],
+                       "#security", "Open Security → Tripwire")
+    if fid.startswith("guard:crowdsec-stale-iptables"):
+        return _advice(["Nothing needs fixing now: the leftover chain is no longer filled and its entries expire.",
+                        "It is gone after the next reboot."])
+    if fid.startswith("guard:deception-not-wan"):
+        return _advice(["Disable this rule on the Rules tab (the number below).",
+                        "Then switch the honeypot or canary off and on again under Deception: it adds the rule "
+                        "again, limited to the WAN."], "#deception", "Open Deception")
+    if fid.startswith("guard:deception-collision"):
+        return _advice(["Either move the real service to another port or bind it to the LAN address only,",
+                        "or take the port out of the honeypot / canary under Deception."], "#deception", "Open Deception")
+    if fid.startswith("guard:deception-pf-collision"):
+        return _advice(["Remove the port forward under Firewall → NAT / Port Forward,",
+                        "or take the port out of the honeypot / canary under Deception."],
+                       "#firewall/nat", "Open Firewall → NAT / Port Forward")
+    if fid.startswith("guard:canary-"):
+        return _advice(["Start the canary, or remove the port from it, under Deception → Canary."],
+                       "#deception", "Open Deception")
+    if f.get("rules"):
+        return _advice(["Click a rule number below to see the rule involved, then use Edit or Disable on the Rules "
+                        "tab. Ask AI explains this finding for your ruleset."])
+    return None
+
+
 def _shadow_findings(rs, ctx, cls):
     out = []
     nums = numbers(rs)
@@ -263,11 +394,12 @@ def _shadow_findings(rs, ctx, cls):
             title = ("%d %s rule%s after #%d never match%s: “%s” comes first" % (
                 len(shadowed), what, "s" if len(shadowed) > 1 else "", nums[(fam, i)],
                 "" if len(shadowed) > 1 else "es", a["text"].split(" comment")[0]))
-            fix = None
             if not ca["managed"]:
                 fix = {"kind": "plan", "op": "move", "number": nums[(fam, i)], "to": nums[(fam, last)],
                        "expect": a["key"],
                        "label": "Move #%d below #%d" % (nums[(fam, i)], nums[(fam, last)])}
+            else:
+                fix = _managed_shadow_fix(a, ca, shadowed, cls, fam, nums)
             sev = "medium" if verdict(a["action"]) == "drop" else "high"
             detail = "\n".join(lines)
             if verdict(a["action"]) == "accept":
@@ -578,6 +710,9 @@ def findings(rs, ctx, hits=None, now=None):
         out.append(_f("logging-%s" % level, "low", "Firewall logging is %s" % level,
                       "Every allowed packet is logged too; /var/log/ufw.log grows fast. `low` is enough.", [],
                       {"kind": "link", "href": "#firewall/settings", "label": "Firewall → Settings"}, "policy"))
+    for f in out:
+        if not f["fix"]:
+            f["fix"] = _advise(f, ctx)
     out.sort(key=lambda f: (SEV_RANK.get(f["severity"], 9), f["category"], f["id"]))
     return out
 

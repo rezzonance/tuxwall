@@ -162,6 +162,7 @@
       "s": "What your ruleset actually does that you may not intend, with suggested fixes.",
       "p": [
         "Findings are sorted by severity; the #numbers jump to the rules involved.",
+        "Every finding has a way forward: **Preview fix** when the dashboard can make the change, **Suggested fix** with the steps when it cannot, and **No fix needed** when it is only for your information.",
         "Suggestions are built from listening services, blocked traffic and templates. Nothing applies automatically: preview first.",
         "Applying takes a snapshot, then you confirm within **60 s**; without that the previous rules come back on their own."
       ],
@@ -442,7 +443,9 @@
     "system/maintenance": {
       "s": "Operating system updates, the state of the system services, and reboot.",
       "p": [
-        "**Check for updates** asks apt; **Update system** installs every available update and can take several minutes. A reboot may be recommended afterwards.",
+        "**Check for updates** refreshes the package lists; **Install updates** installs what is ready. The update runs on its own: you can leave the page, and a dashboard restart in the middle does not interrupt it. The result stays until you dismiss it.",
+        "**Arriving later** are updates Ubuntu releases in stages (phased): the router gets them when its turn comes, nothing to do. **Held back** are updates apt will not install on its own.",
+        "If the installer asks something, the question appears on the page; one nobody answers within 10 minutes gets the default answer. **Options** decides what happens to configuration files you changed. **Finish interrupted installation** appears when an earlier run left packages half installed.",
         "**System Services** shows each unit's state; editing a service's config makes a backup of the file first and restarts the service.",
         "**Reboot** takes the dashboard and the network offline for about a minute."
       ],

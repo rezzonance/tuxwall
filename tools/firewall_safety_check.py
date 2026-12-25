@@ -1108,6 +1108,10 @@ def t_canary_rules():
         shutil.rmtree(root)
 
 
+def unc_label(fs):
+    return next((f["fix"]["label"] for f in fs if f["id"] == "uncommented"), None)
+
+
 def t_lint():
     root = lint_root()
     ctx, run = mkctx(root)
@@ -1139,6 +1143,63 @@ def t_lint():
     check(G.check(rs, prop, ctx)["ok"], "lint: move fix passes the guard")
     check(not [f for f in L.findings(prop, ctx) if f["id"].startswith("deny-before-allow:v4")],
           "lint: move fix resolves the v4 finding")
+    # 3.6.5: every finding offers a fix or a suggested fix
+    nofix = [f["id"] for f in fs if not f["fix"]]
+    check(not nofix, "lint: every finding has a fix or a suggested fix %s" % nofix)
+    for f in fs:
+        if f["fix"]["kind"] == "advice":
+            check(f["fix"]["steps"] and all(isinstance(x, str) and x for x in f["fix"]["steps"])
+                  and f["fix"]["label"] and bool(f["fix"].get("href")) == bool(f["fix"].get("href_label")),
+                  "lint: advice of %s is well formed" % f["id"][:40])
+    check(hu[0]["fix"]["kind"] == "advice" and "Nothing needs fixing" in hu[0]["fix"]["steps"][0], "lint: untagged honeypot = nothing to fix")
+    check(hu[0]["fix"]["label"] == "No fix needed" and unc_label(fs) == "Suggested fix", "lint: the button says when nothing needs doing")
+    unc = [f for f in fs if f["id"] == "uncommented"]
+    check(unc and unc[0]["fix"]["kind"] == "advice" and "Edit" in unc[0]["fix"]["steps"][0], "lint: uncommented rules = how to add a comment")
+    check(d4["fix"]["kind"] == "plan", "lint: a fix the dashboard can apply stays a plan (not replaced by advice)")
+    # a managed rule in front: no move from here, but a way forward. The "DNS + DHCP only" gateway
+    # block of Interfaces in front of the mDNS allow = the reflector is off -> Interfaces repairs it
+    gw = "tuxwall-policy:opt2->gw"
+    pol = BASE_SPECS + [
+        {"in": "eth2", "proto": "udp", "dport": 53, "comment": gw},
+        {"in": "eth2", "proto": "udp", "dport": 67, "comment": gw},
+        {"in": "eth2", "action": "deny", "comment": gw},
+        {"in": "eth2", "proto": "udp", "dport": 5353, "comment": "mDNS reflector"},
+    ]
+    ctxp, _ = mkctx(lint_root(specs=pol))
+    rsp = G.load_ruleset(ctxp)
+    fp_ = [f for f in L.findings(rsp, ctxp) if f["id"].startswith("deny-before-allow")]
+    check(len(fp_) == 2, "lint: policy gateway block before the mDNS allow is found (v4+v6): %s" % [f["id"] for f in fp_])
+    for f in fp_:
+        x = f["fix"]
+        check(x["kind"] == "advice" and x.get("review") is True and x["href"] == "#interfaces"
+              and "mDNS" in x["steps"][0] and "Apply" in x["steps"][1], "lint: mDNS behind the gateway block -> review in Interfaces %s" % x)
+    # ... in front of a rule of yours: change the cell, or disable the unreachable rule
+    pol2 = pol[:-1] + [{"in": "eth2", "proto": "tcp", "dport": 8123, "comment": "work: home assistant"}]
+    ctxq, _ = mkctx(lint_root(specs=pol2))
+    rsq = G.load_ruleset(ctxq)
+    fq = [f for f in L.findings(rsq, ctxq) if f["id"].startswith("deny-before-allow:v4")]
+    check(fq and fq[0]["fix"]["kind"] == "advice" and not fq[0]["fix"].get("review")
+          and fq[0]["fix"]["href"] == "#interfaces/policy" and "Access rules" in fq[0]["fix"]["steps"][1]
+          and "disable it" in fq[0]["fix"]["steps"][-1] and "#%d" % fq[0]["rules"][1]["number"] in fq[0]["fix"]["steps"][-1],
+          "lint: policy block before your rule -> change the cell or disable the rule %s" % (fq and fq[0]["fix"]))
+    # raw rules outside ufw: the delete commands are spelled out per family
+    check(L._iptables_delete(["-A FORWARD -i br0 -j ACCEPT (v4)", "-A INPUT -p tcp --dport 81 -j ACCEPT (v6)", "-A INPUT -j ACCEPT", "junk"])
+          == ["sudo iptables -D FORWARD -i br0 -j ACCEPT", "sudo ip6tables -D INPUT -p tcp --dport 81 -j ACCEPT",
+              "sudo iptables -D INPUT -j ACCEPT"], "lint: raw rule -> delete command")
+    for fid, word in (("raw-accept", "sudo iptables -D"), ("canary-egress-nolog:v6", "before6.rules"), ("before-dup:v4", "ufw reload"),
+                      ("zero-hit", "Disable"), ("asym:x", "other family"), ("guard:tripwire-hook-missing", "tuxwall-tripwire enforce"),
+                      ("guard:crowdsec-stale-iptables:v4", "reboot"), ("guard:deception-collision:x", "Deception"),
+                      ("raw-wg-input:v4", "port 53")):
+        x = L._advise({"id": fid, "severity": "medium", "rules": [], "raw": ["-A INPUT -j ACCEPT"]}, ctx)
+        check(x and x["kind"] == "advice" and any(word in st for st in x["steps"]), "lint: suggested fix for %s names %r" % (fid, word))
+    check(L._advise({"id": "something-new", "severity": "low", "rules": [], "raw": []}, ctx) is None
+          and L._advise({"id": "something-new", "severity": "low", "rules": [{"number": 3}], "raw": []}, ctx)["kind"] == "advice",
+          "lint: an unknown finding gets generic advice only when it names rules")
+    # the page: advice opens its steps, the Interfaces link asks for a review
+    js = open(os.path.join(REPO, "www", "scripts", "firewall-plus.js")).read()
+    ij = open(os.path.join(REPO, "www", "scripts", "interfaces.js")).read()
+    check('x.kind === "advice"' in js and "function adviceHtml" in js and 'data-review="1"' in js and "window.twIfReview" in js
+          and "window.twIfReview = function" in ij, "lint: the page renders advice and hands the review to Interfaces")
     # allow without interface, stale host, missing interface, risky port forward
     root2 = lint_root(specs=BASE_SPECS + [{"proto": "tcp", "dport": 8443},
                                           {"route": True, "in": LAN, "out": "eth9", "comment": "gone"},

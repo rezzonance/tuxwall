@@ -1499,6 +1499,8 @@
         });
       });
   }
+  // Firewall > Findings: a review without an edit (a plan repairs rule order by itself, e.g. the mDNS allow)
+  window.twIfReview = function () { withData(function () { review(); }); };
   window.twIfVlanAdd = function () { if (window.twGo) window.twGo("interfaces", "networks").then(function () { vlanAdd(); }); };
 
   /* ------------------------------------------------------------ loading */

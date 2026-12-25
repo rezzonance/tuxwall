@@ -702,6 +702,9 @@
     var x = f.fix;
     var ex = f.explain ? '<button type="button" class="btn btn-sm" data-s2="explain" data-target="' + esc(f.explain) + '">Explain</button>' : "";
     if (!x) return ex;
+    // a fix the dashboard cannot apply itself: the steps, and where to go (3.6.5)
+    if (x.kind === "advice" || (x.kind === "link" && (x.steps || []).length))
+      return '<button type="button" class="btn btn-sm" data-s2="fix" data-list="' + list + '" data-idx="' + idx + '">' + esc(x.kind === "advice" ? (x.label || "Suggested fix") : "Suggested fix") + "</button>" + ex;
     if (x.kind === "link") return '<button type="button" class="btn btn-sm" data-s2="link" data-href="' + esc(x.href) + '">' + esc(x.label || "Open") + "</button>" + ex;
     return '<button type="button" class="btn btn-sm btn-primary" data-s2="fix" data-list="' + list + '" data-idx="' + idx + '">Preview fix</button>' + ex;
   }
@@ -730,7 +733,7 @@
     var refs = askRefs(f.rules);
     if (refs.length) l.push("Rules involved:\n" + refs.join("\n"));
     if ((f.raw || []).length) l.push("Raw rules:\n" + clip(f.raw.slice(0, 12).join("\n"), 1200));
-    if (f.fix) l.push("Fix offered by the dashboard: " + (f.fix.label || f.fix.op || f.fix.kind));
+    if (f.fix) l.push("Fix offered by the dashboard: " + (f.fix.kind === "advice" ? (f.fix.steps || []).join(" ") : (f.fix.label || f.fix.op || f.fix.kind)));
     return l.join("\n");
   }
   function askSuggText(s) {
@@ -815,6 +818,13 @@
     ["number", "to", "expect", "rule", "before", "id", "port"].forEach(function (k) { if (x[k] != null) p[k] = x[k]; });
     return p;
   }
+  function adviceHtml(x) {
+    var href = x.href || "", label = x.kind === "link" ? x.label : x.href_label;
+    return '<div class="fwp-guard">Suggested fix. Nothing is changed from here.</div>' +
+      '<ol class="fwp-steps">' + (x.steps || []).map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol>" +
+      (href ? '<button type="button" class="btn btn-sm btn-primary" data-s2="link" data-href="' + esc(href) + '"' + (x.review ? ' data-review="1"' : "") + ">" + esc(label || "Open") + "</button> " : "") +
+      '<button type="button" class="btn btn-sm" data-s2="close-plan">Close</button>';
+  }
   function manualHtml(x) {
     return '<div class="fwp-guard">Preview only — this file is not edited from the dashboard.</div>' +
       ((x.steps || []).length ? '<ol class="fwp-steps">' + x.steps.map(function (s) { return "<li>" + esc(s) + "</li>"; }).join("") + "</ol>" : "") +
@@ -831,7 +841,11 @@
     var item = b.closest(".fwp-f");
     if (act === "ref") showRule(b.getAttribute("data-num"));
     else if (act === "sev") { s2.sev = b.getAttribute("data-sev"); renderFindings(); }
-    else if (act === "link") go(b.getAttribute("data-href"));
+    else if (act === "link") {
+      go(b.getAttribute("data-href"));
+      // Interfaces prepares its review at once (a plan needs no edit to repair rule order)
+      if (b.getAttribute("data-review") && window.twIfReview) setTimeout(window.twIfReview, 400);
+    }
     else if (act === "explain") explain(b.getAttribute("data-target"));
     else if (act === "close-plan") { var h = b.closest(".fwp-plan"); if (h) { h.hidden = true; h.innerHTML = ""; } }
     else if (act === "apply") applyPlan(b);
@@ -847,7 +861,8 @@
       var x = f.fix || f.plan;
       var host2 = item.querySelector(".fwp-plan");
       if (!x || !host2) return;
-      if (x.kind === "manual") { host2.hidden = false; host2.innerHTML = manualHtml(x); }
+      if (x.kind === "advice" || (x.kind === "link" && (x.steps || []).length)) { host2.hidden = false; host2.innerHTML = adviceHtml(x); }
+      else if (x.kind === "manual") { host2.hidden = false; host2.innerHTML = manualHtml(x); }
       else if (x.kind === "edit") { showRule(x.number); setTimeout(function () { openEditor(x.number); }, 150); }
       else openPlan(host2, fixParams(x));
     }

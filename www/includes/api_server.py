@@ -4595,114 +4595,9 @@ def write_config(kind, content):
 
 
 # ---- System updates / reboot ----
-UPDATE_STATE = {
-    "running": False,
-    "op": None,
-    "percent": 0,
-    "phase": "",
-    "exit_code": None,
-    "log": [],
-    "last_check": None,
-    "last_check_ok": None,
-    "last_upgrade": None,
-}
-UPDATE_LOCK = threading.Lock()
-_UPGRADABLE_CACHE = {"ts": 0, "count": -1}
-
-
-def _upd_set(**kw):
-    with UPDATE_LOCK:
-        UPDATE_STATE.update(kw)
-
-
-def _upd_append(line):
-    with UPDATE_LOCK:
-        UPDATE_STATE["log"].append(line)
-        if len(UPDATE_STATE["log"]) > 300:
-            del UPDATE_STATE["log"][:-300]
-
-
-def _count_upgradable():
-    now = time.time()
-    if now - _UPGRADABLE_CACHE["ts"] < 30:
-        return _UPGRADABLE_CACHE["count"]
-    count = -1
-    try:
-        proc = subprocess.run(["apt", "list", "--upgradable"], capture_output=True, text=True, timeout=25)
-        count = sum(1 for l in proc.stdout.splitlines() if "upgradable" in l)
-    except Exception:
-        count = -1
-    _UPGRADABLE_CACHE.update(ts=now, count=count)
-    return count
-
-
-def _apt_exec(args, pct_start, pct_end):
-    env = dict(os.environ)
-    env["DEBIAN_FRONTEND"] = "noninteractive"
-    # tuxwall.service sandboxes the API (ProtectSystem=full), and apt dies
-    # with EROFS mid-transaction once a package writes outside the sandbox
-    # - observed live: openssh's packaging stopped ssh.service first, the
-    # upgrade then died half-installed and the gateway lost SSH until a
-    # manual unsandboxed 'apt --fix-broken'. So run apt in a transient
-    # systemd unit instead: outside the service sandbox, output streamed
-    # back (--pipe), waited on (--wait), cleaned up on exit (--collect).
-    # Fall back to in-process only when systemd-run is unavailable.
-    if shutil.which("systemd-run"):
-        args = ["systemd-run", "--pipe", "--wait", "--collect",
-                "-p", "Environment=DEBIAN_FRONTEND=noninteractive"] + args
-    proc = subprocess.Popen(
-        args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-        bufsize=1,
-    )
-    half = (pct_start + pct_end) / 2.0
-    for line in proc.stdout:
-        line = line.rstrip("\n")
-        _upd_append(line)
-        pct = None
-        m = re.search(r"\((\d+)\s+of\s+(\d+)\)", line)
-        if m:
-            k, n = int(m.group(1)), int(m.group(2))
-            if n > 0:
-                pct = pct_start + (pct_end - pct_start) * (0.5 + 0.5 * (k / n))
-        elif line.startswith("Get:") or "Preparing to unpack" in line:
-            pct = half
-        elif "Setting up " in line:
-            pct = pct_end - 1
-        if pct is not None:
-            _upd_set(percent=max(pct_start, min(pct_end, round(pct))))
-    code = proc.wait()
-    return code
-
-
-def _apt_worker(op):
-    if op == "check":
-        _upd_set(running=True, op="check", percent=0, phase="apt update", exit_code=None, log=[])
-        code = _apt_exec(["apt-get", "update"], 0, 20)
-        if code == 0:
-            count = _count_upgradable()
-            _upd_set(percent=100, phase="done", exit_code=0, last_check=time.time(), last_check_ok=True)
-            _upd_append("Check complete: {} package(s) upgradable.".format(count if count >= 0 else "?"))
-        else:
-            _upd_set(percent=100, phase="failed", exit_code=code, last_check=time.time(), last_check_ok=False)
-        _upd_set(running=False)
-    else:
-        _upd_set(running=True, op="apply", percent=0, phase="apt update", exit_code=None, log=[])
-        code = _apt_exec(["apt-get", "update"], 0, 15)
-        if code != 0:
-            _upd_set(percent=100, phase="failed (apt update)", exit_code=code)
-            _upd_set(running=False)
-            return
-        _upd_set(phase="apt upgrade")
-        code = _apt_exec(
-            ["apt-get", "dist-upgrade", "-y", "-o", "Dpkg::Options::=--force-confold"],
-            15, 100,
-        )
-        if code == 0:
-            _upd_set(phase="done", exit_code=0, percent=100, last_upgrade=time.time())
-            _upd_append("System update complete.")
-        else:
-            _upd_set(phase="failed", exit_code=code)
-        _upd_set(running=False)
+# The work is in sysupdate.py: apt runs detached in its own unit, so a dashboard
+# restart in the middle of an upgrade interrupts nothing (3.6.5).
+import sysupdate as _sysupd  # noqa: E402
 
 
 def _distro_name():
@@ -4718,36 +4613,15 @@ def _distro_name():
 
 
 def updates_snapshot():
-    with UPDATE_LOCK:
-        return {
-            "ok": True,
-            "distro": _distro_name(),
-            "running": UPDATE_STATE["running"],
-            "op": UPDATE_STATE["op"],
-            "percent": UPDATE_STATE["percent"],
-            "phase": UPDATE_STATE["phase"],
-            "exit_code": UPDATE_STATE["exit_code"],
-            "log": list(UPDATE_STATE["log"])[-50:],
-            "last_check": UPDATE_STATE["last_check"],
-            "last_check_ok": UPDATE_STATE["last_check_ok"],
-            "last_upgrade": UPDATE_STATE["last_upgrade"],
-            "upgradable": _count_upgradable(),
-            "kernel": os.uname().release,
-        }
+    return _sysupd.snapshot(_distro_name(), os.uname().release)
 
 
-def start_update(op):
-    with UPDATE_LOCK:
-        if UPDATE_STATE["running"]:
-            raise RuntimeError("An update is already in progress")
-        UPDATE_STATE["log"] = []
-    threading.Thread(target=_apt_worker, args=(op,), daemon=True).start()
-    return {"ok": True, "started": op}
+def start_update(op, opts=None):
+    return _sysupd.start(op, opts)
 
 
 def system_reboot():
-    subprocess.Popen(["systemctl", "reboot", "--no-block"])
-    return {"ok": True, "rebooting": True}
+    return _sysupd.reboot()
 
 
 # ---- Server logs ----
@@ -5549,6 +5423,10 @@ def route_get_system_updates(self, path, identity):
     self._send(200, updates_snapshot())
 
 
+def route_get_system_reboot(self, path, identity):
+    self._send(200, _sysupd.reboot_status())
+
+
 def route_get_logs_services(self, path, identity):
     self._send(200, {"ok": True, "sources": LOG_SOURCES})
 
@@ -5703,6 +5581,7 @@ GET_ROUTES = (
     ("/api/interfaces/ipv6-takeover", route_get_interfaces_ipv6_takeover),
     ("/api/wan/failover", route_get_wan_failover),
     ("/api/system/updates", route_get_system_updates),
+    ("/api/system/reboot", route_get_system_reboot),
     ("/api/logs/services", route_get_logs_services),
     ("/api/logs/tail", route_get_logs_tail),
     (("/api/system/kea-config", "/api/system/unbound-config"), route_get_system_kea_config),
@@ -6753,9 +6632,18 @@ def route_post_security_ai_config(self, path, identity, body, raw):
 
 
 def route_post_system_updates_check(self, path, identity, body, raw):
-    op = "check" if path.endswith("check") else "apply"
+    op = path.rsplit("/", 1)[-1]
+    body = body if isinstance(body, dict) else {}
     try:
-        self._send(200, start_update(op))
+        if op == "answer":
+            self._send(200, _sysupd.answer(body.get("id"), body.get("text")))
+        elif op == "dismiss":
+            self._send(200, _sysupd.dismiss())
+        else:
+            opts = {k: body[k] for k in ("conf", "ask") if k in body}
+            self._send(200, start_update(op, opts))
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
     except Exception as exc:
         self._send(409 if "already" in str(exc) else 500, {"ok": False, "error": str(exc)})
 
@@ -6804,7 +6692,11 @@ def route_post_system_self_restart(self, path, identity, body, raw):
 
 def route_post_system_reboot(self, path, identity, body, raw):
     try:
-        self._send(200, system_reboot())
+        self._send(200, _sysupd.cancel_scheduled() if path.endswith("/cancel") else system_reboot())
+    except ValueError as exc:
+        self._send(400, {"ok": False, "error": str(exc)})
+    except RuntimeError as exc:           # an update is running
+        self._send(409, {"ok": False, "error": str(exc)})
     except Exception as exc:
         self._send(500, {"ok": False, "error": str(exc)})
 
@@ -7045,13 +6937,14 @@ POST_ROUTES = (
     ("/api/agent/session/rename", route_post_agent_session_rename),
     ("/api/ai/chat", route_post_ai_chat),
     ("/api/security/ai-config", route_post_security_ai_config),
-    (("/api/system/updates/check", "/api/system/updates/apply"), route_post_system_updates_check),
+    (("/api/system/updates/check", "/api/system/updates/apply", "/api/system/updates/repair",
+      "/api/system/updates/answer", "/api/system/updates/dismiss"), route_post_system_updates_check),
     ("/api/themes/active", route_post_themes_active),
     ("/api/themes/upload", route_post_themes_upload),
     ("/api/themes/delete", route_post_themes_delete),
     ("/api/ui/router-location", route_post_ui_router_location),
     ("/api/system/self-restart", route_post_system_self_restart),
-    ("/api/system/reboot", route_post_system_reboot),
+    (("/api/system/reboot", "/api/system/reboot/cancel"), route_post_system_reboot),
     ("/api/system/hostname", route_post_system_hostname),
     ("/api/reservations/add", route_post_reservations_add),
     ("/api/reservations/edit", route_post_reservations_edit),

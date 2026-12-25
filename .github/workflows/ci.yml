@@ -53,6 +53,10 @@ jobs:
         # pure tests: fixtures in a temp tree, mocked command runner
         run: python3 tools/firewall_safety_check.py
 
+      - name: System updates (apt plan parsing, a full job against fake apt on a pty)
+        # no real packages: fake apt-get/dpkg first on PATH, private state directory
+        run: python3 tools/sysupdate_check.py
+
       - name: Collector trust model, limits, caching, escaping (scratch DB + loopback HTTP)
         run: python3 tools/collector_severity_check.py
 

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/css/style.css?v=202612200530">
   <link rel="stylesheet" href="/css/polish.css?v=202612200500">
   <link rel="stylesheet" href="/css/firewall.css?v=202611280850">
-  <link rel="stylesheet" href="/css/bento.css?v=202612200620">
+  <link rel="stylesheet" href="/css/bento.css?v=202612242100">
   <link rel="stylesheet" href="/css/heroes.css?v=202611280850">
   <link rel="stylesheet" href="/css/sidebar.css?v=202611280850">
   <link rel="stylesheet" href="/css/action-icons.css?v=202611280850">
@@ -3307,22 +3307,59 @@
             <span class="upd-chip" id="sys-upd-chip" role="status" aria-live="polite">Not checked</span>
           </div>
           <div class="upd-body">
+            <div class="upd-tiles">
+              <div class="upd-tile upd-tile-main"><span>Ready to install</span><b id="sys-upd-count">—</b><small id="sys-upd-count-sub">&nbsp;</small></div>
+              <div class="upd-tile" data-tone="sec"><span>Security</span><b id="sys-upd-sec">—</b><small>among the ready updates</small></div>
+              <div class="upd-tile" data-tone="later"><span>Arriving later</span><b id="sys-upd-phased">—</b><small>released in stages by Ubuntu</small></div>
+              <div class="upd-tile" data-tone="held"><span>Held back</span><b id="sys-upd-held">—</b><small>not installed on their own</small></div>
+              <div class="upd-tile"><span>Download</span><b id="sys-upd-size">—</b><small id="sys-upd-size-sub">&nbsp;</small></div>
+            </div>
             <div class="upd-meta">
               <div class="cache-item"><span>Distro</span><b id="sys-upd-distro">—</b></div>
               <div class="cache-item"><span>Kernel</span><b id="sys-upd-kernel">—</b></div>
               <div class="cache-item"><span>Last check</span><b id="sys-upd-checked">—</b></div>
               <div class="cache-item"><span>Last upgrade</span><b id="sys-upd-last">—</b></div>
-              <div class="cache-item"><span>Upgradable</span><b id="sys-upd-count">—</b></div>
             </div>
+            <div class="upd-alerts" id="sys-upd-alerts"></div>
             <div class="upd-actions">
-              <button class="btn btn-sm btn-act" id="sys-upd-check" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 21v-5h-5"/><path d="M12 7v5l3 2"/></svg><span>Check for updates</span></button>
-              <button class="btn btn-sm btn-danger btn-act" id="sys-upd-apply" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 21v-5h-5"/><path d="M12 7v5l3 2"/></svg><span>Update system</span></button>
+              <button class="btn btn-sm btn-act" id="sys-upd-check" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14 5l2-2"/><path d="M20 21v-5h-5"/></svg><span>Check for updates</span></button>
+              <button class="btn btn-sm btn-primary btn-act" id="sys-upd-apply" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/></svg><span>Install updates</span></button>
+              <button class="btn btn-sm btn-danger btn-act" id="sys-upd-repair" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5a4 4 0 0 0-5.2 5.2L3 17v4h4l6.3-6.3a4 4 0 0 0 5.2-5.2L16 12l-3-1-1-3 2.5-2.5Z"/></svg><span>Finish interrupted installation</span></button>
               <span class="upd-note" id="sys-upd-note"></span>
             </div>
-            <div class="upd-progress" id="sys-upd-progress" hidden>
-              <div class="bar upd-bar"><div class="bar-fill" id="sys-upd-bar" style="width:0%"></div></div>
-              <p class="muted upd-status" id="sys-upd-status"></p>
-              <pre class="upd-log" id="sys-upd-log"></pre>
+            <details class="upd-opts" id="sys-upd-opts">
+              <summary>Options</summary>
+              <div class="upd-opts-body">
+                <fieldset>
+                  <legend>When a configuration file you changed has a new version</legend>
+                  <label><input type="radio" name="sys-upd-conf" value="keep" checked> Keep my version <small>(the new one is saved next to it)</small></label>
+                  <label><input type="radio" name="sys-upd-conf" value="new"> Use the new version <small>(mine is saved next to it)</small></label>
+                  <label><input type="radio" name="sys-upd-conf" value="ask"> Ask me each time</label>
+                </fieldset>
+                <label class="upd-opt-ask"><input class="tw-check" type="checkbox" id="sys-upd-ask"> Let me answer questions a package asks during installation <small>(otherwise its default answer is used)</small></label>
+                <p class="muted">A question shows up on this page while the update runs. One that nobody answers within 10 minutes gets the default answer, so an update never hangs.</p>
+              </div>
+            </details>
+            <div class="upd-run" id="sys-upd-run" hidden>
+              <ol class="upd-steps" id="sys-upd-steps"></ol>
+              <div class="bar upd-bar" id="sys-upd-barwrap"><div class="bar-fill" id="sys-upd-bar" style="width:0%"></div></div>
+              <p class="upd-status" id="sys-upd-status" role="status" aria-live="polite"></p>
+              <div class="upd-question" id="sys-upd-question" hidden></div>
+              <div class="upd-result" id="sys-upd-result" hidden></div>
+              <details class="upd-details" id="sys-upd-details">
+                <summary>Details <span class="muted">(installer output)</span></summary>
+                <pre class="upd-log" id="sys-upd-log"></pre>
+              </details>
+            </div>
+            <div class="upd-pkgs">
+              <div class="svc-tabs" id="sys-upd-tabs"></div>
+              <p class="upd-pkgs-note muted" id="sys-upd-pkgs-note"></p>
+              <div class="table-wrap">
+                <table id="sys-upd-pkgs" data-tw-cap="12">
+                  <thead><tr><th>Package</th><th>Installed</th><th>Available</th><th>Type</th><th class="num">Download</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -3348,7 +3385,7 @@
           </div>
         </div>
 
-        <div class="card card-wide reboot-card" id="sys-reboot-card">
+        <div class="card card-wide reboot-card" id="sys-reboot-card" data-state="idle">
           <div class="card-head">
             <span class="sys-card-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.5 6.2a8 8 0 1 0 11 0"/></svg></span>
             <h2>Reboot</h2>
@@ -3358,10 +3395,18 @@
             <div class="reboot-detail">
               <div class="sys-drow"><span>Uptime</span><b id="sys-reboot-uptime">—</b></div>
               <div class="sys-drow"><span>Last boot</span><b id="sys-reboot-boot">—</b></div>
+              <div class="sys-drow" id="sys-reboot-need-row"><span>Restart needed</span><b id="sys-reboot-need">—</b></div>
+              <div class="sys-drow" id="sys-reboot-sched-row"><span>Scheduled restart</span><b id="sys-reboot-sched">—</b>
+                <button class="btn btn-sm" id="sys-reboot-cancel" type="button" hidden>Cancel it</button></div>
             </div>
             <div class="reboot-action">
-              <button class="btn btn-danger" id="sys-reboot" type="button">Reboot system</button>
-              <p class="muted upd-hint">Restarts the router. The dashboard and network go offline for about a minute.</p>
+              <button class="btn btn-danger btn-act" id="sys-reboot" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.5 6.2a8 8 0 1 0 11 0"/></svg><span>Reboot system</span></button>
+              <p class="muted upd-hint" id="sys-reboot-hint">Restarts the router. The dashboard and network go offline for about a minute.</p>
+              <p class="reboot-msg" id="sys-reboot-msg" role="status" aria-live="polite"></p>
+            </div>
+            <div class="reboot-progress" id="sys-reboot-progress" hidden>
+              <ol class="upd-steps" id="sys-reboot-steps"></ol>
+              <p class="upd-status" id="sys-reboot-status" role="status" aria-live="polite"></p>
             </div>
           </div>
         </div>
@@ -4308,14 +4353,15 @@
 <script src="/scripts/devices.js?v=202612051347"></script>
 <script src="/scripts/suricata-suppress.js?v=202612051347"></script>
 <script src="/scripts/twchart.js?v=202612051744"></script>
-<script src="/scripts/dashboard.js?v=202612221500"></script>
+<script src="/scripts/dashboard.js?v=202612242100"></script>
 <script src="/scripts/enhance.js?v=202612192330"></script>
 <script src="/scripts/netmap.js?v=202612200500"></script>
 <script src="/scripts/insights.js?v=202611280850"></script>
-<script src="/scripts/interfaces.js?v=202612222130"></script>
-<script src="/scripts/firewall-plus.js?v=202612192330"></script>
+<script src="/scripts/interfaces.js?v=202612241300"></script>
+<script src="/scripts/sysupdate.js?v=202612242100"></script>
+<script src="/scripts/firewall-plus.js?v=202612241300"></script>
 <script src="/scripts/ai-panel.js?v=202612051347"></script>
-<script src="/scripts/help-notes.js?v=202612221500"></script>
+<script src="/scripts/help-notes.js?v=202612241800"></script>
 <script src="/scripts/ai-models.js?v=202612051347"></script>
 <script src="/scripts/buttons.js?v=202612200500"></script>
 <!-- IP hover card (global, positioned by JS) -->

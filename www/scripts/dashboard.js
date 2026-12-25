@@ -36,7 +36,6 @@
     sysHostname: "",
     editingHost: false,
     cfgTarget: null,
-    updTimer: null,
     logTimer: null,
     allThemes: [],
     activeTheme: "dark",
@@ -307,21 +306,6 @@
     cfgModalSave: document.getElementById("cfg-modal-save"),
     cfgModalClose: document.getElementById("cfg-modal-close"),
     cfgModalCancel: document.getElementById("cfg-modal-cancel"),
-    sysUpdDistro: document.getElementById("sys-upd-distro"),
-    sysUpdKernel: document.getElementById("sys-upd-kernel"),
-    sysUpdChecked: document.getElementById("sys-upd-checked"),
-    sysUpdLast: document.getElementById("sys-upd-last"),
-    sysUpdCount: document.getElementById("sys-upd-count"),
-    sysUpdCard: document.getElementById("sys-updates-card"),
-    sysUpdChip: document.getElementById("sys-upd-chip"),
-    sysUpdCheck: document.getElementById("sys-upd-check"),
-    sysUpdApply: document.getElementById("sys-upd-apply"),
-    sysUpdNote: document.getElementById("sys-upd-note"),
-    sysUpdProgress: document.getElementById("sys-upd-progress"),
-    sysUpdBar: document.getElementById("sys-upd-bar"),
-    sysUpdStatus: document.getElementById("sys-upd-status"),
-    sysUpdLog: document.getElementById("sys-upd-log"),
-    sysReboot: document.getElementById("sys-reboot"),
     logSource: document.getElementById("log-source"),
     logPriority: document.getElementById("log-priority"),
     logLines: document.getElementById("log-lines"),
@@ -400,9 +384,6 @@
     sysDisk: document.getElementById("sys-disk"),
     sysSwap: document.getElementById("sys-swap"),
     sysOs: document.getElementById("sys-os"),
-    sysRebootUptime: document.getElementById("sys-reboot-uptime"),
-    sysRebootBoot: document.getElementById("sys-reboot-boot"),
-    sysRebootChip: document.getElementById("sys-reboot-chip"),
     sysServicesCard: document.getElementById("sys-services-card"),
     sysSvcChip: document.getElementById("sys-svc-chip"),
     sqmStatus: document.getElementById("sqm-status"),
@@ -8977,11 +8958,6 @@
     els.sysDisk.textContent = disk.total ? `${formatBytes(disk.used)} / ${formatBytes(disk.total)}${pct(disk.used, disk.total)}` : "—";
     els.sysSwap.textContent = swap.total ? `${formatBytes(swap.used)} / ${formatBytes(swap.total)}` : "—";
     els.sysOs.textContent = d.os ? `${d.os}` : "—";
-    if (els.sysRebootUptime) els.sysRebootUptime.textContent = d.uptime != null ? formatUptime(d.uptime) : "—";
-    if (els.sysRebootBoot) els.sysRebootBoot.textContent = d.uptime != null
-      ? new Date(Date.now() - d.uptime * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
-      : "—";
-    if (els.sysRebootChip) els.sysRebootChip.textContent = d.uptime != null ? `Up ${formatUptime(d.uptime)}` : "—";
     renderSysDetail(d);
 
     renderSysInterfaces(d);
@@ -11518,128 +11494,12 @@
     }
   }
 
-  function renderUpdates(d) {
-    els.sysUpdDistro.textContent = d.distro || "—";
-    els.sysUpdKernel.textContent = d.kernel || "—";
-    els.sysUpdChecked.textContent = d.last_check ? new Date(d.last_check * 1000).toLocaleString() : "Never";
-    els.sysUpdLast.textContent = d.last_upgrade ? new Date(d.last_upgrade * 1000).toLocaleString() : "Never";
-    els.sysUpdCount.textContent = d.upgradable >= 0 ? formatNumber(d.upgradable) : "—";
-    const running = !!d.running;
-    els.sysUpdProgress.hidden = !running;
-    els.sysUpdCheck.disabled = running;
-    els.sysUpdApply.disabled = running;
-
-    let updState = "idle";
-    let updLabel = "Not checked";
-    if (d.upgradable > 0) {
-      updState = "warn";
-      updLabel = `${formatNumber(d.upgradable)} pending`;
-    } else if (d.upgradable === 0) {
-      updState = "ok";
-      updLabel = "Up to date";
-    } else if (d.last_check) {
-      updLabel = "Unknown";
-    }
-    if (els.sysUpdCard) els.sysUpdCard.dataset.state = updState;
-    if (els.sysUpdChip) {
-      els.sysUpdChip.textContent = updLabel;
-      els.sysUpdChip.dataset.state = updState;
-    }
-
-    const note = els.sysUpdNote;
-    if (!running && d.upgradable > 0) {
-      note.textContent = `${formatNumber(d.upgradable)} update${d.upgradable === 1 ? "" : "s"} available`;
-      note.className = "upd-note upd-note-warn";
-    } else if (!running && d.upgradable === 0) {
-      note.textContent = "System is up to date";
-      note.className = "upd-note upd-note-ok";
-    } else if (!running && !d.last_check) {
-      note.textContent = "Run a check to refresh the package cache.";
-      note.className = "upd-note upd-note-muted";
-    } else {
-      note.textContent = "";
-      note.className = "upd-note";
-    }
-    if (running) {
-      const pct = d.percent != null ? Math.max(0, Math.min(100, d.percent)) : 0;
-      els.sysUpdBar.style.width = pct + "%";
-      els.sysUpdStatus.textContent = `${d.phase || "Working"} — ${pct}%`;
-      els.sysUpdLog.textContent = (d.log || []).join("\n");
-      els.sysUpdLog.scrollTop = els.sysUpdLog.scrollHeight;
-    } else if (d.exit_code != null) {
-      els.sysUpdStatus.textContent = d.exit_code === 0
-        ? (d.last_upgrade ? "System update complete." : "Check complete.")
-        : `Failed (exit ${d.exit_code}). See the log below or run 'Check for updates' for details.`;
-      els.sysUpdLog.textContent = (d.log || []).join("\n");
-    } else {
-      els.sysUpdStatus.textContent = "";
-      els.sysUpdLog.textContent = "";
-    }
-  }
-
-  function stopUpdPoll() {
-    if (state.updTimer) {
-      clearInterval(state.updTimer);
-      state.updTimer = null;
-    }
-  }
-
-  function startUpdPoll() {
-    if (state.updTimer) return;
-    state.updTimer = setInterval(async () => {
-      try {
-        const d = await fetchJSON("/api/system/updates");
-        renderUpdates(d);
-        if (!d.running) stopUpdPoll();
-      } catch (err) {
-        showBanner(true, "Updates: " + err.message);
-        stopUpdPoll();
-      }
-    }, 1000);
-  }
-
-  async function refreshUpdates() {
-    try {
-      const d = await fetchJSON("/api/system/updates");
-      renderUpdates(d);
-      if (d.running) startUpdPoll();
-    } catch (err) {
-      showBanner(true, "Updates: " + err.message);
-    }
+  // System Updates lives in sysupdate.js (3.6.5).
+  function refreshUpdates() {
+    if (window.twSysUpdates) window.twSysUpdates.refresh();
   }
 
   function bindUpdates() {
-    els.sysUpdCheck.addEventListener("click", async () => {
-      try {
-        await postJSON("/api/system/updates/check", {});
-        startUpdPoll();
-        refreshUpdates();
-      } catch (err) {
-        showBanner(true, "Updates: " + err.message);
-      }
-    });
-    els.sysUpdApply.addEventListener("click", async () => {
-      if (!(await window.twConfirm("Install all available system updates now? This can take several minutes. A reboot may be recommended afterwards."))) return;
-      try {
-        await postJSON("/api/system/updates/apply", {});
-        startUpdPoll();
-        refreshUpdates();
-      } catch (err) {
-        showBanner(true, "Updates: " + err.message);
-      }
-    });
-    els.sysReboot.addEventListener("click", async () => {
-      if (!(await window.twConfirm("Reboot the router now? The dashboard and network go offline for about a minute."))) return;
-      if (!(await window.twConfirm("Are you sure? All connections through this router will drop."))) return;
-      try {
-        await postJSON("/api/system/reboot", {});
-        els.sysReboot.textContent = "Rebooting…";
-        els.sysReboot.disabled = true;
-      } catch (err) {
-        showBanner(true, "Reboot: " + err.message);
-      }
-    });
-
     els.sysSvcRefresh.addEventListener("click", () => refreshServices());
 
     els.svcTabs.addEventListener("click", (ev) => {
@@ -12068,6 +11928,38 @@
     const f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
     return a[1] + (b[1] - a[1]) * f;
   }
+  // Latency and jitter are noisy from one ping batch to the next, and the hour-long
+  // charts resample them on a grid that slides with the clock: a spike was on a grid
+  // point one redraw and between two the next, so the whole trace changed shape every
+  // second or two. The series are averaged over a centred window first (3.6.5): the
+  // lines show the trend and old points stay put. The max line keeps every spike, as
+  // the highest value in the same window.
+  const LAT_SMOOTH_SEC = 90;
+  function smoothPairs(pairs, winSec, useMax) {
+    const n = pairs.length, half = winSec / 2, out = new Array(n);
+    let lo = 0, hi = 0, sum = 0;
+    for (let i = 0; i < n; i++) {
+      const t = pairs[i][0];
+      while (hi < n && pairs[hi][0] <= t + half) { sum += pairs[hi][1]; hi++; }
+      while (lo < hi && pairs[lo][0] < t - half) { sum -= pairs[lo][1]; lo++; }
+      let v;
+      if (useMax) { v = pairs[lo][1]; for (let k = lo + 1; k < hi; k++) if (pairs[k][1] > v) v = pairs[k][1]; }
+      else v = sum / (hi - lo);
+      out[i] = [t, v];
+    }
+    return out;
+  }
+  let _latSmooth = { src: null, n: 0, last: 0, avg: [], max: [], jit: [] };
+  function latSmoothed(snap) {
+    const n = snap.length, last = n ? snap[n - 1][0] : 0;
+    if (_latSmooth.src !== snap || _latSmooth.n !== n || _latSmooth.last !== last) {
+      const col = (c) => snap.filter((r) => r && r[c] != null && isFinite(r[c])).map((r) => [r[0], +r[c]]);
+      _latSmooth = { src: snap, n, last, avg: smoothPairs(col(1), LAT_SMOOTH_SEC, false),
+        // the spike envelope, with its edges rounded (a bare rolling max is all steps)
+        max: smoothPairs(smoothPairs(col(2), LAT_SMOOTH_SEC, true), LAT_SMOOTH_SEC / 2, false), jit: smoothPairs(col(3), LAT_SMOOTH_SEC, false) };
+    }
+    return _latSmooth;
+  }
   // The latency/jitter charts show a full hour across ~900px, so one pixel is
   // about four seconds of data - repainting them 30x a second buys nothing.
   // They get a 1s cadence; only the 5-minute CPU/bandwidth traces sweep.
@@ -12109,10 +12001,14 @@
       if (visSlow(els.ovLatChart)) drawLatencyChart(els.ovLatChart, [], 0);
       if (visSlow(els.ovJitChart)) drawJitterChart(els.ovJitChart, []);
     } else {
-      const lRows = sweepRows(now, SWEEP_SLOW_SEC, SWEEP_SLOW_PTS,
-        [liveLatSnap.map((r) => [r[0], r[1]]), liveLatSnap.map((r) => [r[0], r[2]])]);
-      const jRows = sweepRows(now, SWEEP_SLOW_SEC, SWEEP_SLOW_PTS,
-        [liveLatSnap.map((r) => [r[0], 0]), liveLatSnap.map((r) => [r[0], 0]), liveLatSnap.map((r) => [r[0], r[3]])]);
+      const sm = latSmoothed(liveLatSnap);
+      const zero = sm.jit.map((r) => [r[0], 0]);
+      // the hour-long grid moves one whole step at a time (about 20 s), so between steps the
+      // traces do not change at all; only the eased head moves
+      const slowStep = SWEEP_SLOW_SEC / (SWEEP_SLOW_PTS - 1);
+      const slowNow = Math.floor(now / slowStep) * slowStep;
+      const lRows = sweepRows(slowNow, SWEEP_SLOW_SEC, SWEEP_SLOW_PTS, [sm.avg, sm.max]);
+      const jRows = sweepRows(slowNow, SWEEP_SLOW_SEC, SWEEP_SLOW_PTS, [zero, zero, sm.jit]);
       // Ease the leading edge toward each new ping sample instead of
       // snapping: samples land roughly every 12s, and hold-last made the
       // head jump vertically on every one. tau ~0.7s glides to the truth.
@@ -14087,10 +13983,10 @@
     liveBwSnap = bw;
 
     els.ovLatHint.textContent = (d.latHistory || []).length
-      ? `ping ${((sys.latency || {}).target || "")} · past hour`
+      ? `ping ${((sys.latency || {}).target || "")} · past hour · 90 s average`
       : "Collecting samples…";
     els.ovJitHint.textContent = (d.latHistory || []).length
-      ? `ping ${((sys.latency || {}).target || "")} · past hour`
+      ? `ping ${((sys.latency || {}).target || "")} · past hour · 90 s average`
       : "Collecting samples…";
     if (!liveLatSnap.length) liveLatSnap = d.latHistory || [];
 

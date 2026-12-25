@@ -59,6 +59,7 @@ VIEWER_OK = {
     "GET /api/system/fastfetch": "system page host summary",
     "GET /api/system/services": "service status list (read-only)",
     "GET /api/system/updates": "pending package updates (read-only list)",
+    "GET /api/system/reboot": "restart needed / scheduled, uptime (read-only)",
     "GET /api/bandwidth": "traffic graphs",
     "GET /api/bandwidth/history": "traffic graphs, long ranges (vnstat byte counts per interface; 3.5.0)",
     "GET /api/bandwidth/top": "Bandwidth > Top Downloaders: bytes per client device (names/zones as on /api/bandwidth "

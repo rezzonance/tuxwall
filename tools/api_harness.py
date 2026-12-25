@@ -371,6 +371,12 @@ class Harness:
         sqm.SQM_STATS_FILE = os.path.join(s, "sqm-stats.json")
         sqm.SQM_TESTS_FILE = os.path.join(s, "sqm-tests.json")
         sqm.SQM_OOKLA_ACCEPT_FILE = os.path.join(s, "ookla-acceptance.json")
+        if getattr(mod, "_sysupd", None) is not None:    # System Updates (3.6.5): never the router's job state
+            mod._sysupd.DIR = os.path.join(s, "sysupdate")
+            mod._sysupd.START_GRACE = 1e9                # a started job stays "starting": no clock in the recording
+            mod._sysupd.SCHEDULED_FILE = os.path.join(s, "sysupdate", "scheduled")     # not this machine's
+            mod._sysupd.REBOOT_FLAG = os.path.join(s, "sysupdate", "reboot-required")   # restart state
+            mod._sysupd._PLAN.update(key=None, plan=None)
         if getattr(mod, "_ddns", None) is not None:      # Dynamic DNS (3.5.3): never the router's files
             mod._ddns.CONFIG_FILE = os.path.join(s, "ddns.json")
             mod._ddns.STATE_FILE = os.path.join(s, "ddns-state.json")
