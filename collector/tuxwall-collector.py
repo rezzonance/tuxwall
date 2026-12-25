@@ -22,6 +22,10 @@ SQLite, enriches them with geo/ASN data, and serves:
   GET  /api/admin/keys           - reporter keys (?status=pending|approved|revoked)
   POST /api/admin/keys/<id>/approve | /revoke {transfer_to?}
                                    (admin scopes: full | bans | keys)
+  GET  /api/admin/whitelist      - protected ranges: built-in floor + managed
+  POST /api/admin/whitelist {range, note?} | DELETE /api/admin/whitelist/<id>
+                                   (scopes full | bans; a scoped key cannot
+                                   add a range broader than /16 or /32)
   GET  /api/public/bans/<addr>   - one IP's public report card data (the
                                    tuxwall.org /ip/<addr> page renders it)
   GET  /lists/community-bans.txt - plain-text IPs (severity-filterable)
@@ -104,14 +108,21 @@ KEY_APPROVED = "approved"
 KEY_REVOKED = "revoked"
 KEY_STATUSES = (KEY_PENDING, KEY_APPROVED, KEY_REVOKED)
 
+# Adding a whitelist range deletes every stored report inside it, for good.
+# A scoped key (the web page) may therefore not add a range broader than
+# this prefix length per IP version; only the full admin key (CLI) can.
+SCOPED_WHITELIST_MIN_PREFIX = {4: 16, 6: 32}
+
 # Admin endpoints (/api/admin/**) are NEVER proxied by nginx — they answer on
 # the loopback listener only. The key gates them against local misuse and is
 # compared in constant time. Key files are created by deploy-collector.sh;
 # the service reads them as systemd credentials (LoadCredential=), so the
 # key files themselves stay root-owned. Absent key = endpoints disabled.
 #   admin.key      full admin (keys, whitelist, bans) - root:adm 0640, CLI
-#   admin-api.key  scope "bans": ban listing/removal only - for the LAN Ban
-#                  Management page (php-fpm pool tuxwall-admin)
+#   admin-api.key  scope "bans": ban listing/removal and the managed
+#                  whitelist (list/add/remove; no range broader than
+#                  SCOPED_WHITELIST_MIN_PREFIX, no hit log) - for the LAN
+#                  Ban Management page (php-fpm pool tuxwall-admin)
 #   admin-keys.key scope "keys": reporter key listing/approve/revoke only
 #                  (same page and pool); answers carry hash-prefix ids,
 #                  never full key hashes
@@ -1808,7 +1819,7 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         if path == "/api/admin/whitelist":
-            if not self._admin_authorized():
+            if not self._admin_authorized("bans"):
                 self._json(401, {"ok": False, "error": "Admin key required"})
                 return
             self._json(200, {
@@ -1980,7 +1991,7 @@ class Handler(BaseHTTPRequestHandler):
             self._post_admin_key(path[len("/api/admin/keys/"):])
             return
         if path == "/api/admin/whitelist":
-            if not self._admin_authorized():
+            if not self._admin_authorized("bans"):
                 self._json(401, {"ok": False, "error": "Admin key required"})
                 return
             body = self._read_json_body()
@@ -1997,6 +2008,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False,
                                  "error": "Range overlaps the built-in floor (already protected)"})
                 return
+            min_prefix = SCOPED_WHITELIST_MIN_PREFIX[net.version]
+            if self._granted_scope != "full" and net.prefixlen < min_prefix:
+                self._json(400, {"ok": False, "error":
+                                 "Range too broad for this key (at most /%d here);"
+                                 " use the full admin key on the collector host"
+                                 % min_prefix})
+                return
             note = str(body.get("note") or "")[:200]
             wid = _store().add_whitelist(str(net), note, time.time())
             if wid is None:
@@ -2004,7 +2022,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             scrubbed = _store().scrub_range(net)
             PUBLIC_CACHE.clear()
-            self._admin_log("admin whitelist add: %s (%s) scrubbed=%s" % (net, note[:60], scrubbed))
+            self._admin_log("admin whitelist add: %s (%s) scrubbed=%s %s"
+                            % (net, note[:60], scrubbed, self._admin_actor()))
             self._json(200, {"ok": True, "id": wid, "range": str(net),
                              "scrubbed": scrubbed})
             return
@@ -2216,7 +2235,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         path = _strip_query(self.path)
         if path.startswith("/api/admin/whitelist/"):
-            if not self._admin_authorized():
+            if not self._admin_authorized("bans"):
                 self._json(401, {"ok": False, "error": "Admin key required"})
                 return
             try:
@@ -2226,6 +2245,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if _store().remove_whitelist(wid):
                 PUBLIC_CACHE.clear()
+                self._admin_log("admin whitelist remove: id %d %s" % (wid, self._admin_actor()))
                 self._json(200, {"ok": True, "removed": wid})
             else:
                 self._json(404, {"ok": False, "error": "No such whitelist entry"})

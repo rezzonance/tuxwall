@@ -40,6 +40,15 @@ Two layers in the collector:
      redundant)
    - `DELETE /api/admin/whitelist/<id>` — remove managed entry
 
+   Since 3.6.6 the three endpoints above also accept the ban page's
+   scoped key (`admin-api.key`, scope "bans"), so the LAN Ban Management
+   page can show and edit the managed list. A scoped key cannot add a
+   range broader than /16 (IPv4) or /32 (IPv6) — adding a range deletes
+   the stored reports inside it — and cannot read
+   `/api/admin/whitelist/hits`; both stay with the full admin key. Adds
+   and removals are written to the audit log with the scope and the
+   acting dashboard user.
+
 ### Ingest behavior
 
 Parse reported IP → if it matches the effective whitelist → reject (400,
