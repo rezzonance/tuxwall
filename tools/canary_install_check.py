@@ -243,6 +243,11 @@ def t_job():
     j = D._canary_install_snapshot()
     check(j["ok"] is True and j["step"] == 6 and j["failed_step"] == 0 and "installed" in j["message"],
           "success: step 6, ok: %r" % {k: j[k] for k in ("ok", "step", "message")})
+    # the job thread marks the job finished first and starts the watchdog right after: give that
+    # last statement a moment (seen on CI: the check ran in between)
+    end = time.time() + 5
+    while not WATCHDOG and time.time() < end:
+        time.sleep(0.02)
     check(WATCHDOG == [1], "success starts the canary firewall watchdog")
     check(j["by"] == "admin1" and "DONE." in j["tail"], "admin snapshot has who and the output tail")
     st = os.stat(D.CANARY_INSTALL_STATE_FILE)
