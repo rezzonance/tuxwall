@@ -1651,7 +1651,7 @@ _ab.bind(_Globals(globals()))
 # refuses reports from below MIN_REPORTER_VERSION (3.2.4) - that release is
 # the one that stops consumers from ever banning Cloudflare edge IPs.
 # Keep in sync with pkg/DEBIAN/control.
-TUXWALL_VERSION = "3.6.4"
+TUXWALL_VERSION = "3.6.5"
 
 
 # Report queue (community.py): its files stay here (BLOCKLIST_DIR at import time)
