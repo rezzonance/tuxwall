@@ -26,6 +26,9 @@ error, garbage). Parsed feeds are written as feeds/<name>.json:
     {"schema": 1, "feed", "fetched_at", "meta": [meta, ...],
      "ip": {addr: meta index}, "domain": {name: meta index}}
 meta: {"m": malware, "t": threat type, "p": port, "st": status, "c": confidence}
+An address listed with several ports keeps them all in "ps" (sorted, at most
+MAX_LISTED_PORTS; "p" is then the first one): the engine compares the port of
+a connection with the listed ones.
 (shared metadata is stored once: a 200k-IOC export stays a few tens of MB
 in the engine).
 """
@@ -294,6 +297,26 @@ def mask(text, key):
 
 # ── parsers (bytes in -> {"ip": {}, "domain": {}}) ──────────────────────────
 
+MAX_LISTED_PORTS = 16
+
+
+def _add_port(ips, ip, meta):
+    """Store meta for ip. A second ip:port entry of the same address keeps
+    the ports of both (the newest entry's other fields win)."""
+    old = ips.get(ip)
+    ports = set()
+    for m in (old or {}), meta:
+        ports.update(x for x in (m.get("ps") or [m.get("p")]) if isinstance(x, int))
+    if old is not None and not ports and meta.get("p") is None:
+        return                      # a port-less entry never replaces a listed one
+    if len(ports) > 1:
+        meta["ps"] = sorted(ports)[:MAX_LISTED_PORTS]
+        meta["p"] = meta["ps"][0]
+    elif ports:
+        meta["p"] = next(iter(ports))
+    ips[ip] = meta
+
+
 def parse_feodo_json(data, now=None):
     now = time.time() if now is None else now
     try:
@@ -313,8 +336,9 @@ def parse_feodo_json(data, now=None):
         last = _date_ts(r.get("last_online"))
         old = status != "online" and (last is None or last < now - FEED_OLD_C2_DAYS * 86400)
         port = r.get("port")
-        ips[ip] = {"m": str(r.get("malware") or "")[:48], "t": "botnet_cc",
-                   "p": port if isinstance(port, int) else None, "st": "old" if old else (status or "listed")}
+        _add_port(ips, ip, {"m": str(r.get("malware") or "")[:48], "t": "botnet_cc",
+                            "p": port if isinstance(port, int) else None,
+                            "st": "old" if old else (status or "listed")})
     if rows and not ips:
         raise FeedError("no usable entries")
     return {"ip": ips, "domain": {}}
@@ -387,7 +411,7 @@ def parse_threatfox_csv(stream, min_confidence=50):
             ip = norm_ip(host)
             if ip and public_ip(ip):
                 meta["p"] = int(port) if port.isdigit() else None
-                ips[ip] = meta
+                _add_port(ips, ip, meta)
         elif typ == "domain":
             d = norm_domain(val)
             if d and not shared_platform(d):

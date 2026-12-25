@@ -86,6 +86,18 @@ Severity (finding kinds)
   A Feodo entry offline for more than 30 days counts as "old": at most
   medium (its address may have been reassigned). Local indicators carry
   their own severity (cap for the kind above).
+  A feed match on an address alone is weaker evidence in three cases
+  (3.6.6; feed entries only, never local indicators or matches through a
+  DNS answer), each named in details["reduced"]:
+    handshake only    a TCP connection that carried no data in either
+                      direction is an intel_attempt (medium), not a
+                      completed connection: nothing was exchanged
+    other port        the feed lists the address with ports and the
+                      connection went to none of them: at most medium
+    shared address    the address belongs to a CDN / shared front end
+                      (SHARED_FRONT_ASNS: one address serves many
+                      unrelated sites): at most medium
+  Other port + shared address together: low.
 
 Risk score 0-100 = min(100, sum over active findings of
   weight(severity) x recency(last seen)),
@@ -1050,7 +1062,7 @@ class Sources:
 
 class ConnEvent:
     __slots__ = ("ts", "device", "dev_ip", "peer", "peer_port", "proto", "outbound", "state", "history",
-                 "bytes_in", "bytes_out", "service", "established", "duration", "to_router")
+                 "bytes_in", "bytes_out", "service", "established", "duration", "to_router", "payload")
 
 
 class DnsEvent:
@@ -1116,8 +1128,12 @@ class IntelDetector(Detector):
             return ()
         out = []
         if hits:
+            shared = None
+            if any(feed != "local" for feed, _ in hits):
+                shared = SHARED_FRONT_ASN.get(eng.asn.number(ev.peer))
             for feed, meta in hits:
-                out.append(self._conn_spec(ev, feed, meta, ev.peer, "ip"))
+                out.append(self._conn_spec(ev, feed, meta, ev.peer, "ip",
+                                           shared=shared if feed != "local" else None))
         else:
             feed, meta, domain = hot
             spec = self._conn_spec(ev, feed, meta, domain, "domain")
@@ -1126,13 +1142,22 @@ class IntelDetector(Detector):
         return out
 
     @staticmethod
-    def _conn_spec(ev, feed, meta, indicator, itype):
+    def _conn_spec(ev, feed, meta, indicator, itype, shared=None):
+        """shared: name of the CDN / shared front end the peer address belongs
+        to (feed matches on the address only), else None."""
         c2 = meta.get("t") == "botnet_cc"
         old = meta.get("st") == "old"
+        by_address = feed != "local" and itype == "ip"      # weaker evidence: see the module text
+        reduced = []
+        title = None
         if not ev.outbound:
             kind = "intel_inbound"
         elif not ev.established:
             kind = "intel_attempt"
+        elif by_address and ev.proto == "tcp" and getattr(ev, "payload", None) == 0:
+            kind = "intel_attempt"
+            title = "Opened a connection to a known malicious address, no data exchanged"
+            reduced.append("handshake only, no data exchanged")
         else:
             kind = "c2_connection" if c2 else "intel_connection"
         sev = KIND_DEFAULT_SEV[kind]
@@ -1140,8 +1165,23 @@ class IntelDetector(Detector):
             sev = meta["sev"] if kind in ("c2_connection", "intel_connection") else cap_sev(meta["sev"], sev)
         if old:
             sev = cap_sev(sev, "medium")
+        if by_address and ev.outbound:
+            listed = [x for x in (meta.get("ps") or [meta.get("p")]) if isinstance(x, int)]
+            other_port = bool(listed) and isinstance(ev.peer_port, int) and ev.peer_port not in listed
+            if other_port:
+                reduced.append("listed for port %s, this connection went to port %d"
+                               % (", ".join(str(x) for x in listed[:4]) + (" ..." if len(listed) > 4 else ""),
+                                  ev.peer_port))
+            if shared:
+                reduced.append("shared address (%s): it serves many unrelated sites" % shared)
+            if other_port and shared:
+                sev = cap_sev(sev, "low")
+            elif other_port or shared:
+                sev = cap_sev(sev, "medium")
         details = {"peer": ev.peer, "port": ev.peer_port, "proto": ev.proto, "state": ev.state,
                    "direction": "outbound" if ev.outbound else "inbound"}
+        if reduced:
+            details["reduced"] = "; ".join(reduced)
         if meta.get("m"):
             details["malware"] = meta["m"]
         if meta.get("t"):
@@ -1151,7 +1191,7 @@ class IntelDetector(Detector):
         if meta.get("note"):
             details["note"] = meta["note"]
         return {"kind": kind, "indicator": indicator, "indicator_type": itype, "severity": sev,
-                "title": "%s (%s)" % (KIND_TEXT[kind], SOURCE_TITLES.get(feed, feed)), "source": feed,
+                "title": "%s (%s)" % (title or KIND_TEXT[kind], SOURCE_TITLES.get(feed, feed)), "source": feed,
                 "details": details}
 
     def on_dns(self, eng, ev):
@@ -1361,6 +1401,19 @@ MAJOR_CLOUD_ASNS = {
     "Tencent Cloud": (132203, 45090),
 }
 MAJOR_CLOUD_ASN = frozenset(a for v in MAJOR_CLOUD_ASNS.values() for a in v)
+# CDNs and shared front ends: one address serves many unrelated sites, so a
+# threat feed's entry for the address alone says little about what a device
+# fetched there (a GitHub Pages address listed for one malicious page flagged
+# every visit to any github.io site). Networks that rent out whole machines
+# with their own address (AWS, Azure, Google Cloud, Akamai Connected Cloud,
+# VPS hosters) are deliberately not here: C2 servers do run there.
+SHARED_FRONT_ASNS = {
+    "Cloudflare": (13335, 209242),
+    "Akamai": (20940, 16625),
+    "Fastly": (54113,),
+    "GitHub": (36459,),
+}
+SHARED_FRONT_ASN = {a: name for name, v in SHARED_FRONT_ASNS.items() for a in v}
 # device types whose domain beacons are informational only (apps, browsers
 # and OS services phone home all day); every other type - IoT, cameras,
 # TVs, NAS, printers, unknown - gets low, raw addresses up to medium
@@ -3364,6 +3417,10 @@ class Engine:
         ce.proto, ce.outbound, ce.state, ce.history = proto, outbound, state, hist
         ce.bytes_in, ce.bytes_out, ce.service = b_in, b_out, ev.get("service") or ""
         ce.duration = ev.get("duration") or 0
+        # payload bytes of both directions (Zeek: orig_bytes / resp_bytes, without
+        # headers); None when Zeek logged no count - then nothing is concluded
+        pb = (ev.get("orig_bytes"), ev.get("resp_bytes"))
+        ce.payload = pb[0] + pb[1] if isinstance(pb[0], int) and isinstance(pb[1], int) else None
         if proto == "tcp":
             ce.established = state in ("SF", "S1", "S2", "S3", "RSTO", "RSTR") or ("h" in hist.lower() and "d" in hist.lower())
         else:

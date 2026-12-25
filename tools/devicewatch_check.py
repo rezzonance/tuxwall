@@ -125,10 +125,13 @@ def jl(obj):
     return json.dumps(obj, separators=(",", ":")) + "\n"
 
 
-def conn(ts, o, r, rp=443, op=50000, proto="tcp", state="SF", ob=200, rb=5000, hist="ShADadFf"):
-    return jl({"ts": ts, "uid": "C%x" % int(ts * 1000), "id.orig_h": o, "id.orig_p": op, "id.resp_h": r,
-               "id.resp_p": rp, "proto": proto, "conn_state": state, "history": hist,
-               "orig_ip_bytes": ob, "resp_ip_bytes": rb, "orig_pkts": 3, "resp_pkts": 3 if rb else 0})
+def conn(ts, o, r, rp=443, op=50000, proto="tcp", state="SF", ob=200, rb=5000, hist="ShADadFf", pay=None):
+    e = {"ts": ts, "uid": "C%x" % int(ts * 1000), "id.orig_h": o, "id.orig_p": op, "id.resp_h": r,
+         "id.resp_p": rp, "proto": proto, "conn_state": state, "history": hist,
+         "orig_ip_bytes": ob, "resp_ip_bytes": rb, "orig_pkts": 3, "resp_pkts": 3 if rb else 0}
+    if pay is not None:                 # Zeek's payload byte counts (orig_bytes, resp_bytes)
+        e["orig_bytes"], e["resp_bytes"] = pay
+    return jl(e)
 
 
 def dns(ts, o, q, answers=None, rcode="NOERROR", tid=1):
@@ -490,6 +493,121 @@ def zeek(root, name, text):
     w(root + "/opt/zeek/spool/manager/%s.log" % name, text, "a")
 
 
+def t_weak_matches():
+    """3.6.6: a feed match on an address alone is weaker when the connection
+    carried no data, went to a port the feed does not list, or the address is
+    a CDN / shared front end. Replays the false alarm that prompted it: a
+    ThreatFox entry for a shared hosting address on port 80, a handshake-only
+    connection to it on 443."""
+    # feeds keep every listed port of an address
+    tf = ['# "first_seen_utc","ioc_id","ioc_value","ioc_type","threat_type","fk_malware","malware_alias",'
+          '"malware_printable","last_seen_utc","confidence_level","reference","tags","anonymous","reporter"\n']
+    for i, (val, typ) in enumerate((("198.51.100.200:80", "ip:port"), ("198.51.100.200:8443", "ip:port"),
+                                    ("198.51.100.200:80", "ip:port"), ("198.51.100.201:443", "ip:port"),
+                                    ("http://198.51.100.201/x.bin", "url"), ("http://198.51.100.202/y", "url"))):
+        tf.append('"2026-12-01 00:00:00", "%d", "%s", "%s", "botnet_cc", "win.x", "", "Unknown malware", "", "75", "", "", "0", "r"\n'
+                  % (i, val, typ))
+    p = feeds.parse_threatfox_csv(tf)
+    m200, m201, m202 = (p["ip"].get("198.51.100.%d" % n) for n in (200, 201, 202))
+    check(m200 and m200.get("ps") == [80, 8443] and m200["p"] == 80, "threatfox: an address listed twice keeps both ports (%r)" % m200)
+    check(m201 and m201.get("p") == 443 and "ps" not in m201, "threatfox: a later URL entry does not replace the listed port (%r)" % m201)
+    check(m202 is not None and m202.get("p") is None, "threatfox: URL-only address has no port")
+    ips, _ = feeds.expand(json.loads(json.dumps(feeds.compact(p))))
+    check(ips["198.51.100.200"].get("ps") == [80, 8443], "port list survives the stored file layout")
+    fj = json.dumps([{"ip_address": "198.51.100.210", "port": p_, "status": "online", "malware": "QakBot"}
+                     for p_ in (2222, 443, 995)]).encode()
+    fp = feeds.parse_feodo_json(fj, NOW)
+    check(fp["ip"]["198.51.100.210"].get("ps") == [443, 995, 2222], "feodo: every port of one C2 address is kept")
+    many = feeds.parse_feodo_json(json.dumps([{"ip_address": "198.51.100.211", "port": 1000 + i, "status": "online"}
+                                              for i in range(40)]).encode(), NOW)
+    check(len(many["ip"]["198.51.100.211"]["ps"]) == feeds.MAX_LISTED_PORTS, "port list is bounded")
+
+    def ev(port=443, payload=5000, state="SF", established=True, outbound=True, proto="tcp"):
+        e = dw.ConnEvent()
+        e.ts, e.device, e.dev_ip, e.peer, e.peer_port = NOW, "m1", "192.0.2.10", "198.51.100.200", port
+        e.proto, e.outbound, e.state, e.history, e.established = proto, outbound, state, "Sh", established
+        e.payload = payload
+        return e
+    spec = dw.IntelDetector._conn_spec
+    TF80 = {"m": "Unknown malware", "t": "botnet_cc", "c": 50, "p": 80}
+    FE = {"m": "QakBot", "t": "botnet_cc", "p": 443, "st": "online"}
+
+    def r(e, meta, feed="threatfox", itype="ip", shared=None):
+        s_ = spec(e, feed, meta, "198.51.100.200", itype, shared=shared)
+        return s_["kind"], s_["severity"], s_["details"].get("reduced", ""), s_["title"]
+    k = r(ev(), FE, "feodo")
+    check(k[:3] == ("c2_connection", "critical", ""), "listed port, data exchanged, own address -> still critical")
+    k = r(ev(payload=None), FE, "feodo")
+    check(k[:2] == ("c2_connection", "critical"), "no byte count from Zeek: nothing concluded, still critical")
+    k = r(ev(port=None), FE, "feodo")
+    check(k[:2] == ("c2_connection", "critical"), "connection without a port: no port conclusion")
+    k = r(ev(), {"m": "x", "t": "botnet_cc"}, "threatfox")
+    check(k[:3] == ("c2_connection", "critical", ""), "feed entry without a port: any port matches")
+    k = r(ev(port=8443), dict(TF80, ps=[80, 8443]))
+    check(k[:3] == ("c2_connection", "critical", ""), "second listed port matches")
+    k = r(ev(port=443), TF80)
+    check(k[:2] == ("c2_connection", "medium") and "listed for port 80" in k[2] and "port 443" in k[2],
+          "other port than the listed one -> medium, reason given (%r)" % (k,))
+    k = r(ev(port=80), TF80, shared="GitHub")
+    check(k[:2] == ("c2_connection", "medium") and "shared address (GitHub)" in k[2], "shared address, listed port -> medium")
+    k = r(ev(port=443), TF80, shared="GitHub")
+    check(k[:2] == ("c2_connection", "low") and "listed for port 80" in k[2] and "GitHub" in k[2],
+          "shared address + other port -> low")
+    k = r(ev(port=443, payload=0, state="S1"), TF80, shared="GitHub")
+    check(k[0] == "intel_attempt" and k[1] == "low" and "handshake only" in k[2] and "no data exchanged" in k[3]
+          and "no answer" not in k[3], "the GitHub Pages false alarm: attempt, low, all three reasons (%r)" % (k,))
+    k = r(ev(payload=0, state="S1"), FE, "feodo")
+    check(k[:2] == ("intel_attempt", "medium") and "handshake only" in k[2], "handshake only to a listed C2 port -> attempt, medium")
+    k = r(ev(payload=0, proto="udp"), FE, "feodo")
+    check(k[0] == "c2_connection", "the no-data rule is TCP only")
+    k = r(ev(established=False, state="S0", payload=0), TF80)
+    check(k[0] == "intel_attempt" and "no answer" in k[3] and "handshake" not in k[2], "unanswered attempt keeps its own wording")
+    k = r(ev(outbound=False, port=50000), TF80, shared="GitHub")
+    check(k[:3] == ("intel_inbound", "low", ""), "inbound: unchanged")
+    k = r(ev(port=9999, payload=0), {"sev": "critical", "note": "mine"}, "local", shared="GitHub")
+    check(k[:3] == ("intel_connection", "critical", ""), "local indicator: none of the three rules apply")
+    k = r(ev(port=9999, payload=0), dict(TF80), "threatfox", itype="domain", shared="GitHub")
+    check(k[:3] == ("c2_connection", "critical", ""), "match through a DNS answer (domain indicator): unchanged")
+    k = r(ev(port=22), dict(FE, st="old"), "feodo")
+    check(k[1] == "medium", "old C2 + other port stays medium")
+
+    # the detector asks the ASN database once per event, and never for local-only hits
+    class Eng:
+        class intel:
+            hits = []
+
+            @classmethod
+            def match_ip(cls, ip):
+                return cls.hits
+
+        class asn:
+            asked = []
+
+            @classmethod
+            def number(cls, ip):
+                cls.asked.append(ip)
+                return 36459
+
+        @staticmethod
+        def dns_hot_lookup(*a):
+            return None
+    det = dw.IntelDetector()
+    Eng.intel.hits = [("threatfox", TF80), ("local", {"sev": "high"})]
+    out = det.on_conn(Eng, ev(port=443, payload=0, state="S1"))
+    check([(o["source"], o["kind"], o["severity"]) for o in out] == [("threatfox", "intel_attempt", "low"),
+                                                                    ("local", "intel_connection", "high")]
+          and Eng.asn.asked == ["198.51.100.200"], "detector: GitHub's network number caps the feed hit, not the local one (%r)"
+          % [(o["source"], o["kind"], o["severity"]) for o in out])
+    Eng.asn.asked[:] = []
+    Eng.intel.hits = [("local", {"sev": "high"})]
+    det.on_conn(Eng, ev())
+    check(Eng.asn.asked == [], "local-only hit: the ASN database is not consulted")
+    check(dw.SHARED_FRONT_ASN.get(36459) == "GitHub" and dw.SHARED_FRONT_ASN.get(13335) == "Cloudflare"
+          and not (set(dw.SHARED_FRONT_ASN) & {16509, 14618, 8075, 15169, 396982, 63949, 31898}),
+          "shared front ends listed; networks that rent out whole machines are not")
+    check(dw.SHARED_FRONT_ASN.get(None) is None and dw.SHARED_FRONT_ASN.get(0) is None, "no ASN database / unknown network: no cap")
+
+
 def t_engine():
     r = make_root("eng")
     src = FakeSources()
@@ -554,6 +672,7 @@ def t_engine():
         conn(T + 6, "192.0.2.130", "198.51.100.100"),                       # WG peer -> local CIDR indicator
         conn(T + 7, "192.0.2.10", "192.0.2.11"),                            # LAN-internal: ignored
         conn(T + 8, "192.0.2.10", EXT, rb=123456),
+        conn(T + 9, "192.0.2.70", C2_IP, state="S1", hist="Sh", ob=52, rb=104, pay=(0, 0)),   # C: handshake only
     ]))
     zeek(r, "dns", "".join([
         dns(T, "192.0.2.10", BAD_HOST, ["198.51.100.50"], tid=1),          # answered malware lookup
@@ -577,6 +696,10 @@ def t_engine():
           "completed outbound connection to a Feodo C2 -> critical, duplicate capture counted once")
     check(sev((B, "intel_attempt", C2_IP)) == "medium", "attempt without answer -> medium")
     check(sev((C, "intel_inbound", OLD_C2)) == "low", "inbound from a listed address -> low")
+    hs = fs.get((C, "intel_attempt", C2_IP)) or {}
+    check(hs.get("severity") == "medium" and (C, "c2_connection", C2_IP) not in fs
+          and "handshake only" in hs.get("details", {}).get("reduced", "") and "no data exchanged" in hs.get("title", ""),
+          "Zeek flow with zero payload bytes both ways (S1, history Sh): an attempt, not a C2 connection (%r)" % hs)
     check(sev((B, "c2_connection", OLD_C2)) == "medium", "connection to a C2 offline for 30+ days -> capped at medium")
     check(sev((A, "dns_lookup", BAD_HOST)) == "high", "answered lookup of a URLhaus host -> high")
     check(sev((A, "intel_connection", BAD_HOST)) == "high"
@@ -2409,7 +2532,7 @@ def t_units():
           "analysis engine opens no network connection (feeds are a separate unit)")
 
 
-for t in (t_follower, t_feeds, t_engine, t_campaign4, t_false_positives, t_small_batch, t_score, t_silence, t_forget,
+for t in (t_follower, t_feeds, t_weak_matches, t_engine, t_campaign4, t_false_positives, t_small_batch, t_score, t_silence, t_forget,
           t_units, t_guidance, t_behaviour, t_beacon_tuning, t_api, t_behaviour_api, t_forget_api):
     try:
         t()

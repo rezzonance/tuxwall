@@ -457,6 +457,7 @@
         det.malware ? esc(det.malware) : "", det.threat ? esc(det.threat) : "",
         det.query && det.query !== x.indicator ? `query <span class="mono">${esc(det.query)}</span>` : "",
         det.category ? esc(det.category) : "", det.listed_status ? esc(det.listed_status) : "",
+        det.reduced ? esc(det.reduced) : "",
         det.note ? esc(det.note) : ""].filter(Boolean).join(" · ");
       const silenced = x.silenced && !x.expected;
       const gid = guideId("p", x.id);

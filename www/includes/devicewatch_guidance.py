@@ -97,8 +97,9 @@ GUIDANCE = {
         "expected_hint": "Known, harmless domain (listed by mistake)? Mark expected, or Silence the domain.",
     },
     "intel_attempt": {
-        "meaning": "This device tried to reach an address that a threat feed lists as malicious but got no answer "
-                   "(the server is down or was blocked). Something on the device still tried.",
+        "meaning": "This device tried to reach an address that a threat feed lists as malicious, but no data was "
+                   "exchanged: it got no answer (the server is down or was blocked) or only opened the connection. "
+                   "Something on the device still tried.",
         "steps": {
             "default": ["Check which program or website was in use at that time.", _SCAN_PC,
                         "If it keeps trying, quarantine the device until it is clean."],
