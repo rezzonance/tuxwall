@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="www/images/tuxwall-banner.png" width="700" alt="TuxWall">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="www/images/tuxwall-logo-dark.svg">
+    <img src="www/images/tuxwall-logo-light.svg" width="560" alt="TuxWall">
+  </picture>
 </p>
 
 <p align="center">

@@ -5767,3 +5767,6 @@ body.light-theme .svc-banner {
 .https-banner-actions { flex: 0 0 auto; }
 /* a row where some tiles carry a trend: keep every value on the same line */
 .stats-row:has(.stat-trend) > .stat-card { justify-content: flex-start; }
+
+/* The wordmark with dark letters on the light theme (sidebar and login). */
+body.light-theme .brand-mark-img, body.light-theme .login-logo { content: url(/images/tuxwall-logo-light.svg); }
